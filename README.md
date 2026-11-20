@@ -34,6 +34,9 @@ Run [local Coordinator rollouts](docs/coordinator-rollout.md) with synthetic Pi
 runtime, skill, plugin and managed-config bundles. The pilot exercises canary,
 bounded parallel waves and rollback without touching installed Pi or live hosts.
 
+A separate [Tailscale pilot for isolated Pi workers](docs/coordinator-tailnet.md)
+explains the signed releases, enrolled devices and two-host verification gate.
+
 ## Explicit task automation
 
 `megai task start|verify|ready|deliver` provides native isolated worktrees,

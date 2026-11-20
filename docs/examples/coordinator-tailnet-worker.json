@@ -1,0 +1,27 @@
+{
+  "schema": 1,
+  "root": "/absolute/private/megai-tailnet-aabbccdd",
+  "fleet": "pilot",
+  "tailscale": "/absolute/tools/tailscale",
+  "openssl": "/absolute/tools/openssl",
+  "cert": "/absolute/private/node.crt",
+  "key": "/absolute/private/node.key",
+  "ca": "/absolute/private/pilot-ca.crt",
+  "signing_public": "/absolute/private/release-pub.der",
+  "id": "canary",
+  "coordinator": {
+    "ip": "100.64.0.21",
+    "node_id": "ExampleCentral",
+    "cert_sha256": "0000000000000000000000000000000000000000000000000000000000000000"
+  },
+  "worker": {
+    "ip": "100.64.0.22",
+    "node_id": "ExampleCanary",
+    "cert_sha256": "1111111111111111111111111111111111111111111111111111111111111111",
+    "port": 34443
+  },
+  "node": "/absolute/tools/node",
+  "approved_runtimes": [
+    "3333333333333333333333333333333333333333333333333333333333333333"
+  ]
+}
