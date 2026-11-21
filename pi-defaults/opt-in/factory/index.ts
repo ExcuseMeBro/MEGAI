@@ -1,5 +1,6 @@
 import { CONFIG_DIR_NAME, getAgentDir, type ExtensionAPI, type ExtensionContext } from '@earendil-works/pi-coding-agent';
 import { FactoryError, changes, commentedTasks, eligible, handedOff, lock, readDetails, readQueue, readTask, repository, selection, type Task } from './board.ts';
+import { clusterLock } from './cluster.ts';
 import { addLesson, feedback, forgetLesson, lessonsPath, lessonsPrompt, parseLessons, readLessons, recordFeedback } from './lessons.mjs';
 import { CONFIG_FILE, EXAMPLE, RoutineError, lastSlot, loadRoutines, loadState, nextSlot, schedule as routineSchedule, slotKey, taskLimit, tick } from './routines.mjs';
 import { existsSync } from 'node:fs';
@@ -219,7 +220,7 @@ export default function factory(pi: ExtensionAPI) {
   }
 
   async function release(active: Run, ctx: ExtensionContext) {
-    await active.release().catch(() => notify(ctx, 'Could not release the project lock; inspect factory-locks before starting again.', 'warning'));
+    await active.release().catch(() => notify(ctx, 'Could not release the project lock. Check the local lock and, if enabled, the cluster coordinator.', 'warning'));
   }
 
   const watchStatus = (w: Watch) => `Factory watching${w.args ? ` (${w.args})` : ''} · every ${watchInterval() / 1000}s`;
@@ -548,12 +549,18 @@ export default function factory(pi: ExtensionAPI) {
       const writer = { provider: ctx.model.provider, id: ctx.model.id, thinking: pi.getThinkingLevel() };
       const review = config.enabled ? { config, model: reviewerModel(config, writer), gate: { label: `Factory ${bound.project}`, approved: [] as string[] } } : undefined;
       controller.signal.throwIfAborted();
-      const unlock = await lock(getAgentDir(), bound.project);
-      if (target.id === undefined) await routinesDue(bound.project, ctx, controller.signal, quiet);
+      const localUnlock = await lock(getAgentDir(), bound.project);
       active = { project: bound.project, board: { repo: bound.repo, github: bound.github, configured: bound.configured, root: bound.root, origin: bound.url },
         review, goals: new Map(), rounds: 0, rejected: [],
         targeted: target.id !== undefined, pending: [], attempted: new Set(), sinceRead: 0,
-        retries: 0, reviewed: 0, cancelled: controller, release: unlock };
+        retries: 0, reviewed: 0, cancelled: controller, release: localUnlock };
+      // The cluster reservation covers routine creation and the queue read too.
+      const clusterUnlock = await clusterLock(bound.project);
+      if (clusterUnlock) active.release = async () => {
+        try { await clusterUnlock(); } finally { await localUnlock(); }
+      };
+      controller.signal.throwIfAborted();
+      if (target.id === undefined) await routinesDue(bound.project, ctx, controller.signal, quiet);
       if (width) active.parallel = { root: bound.root, origin: bound.url, width, candidates: [], model: writer };
       // Published before preparation: workers' approvals land in the same gate.
       if (review) {

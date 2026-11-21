@@ -48,12 +48,17 @@ const lockName = `factory-locks/${project}.lock`;
 // Exercise the installed Pi SDK with its native faux model. Only this test process
 // reroutes the fixed Brokan origin, to an ephemeral HTTP fixture rather than the live board.
 async function fixture(t, { tasks = [makeTask(1, 'doing'), makeTask(2, 'todo')], repos = ['test/factory-fixture'],
-  trusted = true, configured, parallel = false, origin = 'https://github.com/test/factory-fixture.git', review } = {}) {
+  trusted = true, configured, parallel = false, origin = 'https://github.com/test/factory-fixture.git', review, cluster } = {}) {
   const base = realpathSync(mkdtempSync(join(tmpdir(), 'pi-factory-sdk-')));
   const cwd = join(base, 'checkout'), agentDir = join(base, 'agent');
   const priorDir = process.env.PI_CODING_AGENT_DIR, originalFetch = globalThis.fetch;
   const sessions = [], reads = [], unexpected = [];
-  const vars = ['PATH', 'PI_FACTORY_TEST_BASE', 'PI_FACTORY_TEST_URL'];
+  const clusterEnv = {
+    MEGAI_FACTORY_CLUSTER_URL: 'http://127.0.0.1:1318',
+    MEGAI_FACTORY_CLUSTER_WORKER: 'fixture-worker',
+    MEGAI_FACTORY_CLUSTER_TOKEN: 'c'.repeat(64),
+  };
+  const vars = ['PATH', 'PI_FACTORY_TEST_BASE', 'PI_FACTORY_TEST_URL', ...Object.keys(clusterEnv)];
   const saved = vars.map(key => [key, process.env[key]]);
   t.after(() => {
     for (const session of sessions) session.dispose();
@@ -65,6 +70,8 @@ async function fixture(t, { tasks = [makeTask(1, 'doing'), makeTask(2, 'todo')],
     assert.deepEqual(unexpected, []);
   });
   process.env.PI_CODING_AGENT_DIR = agentDir;
+  for (const key of Object.keys(clusterEnv)) delete process.env[key];
+  if (cluster) Object.assign(process.env, clusterEnv);
   mkdirSync(cwd); mkdirSync(agentDir);
   // The review gate is on by default; tests that do not exercise it switch it off.
   writeFileSync(join(agentDir, 'factory.json'), review?.raw ?? JSON.stringify({ review: review ? { enabled: true, ...review.config } : { enabled: false } }));
@@ -141,6 +148,7 @@ exec ${[process.execPath, ...args].map(value => JSON.stringify(value)).join(' ')
   t.after(() => new Promise(resolve => { server.close(resolve); server.closeAllConnections(); }));
   globalThis.fetch = (url, init) => {
     const target = new URL(url);
+    if (cluster && target.origin === clusterEnv.MEGAI_FACTORY_CLUSTER_URL) return cluster(target, init);
     assert.equal(target.origin, 'http://127.0.0.1:1317', 'no external HTTP');
     return originalFetch(`http://127.0.0.1:${server.address().port}${target.pathname}${target.search}`, init);
   };
@@ -216,6 +224,33 @@ async function run(session, command = '/factory') {
 }
 
 const options = { timeout: 12_000 };
+test('cluster: contention prevents dispatch; one claim connects the next run to its release', options, async t => {
+  const requests = [];
+  let occupied = true;
+  const f = await fixture(t, { tasks: [makeTask(1, 'doing')], cluster: async (target, init) => {
+    assert.equal(target.pathname, `/locks/${project}`);
+    requests.push([init.method, init.headers['x-factory-claim']]);
+    return new Response(null, { status: occupied ? 409 : 204 });
+  } });
+  const s = await f.open(prompt => {
+    assert.equal(taskFor(prompt), 1);
+    f.status(1, 'review');
+    return 'Handoff recorded.';
+  });
+  await s.session.prompt('/factory');
+  await s.waitNotice(message => message.includes('Another cluster run holds'));
+  assert.deepEqual(f.reads, []);
+  assert.deepEqual(s.calls, []);
+  assert.equal(f.locked(), false);
+
+  occupied = false;
+  await run(s.session);
+  assert.deepEqual(requests.map(([method]) => method), ['PUT', 'PUT', 'DELETE']);
+  assert.equal(requests[1][1], requests[2][1]);
+  assert.notEqual(requests[0][1], requests[1][1]);
+  assert.equal(f.locked(), false);
+});
+
 test('queue: board order, eligible identity, fresh read before each handoff and a refresh when the batch runs dry', options, async t => {
   const f = await fixture(t, { tasks: [makeTask(2, 'todo'), makeTask(1, 'doing'), makeTask(3, 'todo', true),
     makeTask(4, 'review'), makeTask(5, 'todo')] });
