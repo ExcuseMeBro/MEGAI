@@ -14,7 +14,9 @@ rm -rf agent extras codex
 mkdir -p agent/npm agent/uh-kernel extras
 
 (cd "$A" && rsync -a --exclude node_modules --exclude .DS_Store --exclude __pycache__ \
-	AGENTS.md APPEND_SYSTEM.md models.json defaults extensions prompts skills "$HERE/agent/")
+	AGENTS.md APPEND_SYSTEM.md models.json defaults extensions prompts skills local-packages "$HERE/agent/")
+# Factory review gate settings (reviewer model, fail level); no secrets.
+[ -f "$A/factory.json" ] && cp "$A/factory.json" agent/factory.json
 cp "$A/npm/package.json" "$A/npm/package-lock.json" agent/npm/
 
 for d in agentmemory-package figma-console-mcp; do

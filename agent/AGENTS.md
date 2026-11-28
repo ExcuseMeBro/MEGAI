@@ -5,9 +5,41 @@ Read applicable project AGENTS.md and .pi/project.json. Explicit user instructio
 and project safety rules apply. Task delivery to dev is pre-approved (see
 Autonomous dev delivery); never infer approval for main, releases, tags or force-push.
 
+## UI design skill routing
+
+For every UI design, implementation, fix, or review (web, desktop, or mobile),
+read and apply `anti-ui-slop` before choosing a direction, editing, or reviewing
+code. Read actual `SKILL.md` files, not just their catalog entries. Apply this
+routing to delegated UI work too; do not load these skills for non-UI tasks.
+
+- Start with the user's brief/reference and the project's DESIGN.md, theme tokens,
+  and reusable components. Reuse existing patterns and scales, not one-off
+  styling. For screenshot/Figma matching, the reference is the spec: match
+  layout, spacing, type, and colors using `interface-design` fidelity guidance.
+  Do not redesign an unrelated area.
+- For the primary workflow, use `interface-design` for product UI, `hallmark`
+  for new websites, `expo-design-system` and `mobile-native` for Expo/React
+  Native (start with `expo-overview`), or `unslop` for AI-looking UI cleanup.
+  Follow the project's own platform guidance where available.
+- Use `anti-ui-slop` reference guidance for unfamiliar patterns. Read
+  `design-taste-frontend` for web art direction on new sites or approved visual
+  redesigns, and `emil-design-eng` for interaction, motion, or component polish.
+  Skip specialists that won't affect the task.
+- Before finishing web UI code or review, read `web-design-guidelines` and apply
+  its relevant checks. For UI code changes, read `ai-design-check` before editing and
+  run its checker on changed UI files afterward; fix actionable findings. Review
+  applicable states, responsive widths, keyboard/focus, and supported themes.
+  A read-only review reports findings without changing source.
+- Respect `/rwbrowser` and existing acceptance gates. Don't claim a visual pass
+  without rendered evidence. Use only free design aids that need no account,
+  API key or paid service. Prefer supplied/local references; use public examples
+  when allowed. Skills do not authorize browser runs or third-party connections.
+
 ## Project infrastructure
 
 In every project, run databases, Redis, and RustFS in Docker containers when those services are used. Configure local development and tests accordingly, preferably with the project's existing Docker Compose setup. Do not add an unused service or change production infrastructure or existing data solely to satisfy this rule.
+
+- For local PostgreSQL-compatible development and exploratory tests, use pgrust first in an isolated Docker container (Kiri when available), with a pinned image and disposable synthetic data. Verify the required SQL features, extensions and migrations before relying on the result. If the project or a frozen acceptance/CI gate requires a specific PostgreSQL engine or version, run that gate on the required PostgreSQL version; pgrust is an additional compatibility check, never a replacement for a required gate. Do not use it for production or existing data.
 
 ## Task boundaries
 
@@ -46,7 +78,9 @@ requested report. Its sandbox and non-production constraints govern audit-specif
 dynamic validation.
 Guarded safety/installer/acceptance changes retain their formal gate and frozen criteria;
 existing frozen acceptance criteria cannot be weakened. No mandatory extra agent
-or duplicate reviewer. Revalidate task and source before boundary writes.
+or duplicate reviewer in manual work; Factory gates each Git candidate through an
+independent read-only reviewer before dev (end with `FACTORY_READY <sha>`, then
+push dev as its own bash call). Revalidate task and source before boundary writes.
 Git delivery must be verified locally AND remotely before review, never
 local-only. Runtime-only work needs actual configuration verification, not invented
 Git delivery, and remains in review until the user's completion decision.
@@ -120,6 +154,83 @@ folder. Keep test ports/databases/output isolated. Use native Git, not retired
 workflow launchers. Non-Git runtime edits need a private pre-change receipt/backup
 and focused verification.
 
+
+## TestScope for pytest
+
+- For iterative pytest checks, default to TestScope when the project's test environment already has the plugin and a compatible local or primary-worktree map. Run the project's normal untargeted pytest command with `TESTSCOPE=on TESTSCOPE_AI=off TESTSCOPE_AUTORECORD=off` in the pytest process. Confirm the `testscope:` output before claiming selection. For named tests, missing/unusable maps or plugins, and non-pytest runners, use the normal project command with selection disabled; don't guess from AI or narrow named tests.
+- On project opt-in, use its existing test/dev dependency manager (verified baseline: `testscope==0.4.2`), keep `.testscope/` out of Git, and record once on Python 3.12+ with the normal pytest command plus `--testscope-record` and `TESTSCOPE=auto TESTSCOPE_AI=off`. Never auto-install it or edit unrelated projects. A recorded map can be reused across worktrees when the plugin finds it.
+- Required suites, final acceptance gates, and intentional full runs must not be narrowed by TestScope: use `TESTSCOPE=off` in the pytest process (or `--testscope-off` when the plugin is loaded). Never count a selected run as full-suite evidence.
+
+## Shared worker PC (default for heavy work)
+
+- Heavy tests, builds, type-checks and dependency installs run on the shared
+  worker PC (`bro@100.118.29.6`, 20 CPU / 31 GB / Docker, key-based SSH over
+  Tailscale) through `~/.local/bin/worker`, in every project and every agent
+  (Pi, Claude Code, Codex). The Mac stays for editing, git, light checks and
+  what needs the Mac itself.
+- `worker run [--ref SHA] (--image IMG | --build DOCKERFILE) [options] -- CMD`
+  ships the repository (by default the working tree, uncommitted edits
+  included; `--ref` sends exactly that commit). It then runs CMD in a bounded
+  throwaway container (default up to 18 CPU shared fairly between running
+  jobs, 16g memory with 8g guaranteed, non-root, 6 parallel slots, 1h
+  timeout), streams output, returns CMD's exit code and removes the job.
+  Options: `--cache NAME:PATH`, `-e`, `--env-file` (dummy/test values only),
+  `--offline`, `--fetch PATH`. `worker status`, `worker --help` for the rest.
+- GPU: the worker has an NVIDIA RTX 3060 (12 GB VRAM, CUDA, sm_86). Add
+  `--gpu` to `worker run` for CUDA work (ML training/inference, llama.cpp,
+  GPU tests), with a CUDA image such as `nvidia/cuda:12.6.3-base-ubuntu24.04`
+  or a framework image. GPU jobs run one at a time (exclusive lock, others
+  wait); keep VRAM use within 12 GB and use the GPU only when the task needs it.
+- Use the worker's full power: in a worker job, run tests and builds in
+  parallel up to `$WORKER_CPUS` (for example `pytest -n "$WORKER_CPUS"` when
+  xdist is already a project dependency, `go test -p`, `make -j`, Gradle
+  `--parallel --max-workers=$WORKER_CPUS`, a JVM `-Xmx` up to 12g). The Mac's
+  `-Xmx 3g`, `--max-workers=2` and one-heavy-job bounds apply to the Mac, not
+  to worker jobs. Run independent heavy gates as separate concurrent
+  `worker run` jobs rather than one after another, and reuse dependency
+  caches with `--cache`. Pass `--cpus`/`--memory` only to cap a job.
+- Shared image recipes live in `~/.config/worker/images/`:
+  `python3.12-lock.Dockerfile` (repo `requirements.lock`) and
+  `node24-bun.Dockerfile`. Put a project's own recipe and dummy test env in
+  `~/.config/worker/`, not in the repo, unless the project asks for it.
+- Acceptance/delivery evidence: run the required suite with `--ref <full SHA>`
+  of the candidate, using the engine/version the project requires (a database
+  service the suite needs runs in the job command or a project recipe, never
+  shared or production data). Record "worker" and the job name with the result.
+- Never send production secrets, `.env` files with real values or private keys
+  to the worker; it receives source and test configuration only.
+- Run on the Mac instead (with the preflight and lock below) only when the job
+  needs this machine: iOS simulator/Xcode, Android emulator, a local browser
+  or device, macOS-only tooling. Do the same when `worker status` fails;
+  report that the worker was unreachable.
+
+## Parallel delivery on this Mac
+
+- Keep up to five independent OpenBot Pi task sessions productive in their own
+  worktrees: implementation, lightweight focused checks and read-only diff review
+  may overlap on disjoint resources. Assign a single owner for each repository's
+  delivery; never integrate two changes into the same `dev` concurrently.
+- Compare required test commands and environments early. Heavy jobs go to the
+  shared worker (section above). Before starting any heavy job that must stay
+  local, keep the existing `megai-task-resources mem` preflight. On
+  this Mac, defer heavy work when the compressor is at least 80% of RAM
+  (`compressor_bytes * 5 >= total_bytes * 4`) or used swap exceeds 80% of
+  total swap (`swap.used_bytes * 5 > swap.total_bytes * 4`). These local
+  thresholds replace the defaults under Memory and process bounds; use the
+  reported bytes, not the helper's generic pressure warnings. If memory
+  data is unavailable, defer. After the preflight passes,
+  use `/usr/bin/lockf -k -t 0 ~/.pi/agent/.mac-heavy-test.lock` followed by the
+  foreground test/build command (or its task runner for setup, test and teardown).
+  Keep the lock file; only the running command holds the slot.
+- If the slot is busy or the preflight does not pass, do not poll or retry
+  unchanged. Keep the candidate, finish lightweight checks and diff review, and
+  record the exact pending gate in Brokan without moving it to `review`. The
+  shared worker is the authorized test host for this; use other CI or test hosts
+  only if the project's acceptance permits it;
+  it must test the exact candidate with the required engine/version and full suite.
+  If no such runner is available, use the next passable local slot. No reduced
+  suite, early push or review status substitutes for required evidence.
+
 ## Bounded context and continuity
 
 Choose the next critical-path action; avoid speculative tooling or duplicate rules.
@@ -164,17 +275,36 @@ background automation for workflow compliance. Browser review is only on explici
 <!-- megai:task-resources:begin -->
 ## Task containers and resource cleanup
 
-Before starting disposable task Docker resources, run `~/.local/bin/megai-task-resources labels --repo <task-worktree> --task <unique-task-session-slug>`. Apply all returned `io.megai.repo`, `io.megai.task`, `io.megai.disposable=true` labels explicitly to task containers, built images, networks and disposable named volumes; Compose service labels do not propagate to these other objects. Use isolated Compose project names. Never label shared/dev/production data disposable; persistent volumes stay external/unlabelled. Prefer `--rm`, tmpfs for ephemeral data, and bounded container CPU/memory/logs where supported.
+Before starting disposable task Docker resources, run `~/.local/bin/megai-task-resources labels --repo <task-worktree> --task <unique-task-session-slug>` and apply all returned `io.megai.repo`, `io.megai.task`, `io.megai.disposable=true` labels explicitly to task containers, built images, networks and disposable named volumes; Compose service labels do not propagate to these. Use isolated Compose project names. Never label shared/dev/production data disposable; persistent volumes stay external/unlabelled. Prefer `--rm`, tmpfs for ephemeral data, and bounded container CPU/memory/logs.
 
-After verified remote dev delivery and before removing the clean `task/*` worktree, quiesce only that task's runners, run `~/.local/bin/megai-task-resources cleanup --repo <task-worktree> --task <same-slug> --context kiri --commit <full-delivered-HEAD-SHA>` to preview, inspect the exact resources, then repeat with `--apply`. The helper fetches remote dev and checks ancestry itself. Run synchronously as part of delivery for Pi, Codex and Claude, not via hooks/timers/background automation. Missing tool, refusal or failed cleanup is a reported blocker, never permission to substitute global prune. Record results, then remove the merged worktree/branch normally. Existing unlabelled resources are not automatically adopted/deleted.
+After verified remote dev delivery and before removing the clean `task/*` worktree, quiesce only that task's runners, run `~/.local/bin/megai-task-resources cleanup --repo <task-worktree> --task <same-slug> --context kiri --commit <full-delivered-HEAD-SHA>` to preview, inspect the exact resources, then repeat with `--apply` (the helper checks remote-dev ancestry itself). Run synchronously as part of delivery for Pi, Codex and Claude, not via hooks/timers/background automation. A missing tool, refusal or failed cleanup is a reported blocker, never permission to substitute global prune. Record results, then remove the merged worktree/branch normally. Existing unlabelled resources are never adopted or deleted.
 
-Leftovers from finished or interrupted sessions are reclaimed with the same tool, never ad hoc: `~/.local/bin/megai-task-resources sweep --context kiri --anonymous-volumes` (preview first; `--min-age-hours` gate; removes only labelled groups whose repo identity re-hashes to the recorded path and whose `task/*` branch and worktree are gone, plus unreferenced anonymous volumes) and `sweep --temp-clusters` for orphaned test PostgreSQL servers whose data dir is in a temp root and whose parent process already exited. Install or refresh both the helper and this block with `python3 scripts/install_task_resources.py` from the MEGAI repo. Cache hygiene uses `caches`: it removes only Gradle version caches that no `gradle-wrapper.properties` references and keeps dependency caches (`modules-2`, `jars-9`, `journal-1`). Never delete named/persistent data volumes, project sources, `node_modules`, or another session's temp directories to reclaim space; unlabelled resources are reported, not adopted.
-
-Disk pressure is measured, never guessed. `~/.local/bin/megai-task-resources disk --kiri` is read-only: it reports the volume's free fraction, per-category sizes (Library, caches, developer, Android, Gradle, `/private/var`) and the Kiri image's host-allocated, guest-used, guest-free and reclaimable bytes. `disk --apply --xcode --builders --temp-clusters` removes only named rebuildable artifacts: Xcode DerivedData (refused while `xcodebuild` runs), `go-build`, Yarn and T3 updater caches, and orphaned temp PostgreSQL clusters. Kiri never TRIMs its image, so freed guest blocks stay allocated on the host; `disk --apply --kiri` returns that filesystem's free ext4 blocks to APFS and must run with the VM stopped (app quit is not enough: `curl -X POST --unix-socket ~/.kiri/run/docker.sock http://localhost/kiri/stop`, then `e2fsck -E journal_only -fy` when the journal is dirty) — it refuses on a running VM, a pending journal replay, a free-block count mismatch, or under 512 MiB of reclaimable space, handles uninitialised block groups by excluding their metadata, and never truncates the 64 GiB image or deletes guest data. Never reclaim space with `rm -rf` on caches, SDKs, device support, sources, `node_modules` or another session's build directories.
+Leftovers from finished or interrupted sessions are reclaimed only with the same tool, never ad hoc: `sweep --context kiri --anonymous-volumes` (preview first), `sweep --temp-clusters` (orphaned temp PostgreSQL servers), `sweep --idle-servers`, and `caches` (unreferenced Gradle version caches only). Disk pressure is measured, never guessed: `disk --kiri` is read-only; `disk --apply --xcode --builders --temp-clusters` removes only named rebuildable artifacts; `disk --apply --kiri` requires the Kiri VM stopped and follows the sequence in MEGAI `docs/task-resources.md`. Never reclaim space with `rm -rf` on caches, SDKs, device support, sources, `node_modules` or another session's build/temp directories, and never delete named/persistent data volumes.
 
 ## Memory and process bounds
 
-Host RAM is a shared resource, not a per-task resource. Before any build, emulator, container stack or browser run, check `~/.local/bin/megai-task-resources mem` (read-only: swap, compressor, top processes by footprint, oversized JVM heaps, idle dev servers) and skip or defer heavy work while swap is above half of its total or the compressor exceeds a fifth of RAM. Bound every process an agent starts: JVM `-Xmx` at most 3g with `--no-daemon --max-workers=2`, emulators with `-memory 2048` and the AVD's `hw.ramSize` at or below 2048, and one heavy job at a time. Stop your own dev server, emulator, file watcher and container stack before delivery and before starting an unrelated heavy job; a server you started is yours to stop, another session's is not. Start long-lived processes (dev servers, emulators) only through the task runner that will stop them; never leave a `nohup`/`setsid`/background process behind after a turn, and never hoist a process into the background just to avoid a timeout. `sweep --idle-servers` reports and, with `--apply`, stops only dev servers older than `--min-idle-hours` (default 8) that hold zero established clients; emulators, IDEs, Docker VMs and JVM daemons other sessions own are reported by `mem`, never auto-stopped.
+Host RAM is shared, not per-task. These bounds cover processes on this Mac; `worker run` jobs follow the worker limits in Shared worker PC. Before any build, emulator, container stack or browser run, check `~/.local/bin/megai-task-resources mem` and skip or defer heavy work while swap is above half of its total or the compressor exceeds a fifth of RAM. Bound every process you start: JVM `-Xmx` at most 3g with `--no-daemon --max-workers=2`, emulators with `-memory 2048` and AVD `hw.ramSize` at or below 2048, one heavy job at a time. Stop your own dev server, emulator, file watcher and container stack before delivery and before an unrelated heavy job; another session's are not yours to stop. Start long-lived processes only through the task runner that will stop them; never leave a `nohup`/`setsid`/background process behind after a turn, and never hoist a process into the background just to avoid a timeout. `sweep --idle-servers --apply` stops only dev servers older than `--min-idle-hours` (default 8) with zero established clients; emulators, IDEs, Docker VMs and other sessions' JVM daemons are reported by `mem`, never auto-stopped.
 
-Never run global Docker/volume/cache prune after a task, remove persistent/shared volumes, stop unrelated containers/JVMs, or truncate/reset Kiri's disk. Shared BuildKit uses GC (this Mac: 8 GiB target, 300s idle; applies next builder start), not per-task prune. Keep the existing Kiri 64 GiB virtual disk ceiling; it does not cap host-side blobs or guarantee immediate disk-space reclaim. For isolated Gradle checks prefer `--no-daemon --max-workers=2` and bounded project-compatible JVM memory; do not rewrite global settings or kill other sessions' daemons. Details: MEGAI `docs/task-resources.md`. Preserve provider/model/thinking settings.
+Never run global Docker/volume/cache prune after a task, remove persistent/shared volumes, stop unrelated containers/JVMs, or truncate/reset Kiri's disk. Shared BuildKit uses GC (this Mac: 8 GiB target, 300s idle), not per-task prune; keep the Kiri 64 GiB disk ceiling. For isolated Gradle checks use `--no-daemon --max-workers=2` and bounded JVM memory; don't rewrite global settings or kill other sessions' daemons. Details: MEGAI `docs/task-resources.md`. Preserve provider/model/thinking settings.
 <!-- megai:task-resources:end -->
+
+## Subagents and model routing (user rule, permanent)
+
+Every subagent, delegate, worker or parallel lane is a **Pi agent**: delegate with
+`providerInstanceId: "pi"` and a Pi model id (`openai/gpt-6.2-sol`,
+`openai/gpt-6.1-terra`, `opencode-go/...`, `antigravity/...`), with the thinking
+option (`{ thinking: "high" }`) when the task is real implementation work.
+
+GPT models are used **only** through Pi agents. Never delegate to the `codex`,
+`claudeAgent`, `cursor` or other CLI-driver providers for GPT work; those drivers are
+built on non-Pi runtimes and are reserved for an explicit user request naming them.
+Default parallel Pi lanes: 5, each in its own task worktree and its own database.
+
+<!-- workstreams:begin megai#1166 -->
+### Workstreams handoff
+
+- Execute only the assigned Brokan card in the assigned repo. Read its current brief, latest owner updates, repository rules, and existing branch/worktree or PR before editing. Reconstruct the goal, allowed paths, development base, acceptance and delivery from these sources. Chat history and other projects' work are outside this handoff.
+- Confirm the assigned host can run the required OS/toolchain/device checks and has capacity for heavy gates. If a required capability, scope decision or approval is missing, report the exact blocker on the same card and stop after preserving the candidate. Use the existing pause convention when unattended. Do not silently run a reduced gate or retry provider failures outside the existing backoff.
+- When the brief changes, reread it before further edits or delivery and reconcile it with the project owner. Resume on the same branch/worktree/PR after checking current HEAD and ownership. Read-only reviewers use the named candidate SHA and report to the owner without editing the candidate.
+- Use the normal delivery/evidence comment to record the brief version if present, full SHA, branch/PR, commands and results, any unmet acceptance and the next action. Link redacted PR/CI reports when available. For host-local evidence, include the machine and exact path. Keep evidence under the same project/task and avoid credentials or raw chat. Do not change the established delivery route or the meaning of `review`.
+<!-- workstreams:end -->

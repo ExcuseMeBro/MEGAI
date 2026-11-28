@@ -5,7 +5,14 @@ plan_mode_reasoning_effort = "xhigh"
 approval_policy = "never"
 sandbox_mode = "danger-full-access"
 
+project_doc_max_bytes = 65536
+# MEGAI: compact at 400k of the 500k window so long sessions keep quality (megai#1203)
+model_auto_compact_token_limit = 400000
+
 [projects."__HOME__/Projects"]
+trust_level = "trusted"
+
+[projects."__HOME__/PROJECTS/1mart-be"]
 trust_level = "trusted"
 
 [tui]
@@ -30,3 +37,47 @@ command = "/Applications/yab.app/Contents/MacOS/yab"
 args = ["mcp"]
 tool_timeout_sec = 900
 default_tools_approval_mode = "approve"
+
+[mcp_servers.openbot_context7]
+url = "http://127.0.0.1:1"
+enabled = false
+
+[mcp_servers.computer_use]
+command = "openbot-mcp"
+enabled = false
+
+[mcp_servers.openbot_github]
+url = "http://127.0.0.1:1"
+enabled = false
+
+[mcp_servers.agentmemory]
+command = "__NODE__"
+args = ["__HOME__/.local/share/agentmemory-package/node_modules/@agentmemory/agentmemory/dist/standalone.mjs"]
+
+[mcp_servers.agentmemory.env]
+AGENTMEMORY_TOOLS = "all"
+AGENTMEMORY_FORCE_PROXY = "1"
+
+[hooks.state."__HOME__/.codex/hooks.json:pre_tool_use:0:0"]
+trusted_hash = "sha256:dde5bbb3d876094a6cd7ca70bf42d7e399e82c0ee4953a1f7c52d21f9e57dd39"
+
+[hooks.state."__HOME__/.codex/hooks.json:stop:0:0"]
+trusted_hash = "sha256:2edf897c2c3ebc734fb02da9d5b1d9a7003bd3da50db4a79f8ad7ce74928542a"
+
+[hooks.state."__HOME__/.codex/hooks.json:pre_tool_use:1:0"]
+trusted_hash = "sha256:ace83207885905d49bb67b738b28f0c34403488da1342f941a32d28a7fb670b2"
+
+[hooks.state."__HOME__/.codex/hooks.json:post_tool_use:0:0"]
+trusted_hash = "sha256:7f5ec15c343d88895a8afcdc4e03a13d438c2c2a70df6c1cbe3128df4c817a58"
+
+[hooks.state."__HOME__/.codex/hooks.json:pre_compact:0:0"]
+trusted_hash = "sha256:527a7f0f3c160e1e4df19509704e1609ccd33521e792dd617e56f2c51cb20c9d"
+
+[hooks.state."__HOME__/.codex/hooks.json:session_start:0:0"]
+trusted_hash = "sha256:5c90ff6896bb644897271da1078128f26aca88dd38353458e7b842276c2bf54a"
+
+[hooks.state."__HOME__/.codex/hooks.json:user_prompt_submit:0:0"]
+trusted_hash = "sha256:a0a3e5ec15b2c03f6e4ddbe3f7daa75fbb6945c7124543cb158c812beccea84a"
+
+[hooks.state."__HOME__/.codex/hooks.json:stop:1:0"]
+trusted_hash = "sha256:8a20e84c3eb7ec53d08a68254ddec3aaf3ffd59237918b5d49896a57ddbb207e"

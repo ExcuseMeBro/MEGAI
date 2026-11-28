@@ -1,5 +1,5 @@
 {
-  "description": "MEGAI: continue once when GPT ends a turn by asking permission instead of finishing.",
+  "description": "MEGAI (synced from Pi): keep-going Stop hook and test-weakening push guard.",
   "hooks": {
     "Stop": [
       {
@@ -7,6 +7,80 @@
           {
             "type": "command",
             "command": "PATH=\"/opt/homebrew/bin:/usr/local/bin:$PATH\" node \"$HOME/.codex/hooks/megai-keep-going.mjs\"",
+            "timeout": 10
+          }
+        ]
+      },
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "PATH=\"/opt/homebrew/bin:/usr/local/bin:$PATH\" node \"$HOME/.local/share/agentmemory-package/node_modules/@agentmemory/agentmemory/plugin/scripts/stop.mjs\"",
+            "timeout": 10
+          }
+        ]
+      }
+    ],
+    "PreToolUse": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "PATH=\"/opt/homebrew/bin:/usr/local/bin:$PATH\" node \"$HOME/.local/share/megai-agent-hooks/test-guard.mjs\"",
+            "timeout": 30
+          }
+        ]
+      },
+      {
+        "matcher": "Edit|Write|Read|Glob|Grep",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "PATH=\"/opt/homebrew/bin:/usr/local/bin:$PATH\" node \"$HOME/.local/share/agentmemory-package/node_modules/@agentmemory/agentmemory/plugin/scripts/pre-tool-use.mjs\"",
+            "timeout": 10
+          }
+        ]
+      }
+    ],
+    "SessionStart": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "PATH=\"/opt/homebrew/bin:/usr/local/bin:$PATH\" node \"$HOME/.local/share/agentmemory-package/node_modules/@agentmemory/agentmemory/plugin/scripts/session-start.mjs\"",
+            "timeout": 10
+          }
+        ]
+      }
+    ],
+    "UserPromptSubmit": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "PATH=\"/opt/homebrew/bin:/usr/local/bin:$PATH\" node \"$HOME/.local/share/agentmemory-package/node_modules/@agentmemory/agentmemory/plugin/scripts/prompt-submit.mjs\"",
+            "timeout": 10
+          }
+        ]
+      }
+    ],
+    "PostToolUse": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "PATH=\"/opt/homebrew/bin:/usr/local/bin:$PATH\" node \"$HOME/.local/share/agentmemory-package/node_modules/@agentmemory/agentmemory/plugin/scripts/post-tool-use.mjs\"",
+            "timeout": 10
+          }
+        ]
+      }
+    ],
+    "PreCompact": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "PATH=\"/opt/homebrew/bin:/usr/local/bin:$PATH\" node \"$HOME/.local/share/agentmemory-package/node_modules/@agentmemory/agentmemory/plugin/scripts/pre-compact.mjs\"",
             "timeout": 10
           }
         ]

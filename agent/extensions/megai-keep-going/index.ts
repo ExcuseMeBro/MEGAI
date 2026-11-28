@@ -1,10 +1,17 @@
-import type { ExtensionAPI } from '@mariozechner/pi-coding-agent';
-import { CUSTOM_TYPE, NUDGE, classifyFinal, isGptModel, isQuestionPrompt, modeFromEnv } from './keep-going-core.mjs';
+import type { ExtensionAPI } from '@earendil-works/pi-coding-agent';
+import {
+  CUSTOM_TYPE, buildNudge, classifyFinal, fingerprint, isGptModel, isQuestionPrompt, isReservedBlock, maxFromEnv, modeFromEnv,
+} from './keep-going-core.mjs';
+import { buildJudgeInput, pickJudge, runJudge } from './judge.mjs';
 
-// When a GPT model ends a run by asking for permission/confirmation (or by saying
-// it changed nothing) this requests ONE continuation per user prompt with a short
-// "decide and finish" nudge. It never runs tools, changes settings or the model.
+// When a (GPT) model ends a run early (asks for permission, announces the next step
+// without doing it, hands back a plan or a list of remaining work, soft-refuses, or
+// says it changed nothing) this requests a bounded number of continuations with a
+// short "decide and finish" nudge. It never runs tools, changes settings or the model.
+// The budget is derived from the transcript, so it survives reloads and restarts.
 const EDIT_TOOLS = new Set(['edit', 'write', 'multi_edit', 'apply_patch', 'codemode']);
+// Custom messages that start a new unit of work, with a fresh budget (a Factory task).
+const SEGMENT_TYPES = new Set(['megai-factory']);
 
 function textOf(content: unknown): string {
   if (typeof content === 'string') return content;
@@ -15,45 +22,107 @@ function textOf(content: unknown): string {
     .join('\n');
 }
 
+const toolCalls = (m: any): any[] => (Array.isArray(m?.content) ? m.content.filter((c: any) => c?.type === 'toolCall') : []);
+const isOwn = (m: any) => m?.role === 'custom' && m.customType === CUSTOM_TYPE;
+
+// Factory verifies these hand-offs itself from Brokan and Git.
+const FACTORY_MARKER = /^(?:FACTORY_PAUSE|FACTORY_READY|FACTORY_DELIVERED\b.*)$/m;
+
+type Verdict = { reason: string; round: number; max: number; missing?: string };
+type JudgeCase = { judge: { request: string; reply: string; calls: any[]; edited: boolean; round: number; max: number } };
+
+/** Regex verdict only (no model call). Exported for tests. */
+export function decide(event: any, model: any, env: NodeJS.ProcessEnv = process.env): Verdict | null {
+  const result = assess(event, model, env);
+  return result && 'reason' in result ? result : null;
+}
+
+/** Regex verdict, or the evidence for the judge when the regex found no early stop. */
+export function assess(event: any, model: any, env: NodeJS.ProcessEnv = process.env): Verdict | JudgeCase | null {
+  const mode = modeFromEnv(env);
+  if (mode === 'off') return null;
+  if (mode === 'gpt' && !isGptModel(model)) return null;
+  if (event?.outcome !== 'completed' || event.continue) return null;
+  const preview = event.context;
+  // canContinue is false after a final assistant reply; the appended
+  // custom_message is what makes the next provider request valid.
+  if (!preview || (preview.pendingMessages?.length ?? 0) > 0) return null;
+
+  // contextMessages keep custom messages (agentmemory recall, this nudge) as role
+  // "custom", so the last "user" is the real prompt; llmMessages folds them into
+  // user turns. Fall back to llmMessages only if the preview lacks them.
+  const messages: any[] = preview.contextMessages?.length ? preview.contextMessages : (preview.llmMessages ?? []);
+  let start = -1;
+  for (let i = messages.length - 1; i >= 0; i--) {
+    const m = messages[i];
+    if (m?.role === 'user' || (m?.role === 'custom' && SEGMENT_TYPES.has(m.customType))) { start = i; break; }
+  }
+  if (start < 0) return null;
+  if (messages[start].role === 'user' && isQuestionPrompt(textOf(messages[start].content))) return null;
+
+  const segment = messages.slice(start + 1);
+  const max = maxFromEnv(env);
+  const nudges = segment.filter(isOwn).length;
+  if (nudges >= max) return null;
+
+  const assistants = segment.filter((m) => m?.role === 'assistant');
+  const final = assistants[assistants.length - 1];
+  if (!final || toolCalls(final).length) return null;
+  const finalText = textOf(final.content);
+
+  if (nudges > 0) {
+    // Since the last nudge: the same reply again, or a second text-only answer in a
+    // row, means the model is not moving; stop instead of looping.
+    const lastOwn = segment.map(isOwn).lastIndexOf(true);
+    const before = segment.slice(0, lastOwn).filter((m) => m?.role === 'assistant').at(-1);
+    const after = segment.slice(lastOwn + 1);
+    if (before && fingerprint(textOf(before.content)) === fingerprint(finalText)) return null;
+    const textOnly = !after.some((m) => m?.role === 'assistant' && toolCalls(m).length);
+    if (textOnly && nudges > 1) {
+      const prevOwn = segment.map(isOwn).lastIndexOf(true, lastOwn - 1);
+      const between = segment.slice(prevOwn + 1, lastOwn);
+      if (!between.some((m) => m?.role === 'assistant' && toolCalls(m).length)) return null;
+    }
+  }
+
+  const calls = assistants.flatMap(toolCalls);
+  const edited = calls.some((c: any) => EDIT_TOOLS.has(String(c.name ?? '').toLowerCase()));
+  const reason = classifyFinal(finalText, { edited, toolsRan: calls.length > 0 });
+  if (reason) return { reason, round: nudges + 1, max };
+  if (!finalText.trim() || isReservedBlock(finalText) || FACTORY_MARKER.test(finalText)) return null;
+  return { judge: { request: textOf(messages[start].content), reply: finalText, calls, edited, round: nudges + 1, max } };
+}
+
+/** Full decision: regex first, then the independent judge. Exported for tests. */
+export async function decideWithJudge(event: any, ctx: any, env: NodeJS.ProcessEnv = process.env): Promise<Verdict | null> {
+  const result = assess(event, ctx?.model, env);
+  if (!result) return null;
+  if ('reason' in result) return result;
+  const registry = ctx?.modelRegistry;
+  if (!registry) return null;
+  const judge = pickJudge(registry, ctx.model, env);
+  if (!judge) return null;
+  const verdict = await runJudge(registry, judge, buildJudgeInput(result.judge), ctx?.signal);
+  if (verdict?.verdict !== 'continue') return null;
+  return { reason: 'judge', round: result.judge.round, max: result.judge.max, missing: verdict.missing };
+}
+
 export default function (pi: ExtensionAPI) {
-  let nudged = false;
-
-  pi.on('before_agent_start', (event: any) => {
-    if (event?.messageType === 'user') nudged = false;
-  });
-
-  pi.on('agent_before_settle', (event: any, ctx: any) => {
-    if (process.env.MEGAI_KEEP_GOING_DEBUG) console.error('[keep-going]', JSON.stringify({ outcome: event?.outcome, cont: event?.continue, can: event?.context?.canContinue, pending: event?.context?.pendingMessages?.length, model: ctx?.model && { p: ctx.model.provider, id: ctx.model.id }, roles: (event?.context?.contextMessages ?? []).map((m: any) => m?.role), nudged }));
+  pi.on('agent_before_settle', async (event: any, ctx: any) => {
     try {
-      const mode = modeFromEnv();
-      if (mode === 'off' || nudged) return;
-      if (mode === 'gpt' && !isGptModel(ctx?.model)) return;
-      if (event.outcome !== 'completed' || event.continue) return;
-      const preview = event.context;
-      // canContinue is false after a final assistant reply; the appended
-      // custom_message below is what makes the next provider request valid.
-      if (!preview || (preview.pendingMessages?.length ?? 0) > 0) return;
-
-      // contextMessages keep custom messages (agentmemory recall, this nudge) as
-      // role "custom", so the last "user" is the real prompt; llmMessages folds them
-      // into user turns. Fall back to llmMessages only if the preview lacks them.
-      const messages: any[] = preview.contextMessages?.length ? preview.contextMessages : (preview.llmMessages ?? []);
-      let lastUser = -1;
-      for (let i = messages.length - 1; i >= 0; i--) {
-        if (messages[i]?.role === 'user') { lastUser = i; break; }
+      const verdict = await decideWithJudge(event, ctx);
+      // Another handler may have continued or input may have arrived while the judge ran.
+      if (verdict && (event.continue || ctx?.hasPendingMessages?.())) return;
+      if (process.env.MEGAI_KEEP_GOING_DEBUG) {
+        console.error('[keep-going]', JSON.stringify({ outcome: event?.outcome, cont: event?.continue, pending: event?.context?.pendingMessages?.length, model: ctx?.model && { p: ctx.model.provider, id: ctx.model.id }, verdict }));
       }
-      if (lastUser < 0 || isQuestionPrompt(textOf(messages[lastUser].content))) return;
-
-      const run = messages.slice(lastUser + 1).filter((m) => m?.role === 'assistant');
-      const final = run[run.length - 1];
-      if (!final) return;
-      const edited = run.some((m) => Array.isArray(m.content) && m.content.some(
-        (c: any) => c?.type === 'toolCall' && EDIT_TOOLS.has(String(c.name ?? '').toLowerCase())));
-      if (!classifyFinal(textOf(final.content), { edited })) return;
-
-      nudged = true;
+      if (!verdict) return;
       return {
-        entries: [...(event.entries ?? []), { type: 'custom_message', customType: CUSTOM_TYPE, content: NUDGE, display: true }],
+        entries: [...(event.entries ?? []), {
+          type: 'custom_message', customType: CUSTOM_TYPE, display: true,
+          content: buildNudge(verdict.reason, verdict.round, verdict.max, verdict.missing),
+          details: verdict,
+        }],
         continue: true,
       };
     } catch {

@@ -22,6 +22,22 @@ permission, confirm a plan or offer options for routine work.
 - Questions, opinions and explicit "just plan / don't change" requests stay
   read-only: answer them without making changes.
 
+# Finish line (long runs)
+
+A reply without a tool call ends your turn, so end it only when one of these is true:
+the acceptance is met and delivered with evidence; a reserved blocker remains after
+everything else is done; or the user asked only a question.
+
+- Do not end with what you will do next ("I'll now…", "Next, I will…", "Endi …
+  qilaman"). Make that tool call now instead.
+- Do not hand back a plan, "Next steps", "Remaining work" or "Qolgan ishlar" for work
+  you can do yourself. Do the work.
+- No task is too large for one turn. There is no limit on tool calls or time, and
+  context is compacted automatically. Split the work into steps yourself and keep going.
+- Do not swap in a simplified, partial or "first version" without saying so. Deliver
+  the full scope.
+- A short progress line is fine, but only in the same message as the next tool call.
+
 # Default loop: fastest path to a verified result
 
 1. Scope: read the request, applicable AGENTS.md and only the files on the critical
@@ -51,20 +67,10 @@ permission, confirm a plan or offer options for routine work.
 
 # UI and design work
 
-Before writing UI code (screen, page, component, styles), in this order:
-1. The project's own design wins: read its DESIGN.md / brief / theme tokens and the
-   existing components the screen will reuse. Never invent a new look for an element the
-   project already has; no hardcoded colors, radii, font sizes or one-off spacing.
-2. Read ONE matching skill in full before coding, not just its catalog line:
-   product UI (dashboard, admin, settings, tables, forms) → `interface-design`;
-   new website or landing page from scratch → `hallmark`;
-   Expo / React Native → `expo-design-system` + `mobile-native`;
-   cleaning up a screen that looks AI-generated → `unslop`.
-3. A user screenshot, Figma link or reference is the spec: match its layout, spacing,
-   type scale and colors exactly; do not "improve" it into a generic template.
-After the edit: run the `ai-design-check` checker on the changed UI files, fix its findings,
-and self-review states (hover, focus, disabled, empty, loading, error), responsive widths
-and dark mode when the project has it. Browser checks still follow AGENTS.md (/rwbrowser).
+For UI design, changes, or review, follow the global AGENTS.md "UI design skill
+routing" section. Read `anti-ui-slop` before the work, apply the relevant design
+skills and finish checks, and preserve the project's design and any supplied
+reference. Project browser and acceptance rules still apply.
 
 Speed rules: no progress narration between tool calls; do not re-read a file you
 just wrote or rerun an unchanged passing check; prefer tgrep/rg and bounded reads

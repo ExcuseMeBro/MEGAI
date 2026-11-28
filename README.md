@@ -1,17 +1,18 @@
 # 🥧 Pi config: latest snapshot
 
 > The live Pi setup, ready to restore on a new Mac with one command.
-> **Pi 1.5.2** and **Pi-Bolt 1.2.1** share `~/.pi/agent`, so both get the same config.
+> **Pi 1.7.0** and **Pi-Bolt 1.3.1** share `~/.pi/agent`, so both get the same config.
 
 | | |
 |---|---|
-| 🧠 Default model | `openai/gpt-6.1-sol` |
+| 🧠 Default model | `openai/gpt-6.2-sol` |
 | 💭 Thinking | `xhigh` for gpt-6.1-sol, `high` for other models (`modelThinkingLevels`) |
 | 🎨 UI work | `APPEND_SYSTEM.md` routes to one design skill, then `ai-design-check` |
 | 🤖 Codex CLI | `codex/` → `~/.codex`: gpt-6.1-sol `xhigh`, no approvals, full-access sandbox, same quality and design rules |
 | 🐍 Main tool | `ipython`, Unharnessed's persistent Python REPL |
-| 🛡️ Safety | every ipython cell passes through `megai-action-boundary` |
-| 🧩 Contents | 6 extensions · 76 skills · 3 prompts · 3 MCP servers |
+| 🛡️ Safety | every ipython cell passes through `megai-action-boundary`; `megai-test-guard` blocks weakening dev pushes |
+| 🏭 Factory | `/factory` runs Brokan todo/doing; `factory.json` gates every candidate through an independent read-only reviewer (`opencode-go/kimi-k3.1-pro:high`) before dev |
+| 🧩 Contents | 10 extensions · 84 skills · 3 prompts · 3 MCP servers · 1 local package |
 | 🌱 History | none: each update replaces the single commit |
 
 ---
@@ -72,11 +73,14 @@ agent/                 → ~/.pi/agent
 ├── settings.json      model, tools, packages, skill & prompt allowlists
 ├── AGENTS.md          global agent instructions
 ├── APPEND_SYSTEM.md   system prompt addendum
+├── factory.json       Factory review gate: reviewer model, fail level, repair rounds
 ├── defaults/          ORCHESTRATOR.md, AGENTS.md, verify.mjs
 ├── extensions/        🛡️ megai-action-boundary · 🔁 megai-keep-going · ✂️ megai-lean-prompt
-│                      📏 megai-project-size · 🔎 tgrep · 🐍 ipython
+│                      📏 megai-project-size · 🔎 tgrep · 🐍 ipython · 🏭 megai-factory
+│                      🌊 megai-factory-flow · 🧪 megai-test-guard · 💰 megai-budget-guard
+├── local-packages/    pi-agy-acp 0.2.0 (Antigravity ACP, MIT)
 ├── prompts/           mdev · prdev · rwbrowser
-├── skills/            76 skills
+├── skills/            84 skills
 ├── mcp.json           brokan · agentmemory · figma-console
 ├── npm/               package.json + package-lock.json
 └── uh-kernel/         requirements.txt + SOURCE (kernel recipe)

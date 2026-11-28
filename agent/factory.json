@@ -1,0 +1,9 @@
+{
+  "review": {
+    "enabled": true,
+    "model": "opencode-go/kimi-k3.1-pro:high",
+    "failOn": "high",
+    "repairs": 2,
+    "timeoutMin": 20
+  }
+}
