@@ -2,6 +2,7 @@ import { CONFIG_DIR_NAME, getAgentDir, type ExtensionAPI, type ExtensionContext 
 import { FactoryError, changes, commentedTasks, eligible, handedOff, lock, readDetails, readQueue, readTask, repository, selection, type Task } from './board.ts';
 import { clusterLock } from './cluster.ts';
 import { addLesson, feedback, forgetLesson, lessonsPath, lessonsPrompt, parseLessons, readLessons, recordFeedback } from './lessons.mjs';
+import { MISSING, clearRegression, coverage, covered, owedPath, recordOwed, setRegression, settleOwed } from './regression.mjs';
 import { CONFIG_FILE, EXAMPLE, RoutineError, lastSlot, loadRoutines, loadState, nextSlot, schedule as routineSchedule, slotKey, taskLimit, tick } from './routines.mjs';
 import { existsSync } from 'node:fs';
 import { writeFile } from 'node:fs/promises';
@@ -55,6 +56,10 @@ type Run = {
   rounds: number;
   resume?: string;
   rejected: number[];
+  owed: Set<number>;
+  checked: Set<number>;
+  exemptions: Set<string>;
+  regression?: { label: string; check: (dir: string, base: string, head: string) => string[] };
   targeted: boolean;
   parallel?: Parallel;
   pending: number[];
@@ -71,7 +76,12 @@ type Run = {
 
 type Started = 'started' | 'empty' | 'error' | 'busy';
 
-const RETURNED = 'This task came back after earlier work: the user\'s comments after the last agent note are review feedback. Address each point, and say how in your evidence note. The feedback is also saved to the project lessons.';
+const RETURNED = [
+  'This task came back after earlier work: the user\'s comments after an agent note are review feedback. Address each point, and say how in your evidence note. The feedback is also saved to the project lessons.',
+  'Regression test required: first add or strengthen a test that fails on what the user reported, then fix it. A dev push that adds or changes no assertion in a test file is blocked. Only when no automated test can cover the feedback (wording, docs, visual taste), put the trailer "Regression-Test: none - <why>" in a commit message instead; Factory shows it to the user. Name the test or the exemption in your evidence note.',
+].join('\n');
+const TEST_REPAIRS = 2;
+const RETURNED_GOAL = '\n\nThis task came back with the user\'s review feedback. Check that the added or changed test would fail without this change, or that the reason in a "Regression-Test: none" commit trailer is true.';
 const DIFF_LIMIT = Symbol.for('megai.diff-limit');
 type Limit = { lines: number; label: string } | undefined;
 /** Shared with megai-test-guard, which blocks a dev push over this budget. */
@@ -103,6 +113,9 @@ function repairInstruction(task: string, sha: string, result: ReviewResult, roun
     reportBlock(result),
   ].join('\n');
 }
+
+const testRepair = (task: string, sha: string, round: number, total: number) =>
+  `[Factory] Candidate ${sha} of Brokan ${task} was not accepted (attempt ${round} of at most ${total}): ${MISSING}. Commit a test that fails without the fix in the same task worktree, or the exemption trailer with a real reason.`;
 
 function approvedInstruction(task: string, line: string, limit?: Limit) {
   return [
@@ -200,7 +213,53 @@ export default function factory(pi: ExtensionAPI) {
     } catch {
       notify(ctx, `Could not save review feedback on ${project}#${id} to the lessons file.`, 'warning');
     }
-    return feedback(list).pending.length > 0;
+    try { return await recordOwed(getAgentDir(), project, id, list); }
+    catch { throw new FactoryError(`Cannot read or update ${owedPath(getAgentDir(), project)}; inspect it before continuing.`); }
+  }
+
+  // A claimed exemption is shown to the user, once per wording.
+  function accept(active: Run, id: number, exempt: string | undefined, ctx: ExtensionContext) {
+    active.checked.add(id);
+    const line = exempt && `${active.project}#${id} came back with feedback and claims no test can cover it: ${exempt}`;
+    if (!line || active.exemptions.has(line)) return;
+    active.exemptions.add(line);
+    notify(ctx, line, 'warning');
+  }
+
+  // The active task's regression requirement, shared with megai-test-guard.
+  function requireTest(active: Run, ctx: ExtensionContext) {
+    clearRegression(active.regression);
+    active.regression = undefined;
+    const id = active.current;
+    if (id === undefined || !active.owed.has(id)) return;
+    active.regression = { label: `Factory ${key(active)}`, check: (dir, base, head) => {
+      const result = coverage(dir, base, head);
+      if (!covered(result)) return [MISSING];
+      accept(active, id, result.exempt, ctx);
+      return [];
+    } };
+    setRegression(active.regression);
+  }
+
+  // A committed candidate of a returned task, before the independent review sees it.
+  function testMissing(active: Run, id: number, cwd: string, base: string, sha: string, ctx: ExtensionContext) {
+    if (!active.owed.has(id)) return false;
+    const result = coverage(cwd, base, sha);
+    if (!covered(result)) return true;
+    accept(active, id, result.exempt, ctx); // The push check repeats it.
+    return false;
+  }
+
+  // Forget the requirement only after a checked change was handed off.
+  async function settleTest(active: Run, ctx: ExtensionContext) {
+    const id = active.current!;
+    if (!active.owed.has(id)) return;
+    if (!active.checked.has(id)) {
+      notify(ctx, `${key(active)} came back with feedback and was handed off without a checked regression test or exemption; it is still owed.`, 'warning');
+      return;
+    }
+    await settleOwed(getAgentDir(), active.project, id);
+    active.owed.delete(id);
   }
 
   const limitFor = async (project: string, id: number): Promise<Limit> =>
@@ -316,6 +375,7 @@ export default function factory(pi: ExtensionAPI) {
     run = undefined;
     setLimit(undefined);
     clearGate(active.review?.gate);
+    clearRegression(active.regression);
     active.cancelled.abort();
     status(ctx);
     await active.parallel?.wave?.catch(() => {});
@@ -365,6 +425,8 @@ export default function factory(pi: ExtensionAPI) {
         active.goals.set(id, goalText(brief, `${active.project}#${id}`));
         active.sinceRead++;
         const came = await returned(active.project, id, comments, ctx);
+        if (came) active.owed.add(id);
+        requireTest(active, ctx);
         const limit = await limitFor(active.project, id);
         active.limit = limit;
         setLimit(limit);
@@ -385,7 +447,7 @@ export default function factory(pi: ExtensionAPI) {
       if (!eligible(task)) continue;
       ids.push(id);
       active.goals.set(id, goalText(brief, `${active.project}#${id}`));
-      if (await returned(active.project, id, comments, ctx)) back.add(id);
+      if (await returned(active.project, id, comments, ctx)) { back.add(id); active.owed.add(id); }
     }
     active.sinceRead += ids.length;
     if (!ids.length) return;
@@ -404,8 +466,19 @@ export default function factory(pi: ExtensionAPI) {
         await runWorker(location.cwd, parallel.model, prompt, combined);
         let candidate = await prepared(location, base, combined);
         const review = active.review;
-        if (!review) return candidate;
         for (let round = 1; ; round++) {
+          if (testMissing(active, id, candidate.cwd, base, candidate.sha, ctx)) {
+            const repairs = review?.config.repairs ?? TEST_REPAIRS;
+            if (round > repairs) {
+              active.rejected.push(id);
+              notify(ctx, `${task} has no regression test for the user's feedback after ${round} attempts; not delivered, worktree retained at ${location.cwd}.`, 'warning');
+              return;
+            }
+            await runWorker(location.cwd, parallel.model, `${prompt}\n${testRepair(task, candidate.sha, round, repairs + 1)}`, combined);
+            candidate = await prepared(location, base, combined);
+            continue;
+          }
+          if (!review) return candidate;
           const result = await reviewCandidate(active, id, candidate.sha, base, combined, ctx);
           if (result.approved) return candidate;
           if (round > review.config.repairs) {
@@ -440,6 +513,7 @@ export default function factory(pi: ExtensionAPI) {
         if (checked.sha !== candidate.sha) throw new FactoryError('Prepared commit changed before delivery; worktree retained.');
         active.current = candidate.id;
         parallel.current = candidate;
+        requireTest(active, ctx);
         const limit = await limitFor(active.project, candidate.id);
         active.limit = limit;
         setLimit(limit);
@@ -476,7 +550,7 @@ export default function factory(pi: ExtensionAPI) {
     active.goals.set(id, goalText(brief, task));
     if (!active.parallel) status(ctx, `Factory review · ${task} · ${sha.slice(0, 12)}`);
     const result = await runReview({ agentDir: getAgentDir(), cwd: where.cwd, base, model: review.model, config: review.config,
-      goal: active.goals.get(id) ?? `Brokan ${task}`, signal });
+      goal: `${active.goals.get(id) ?? `Brokan ${task}`}${active.owed.has(id) ? RETURNED_GOAL : ''}`, signal });
     signal.throwIfAborted();
     await candidateAt(active.board.root, sha, base, signal);
     if (result.approved) review.gate.approved.push(await patchId(where.cwd, base, sha, signal));
@@ -491,6 +565,17 @@ export default function factory(pi: ExtensionAPI) {
     const base = await latestDev(active.board.root, active.board.origin, signal);
     active.rounds++;
     active.retries = 0;
+    const where = await candidateAt(active.board.root, sha, base, signal);
+    if (testMissing(active, active.current!, where.cwd, base, sha, ctx)) {
+      active.resume = undefined;
+      const total = review.config.repairs + 1;
+      if (active.rounds >= total) {
+        active.blocked = active.current;
+        notify(ctx, `${key(active)} has no regression test for the user's feedback after ${active.rounds} attempts; candidate ${sha.slice(0, 12)} retained, not delivered.`, 'warning');
+        return undefined;
+      }
+      return [testRepair(key(active), sha, active.rounds, total), 'Stop before syncing, merging or pushing dev. End with FACTORY_READY followed by a space and the full new candidate SHA on its own line, or with FACTORY_PAUSE on a real blocker.'].join('\n');
+    }
     const result = await reviewCandidate(active, active.current!, sha, base, signal, ctx);
     if (result.approved) {
       const line = reviewLine(result, review.model, sha);
@@ -551,7 +636,7 @@ export default function factory(pi: ExtensionAPI) {
       controller.signal.throwIfAborted();
       const localUnlock = await lock(getAgentDir(), bound.project);
       active = { project: bound.project, board: { repo: bound.repo, github: bound.github, configured: bound.configured, root: bound.root, origin: bound.url },
-        review, goals: new Map(), rounds: 0, rejected: [],
+        review, goals: new Map(), rounds: 0, rejected: [], owed: new Set(), checked: new Set(), exemptions: new Set(),
         targeted: target.id !== undefined, pending: [], attempted: new Set(), sinceRead: 0,
         retries: 0, reviewed: 0, cancelled: controller, release: localUnlock };
       // The cluster reservation covers routine creation and the queue read too.
@@ -595,7 +680,7 @@ export default function factory(pi: ExtensionAPI) {
         status(ctx);
       }
     } finally {
-      if (active && run !== active) { clearGate(active.review?.gate); status(ctx); await release(active, ctx); }
+      if (active && run !== active) { clearGate(active.review?.gate); clearRegression(active.regression); status(ctx); await release(active, ctx); }
       starting = undefined;
     }
     if (errorMessage && !controller.signal.aborted) result = report(preparing ? 'failed' : 'error', errorMessage);
@@ -780,6 +865,7 @@ export default function factory(pi: ExtensionAPI) {
         }
         await verifyDelivery(active.parallel.root, active.parallel.origin, active.parallel.current!, active.parallel.base!, receipt, active.cancelled.signal);
         await checkDev(active);
+        await settleTest(active, ctx);
         active.reviewed++;
         prompt = await nextDelivery(active, ctx);
         if (!prompt) notify(ctx, `${active.reviewed} handed off. Queue exhausted.`);
@@ -787,6 +873,7 @@ export default function factory(pi: ExtensionAPI) {
         // The review gate blocked every unapproved dev push, so no unreviewed change reached dev.
         await checkDev(active);
         if (active.review && !active.resume) notify(ctx, `${key(active)} handed off without a reviewed Git candidate; origin/dev did not move. Check it was runtime-only.`, 'warning');
+        await settleTest(active, ctx);
         active.reviewed++;
         prompt = await next(active, ctx);
         if (!prompt && !active.cancelled.signal.aborted && !ctx.signal?.aborted) {
