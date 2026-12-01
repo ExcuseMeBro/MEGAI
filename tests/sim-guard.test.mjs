@@ -4,7 +4,10 @@ import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, wr
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { test } from 'node:test';
+import { test as nodeTest } from 'node:test';
+
+// The script drives Xcode tools and plutil, so it only exists on macOS.
+const test = process.platform === 'darwin' ? nodeTest : nodeTest.skip;
 
 const script = fileURLToPath(new URL('../skills/sim-guard/sim-guard.sh', import.meta.url));
 const USER_SIM = '46D622F2-AD60-4C1A-AEB0-9985D4BE62B1';
@@ -33,6 +36,9 @@ def devices(s, booted_only=False):
 if tool == "memory_pressure":
     if os.environ.get("FAKE_MEM_FAIL"): sys.exit(1)
     print("System-wide memory free percentage: %s%%" % os.environ.get("FAKE_FREE", "60")); sys.exit(0)
+if tool == "sysctl":
+    if os.environ.get("FAKE_SWAP_FAIL"): sys.exit(1)
+    print("total = 5120.00M  used = %s.00M  free = 1.00M  (encrypted)" % os.environ.get("FAKE_SWAP_USED", "1000")); sys.exit(0)
 if tool == "xcrun":
     assert a[0] == "simctl"; c = a[1:]
     if c[:2] == ["list", "runtimes"]:
@@ -60,7 +66,35 @@ if tool == "simslim":
         locked(lambda s: [d.update(state="Booted") for d in s["devices"] if d["udid"] == a[1]]); sys.exit(0)
     if a[0] == "shutdown":
         locked(lambda s: [d.update(state="Shutdown") for d in s["devices"] if d["udid"] == a[1]]); sys.exit(0)
-    if a[0] in ("on", "verify", "measure"): print("ok"); sys.exit(0)
+    CATS = {"store": ["com.apple.apsd", "com.apple.storekitd"], "photos": ["com.apple.assetsd"], "search": ["com.apple.searchd"],
+            "siri": ["com.apple.assistantd"], "web": ["com.apple.swcd"]}
+    ALL = {l for v in CATS.values() for l in v}
+    def want():
+        if "--profile" in a:
+            with open(a[a.index("--profile") + 1]) as f: pr = json.load(f)
+            exc, keep = pr["except"], pr["keep"]
+        else: exc, keep = a[a.index("--except") + 1].split(","), []
+        return ALL - {l for c in exc for l in CATS[c]} - set(keep)
+    if a[0] == "measure": print("%s: 1 processes" % a[1]); sys.exit(0)
+    if a[0] == "profiles": print(json.dumps([{"id": k, "labels": v} for k, v in CATS.items()])); sys.exit(0)
+    if a[0] == "doctor":
+        print(json.dumps([{"id": "push", "labels": ["com.apple.apsd"]}, {"id": "files-recents", "labels": ["com.apple.searchd"]},
+                          {"id": "universal-links", "labels": ["com.apple.swcd"]}])); sys.exit(0)
+    if a[0] in ("on", "off", "enable"):
+        if os.environ.get("FAKE_ON_FAIL"): sys.exit(1)
+        time.sleep(float(os.environ.get("FAKE_BOOT_SECS", "0")) if a[0] == "on" else 0)
+        def change(s):
+            d = next(d for d in s["devices"] if d["udid"] == a[1]); off = set(d.get("off", []))
+            if a[0] == "on": off = off | want() if "--no-reboot" in a else want()
+            elif a[0] == "off": off = set()
+            else: off -= {l for x in " ".join(a[2:]).replace(",", " ").split() for l in CATS.get(x, [x])}
+            d["off"] = sorted(off)
+            if a[0] == "on" and "--preserve-boot-state" not in a: d["state"] = "Booted"
+        locked(change); sys.exit(0)
+    if a[0] == "verify":
+        off = set(next(d for d in load()["devices"] if d["udid"] == a[1]).get("off", []))
+        if "--json" in a: print(json.dumps({"ok": off == want(), "missing": sorted(want() - off), "extra": sorted(off - want())}))
+        sys.exit(0 if off == want() else 1)
     if a[0] == "top":
         s = load()
         if not any(d["state"] == "Booted" for d in s["devices"]): print(json.dumps({"sims": None})); sys.exit(0)
@@ -73,7 +107,7 @@ function setup(t, devices = [{ udid: USER_SIM, name: 'iPhone 18 Pro', type: 'com
   const root = mkdtempSync(join(tmpdir(), 'sim-guard-'));
   t.after(() => rmSync(root, { recursive: true, force: true }));
   const bin = join(root, 'bin'); mkdirSync(bin);
-  for (const tool of ['xcrun', 'simslim', 'memory_pressure']) { writeFileSync(join(bin, tool), FAKE); chmodSync(join(bin, tool), 0o755); }
+  for (const tool of ['xcrun', 'simslim', 'memory_pressure', 'sysctl']) { writeFileSync(join(bin, tool), FAKE); chmodSync(join(bin, tool), 0o755); }
   const state = join(root, 'state.json'); writeFileSync(state, JSON.stringify({ devices }));
   const env = { ...process.env, PATH: `${bin}:/usr/bin:/bin:/usr/sbin:/sbin`, FAKE_STATE: state, FAKE_LOG: join(root, 'log'),
     SIM_GUARD_HOME: join(root, 'home'), HOME: root };
@@ -195,5 +229,147 @@ test('kernel lock: a crashed holder leaves no lock; a live holder blocks until t
   const blocked = s.run(['release', u, token], { SIM_GUARD_LOCK_WAIT: '1' });
   assert.equal(blocked.status, 1); assert.match(blocked.stdout, /held the lock/);
   holder.kill(); await new Promise(r => holder.once('close', r));
+  assert.equal(s.run(['release', u, token]).status, 0);
+});
+
+const flutterApp = (dir, deps, plist = '') => {
+  mkdirSync(join(dir, 'ios', 'Runner'), { recursive: true });
+  writeFileSync(join(dir, 'pubspec.yaml'), `name: app\ndependencies:\n${deps.map(d => `  ${d}: ^1.0.0\n`).join('')}dev_dependencies:\n  file_picker: any\n`);
+  writeFileSync(join(dir, 'ios', 'Runner', 'Info.plist'), `<?xml version="1.0"?><plist version="1.0"><dict>${plist}</dict></plist>`);
+  return dir;
+};
+const profileOf = r => JSON.parse(r.stdout.replace(/^#.*\n/, ''));
+
+test('profile follows the project: packages, Info.plist, own file, union, no project', t => {
+  const s = setup(t);
+  const push = flutterApp(join(s.root, 'push'), ['firebase_messaging']);
+  assert.deepEqual(profileOf(s.run(['profile', push])).keep, ['com.apple.apsd']);
+  assert.deepEqual(profileOf(s.run(['profile', join(push, 'ios', 'Runner')])).keep, ['com.apple.apsd'], 'found from a subfolder');
+  const pics = flutterApp(join(s.root, 'pics'), ['dio'], '<key>NSPhotoLibraryUsageDescription</key><string>x</string>');
+  const p = profileOf(s.run(['profile', pics]));
+  assert.deepEqual([p.except, p.keep], [['photos'], []], 'dev_dependencies do not count');
+  const both = profileOf(s.run(['profile', push, pics]));
+  assert.deepEqual([both.except, both.keep], [['photos'], ['com.apple.apsd']]);
+  const own = flutterApp(join(s.root, 'own'), ['firebase_messaging']);
+  writeFileSync(join(own, '.simslim.json'), '{"name":"own","except":["siri"],"keep":[]}');
+  assert.equal(profileOf(s.run(['profile', own])).name, 'own');
+  assert.deepEqual(profileOf(s.run(['profile', own, push])).except, ['siri']);
+  const expo = join(s.root, 'expo'); mkdirSync(expo);
+  writeFileSync(join(expo, 'package.json'), '{"dependencies":{"expo":"1","expo-document-picker":"1"}}');
+  assert.deepEqual(profileOf(s.run(['profile', expo])).keep, ['com.apple.searchd']);
+  const none = join(s.root, 'none'); mkdirSync(none);
+  assert.match(s.run(['profile', none]).stdout, /no app project: --except store,web/);
+  assert.match(s.run(['profile', push], { SIMSLIM_EXCEPT: 'siri' }).stdout, /--except siri/);
+  assert.equal(s.run(['profile', join(s.root, 'absent')]).status, 1);
+});
+
+test('acquire recreates a deleted pool, drops its leases and applies the project profile', t => {
+  const s = setup(t);
+  s.run(['init', '1']);
+  const [, dead] = s.run(['acquire']).stdout.match(/ACQUIRED (\S+) /);
+  const st = s.read(); st.devices = st.devices.filter(d => d.udid !== dead); writeFileSync(s.env.FAKE_STATE, JSON.stringify(st));
+  const push = flutterApp(join(s.root, 'push'), ['firebase_messaging']);
+  const bad = s.run(['acquire', '--project', join(s.root, 'absent')]);
+  assert.equal(bad.status, 1); assert.equal(s.read().devices.length, 1, 'a bad project creates nothing');
+  const low = s.run(['acquire'], { FAKE_FREE: '10' });
+  assert.equal(low.status, 1); assert.equal(s.read().devices.length, 1, 'no recreation without headroom');
+  const a = s.run(['acquire', '--project', push]);
+  assert.equal(a.status, 0, a.stdout + a.stderr);
+  const [, u] = a.stdout.match(/ACQUIRED (\S+) /);
+  assert.equal(existsSync(join(s.home, 'leases', dead)), false);
+  const d = s.read().devices.find(d => d.udid === u);
+  assert.equal(d.state, 'Booted'); assert.ok(!d.off.includes('com.apple.apsd') && d.off.includes('com.apple.swcd'));
+  assert.equal(s.read().devices[0].off, undefined, 'user sim untouched');
+});
+
+test('a sim that cannot be slimmed is not handed out', t => {
+  const s = setup(t);
+  s.run(['init', '1']);
+  const a = s.run(['acquire'], { FAKE_ON_FAIL: '1' });
+  assert.equal(a.status, 1); assert.doesNotMatch(a.stdout, /ACQUIRED/);
+  assert.match(s.run(['acquire']).stdout, /ACQUIRED/, 'lease was dropped');
+});
+
+test('heavy or unreadable swap blocks booting', t => {
+  const s = setup(t);
+  s.run(['init', '1']);
+  assert.match(s.run(['acquire'], { FAKE_SWAP_USED: '4700' }).stdout, /BLOCKED: 91% of swap/);
+  assert.match(s.run(['acquire'], { FAKE_SWAP_FAIL: '1' }).stdout, /can't read swap/);
+  assert.equal(s.run(['acquire'], { FAKE_SWAP_USED: '0' }).status, 0);
+});
+
+test('slim changes only the named user sim, in place; unslim restores it', t => {
+  const s = setup(t);
+  s.run(['init', '1']);
+  const pool = s.read().devices[1].udid;
+  const set = f => { const st = s.read(); f(st.devices[0]); writeFileSync(s.env.FAKE_STATE, JSON.stringify(st)); };
+  set(d => { d.state = 'Booted'; d.off = ['com.apple.apsd']; });
+  const push = flutterApp(join(s.root, 'push'), ['firebase_messaging']);
+  writeFileSync(s.env.FAKE_LOG, '');
+  const r = s.run(['slim', USER_SIM, '--project', push]);
+  assert.equal(r.status, 0, r.stdout + r.stderr);
+  let d = s.read().devices[0];
+  assert.ok(!d.off.includes('com.apple.apsd'), 'a needed service that was off is started');
+  assert.ok(d.off.includes('com.apple.storekitd'));
+  assert.deepEqual([d.state, d.apps], ['Booted', ['com.user.app']]);
+  assert.match(s.log(), /simslim on \S+ --no-reboot/);
+  assert.doesNotMatch(s.log(), /shutdown|erase|uninstall|keychain|delete/);
+  assert.equal(s.run(['unslim', USER_SIM]).status, 0);
+  assert.deepEqual(s.read().devices[0].off, []); assert.equal(s.read().devices[0].state, 'Booted');
+  assert.equal(s.run(['slim', 'booted']).status, 0);
+  assert.ok(s.read().devices[0].off.length); assert.ok(!s.log().includes(`simslim on ${pool}`), 'booted skips pool sims');
+  set(x => { x.state = 'Shutdown'; });
+  assert.equal(s.run(['slim', USER_SIM]).status, 0);
+  assert.equal(s.read().devices[0].state, 'Shutdown', 'a shut-down sim stays shut down');
+  for (const c of ['slim', 'unslim']) {
+    assert.equal(s.run([c, pool]).status, 2); assert.equal(s.run([c, 'x']).status, 2); assert.equal(s.run([c]).status, 2);
+  }
+  assert.equal(s.run(['slim', USER_SIM, '--project']).status, 2);
+  assert.equal(s.run(['slim', 'FFFFFFFF-FFFF-FFFF-FFFF-FFFFFFFFFFFF']).status, 2);
+  assert.equal(s.run(['slim', 'booted'], { FAKE_SIMCTL_FAIL: '1' }).status, 1);
+});
+
+test('run passes the udid, keeps the exit code and always releases', async t => {
+  const s = setup(t);
+  s.run(['init', '1']);
+  const free = () => { const d = s.read().devices[1]; return d.state === 'Shutdown' && !existsSync(join(s.home, 'leases', d.udid)); };
+  const u = s.read().devices[1].udid;
+  const ok = s.run(['run', '--', '/bin/sh', '-c', 'echo "got $SIM_UDID $1"; exit 7', 'sh', 'id={udid}']);
+  assert.equal(ok.status, 7, ok.stdout + ok.stderr); assert.match(ok.stdout, new RegExp(`got ${u} id=${u}`)); assert.ok(free());
+  assert.equal(s.run(['run', '--', '/no/such/cmd']).status, 127); assert.ok(free());
+  assert.equal(s.run(['run', '--', '/bin/sh', '-c', 'kill -9 $$']).status, 137); assert.ok(free());
+  const broken = s.run(['run', '--', '/usr/bin/true'], { FAKE_KEYCHAIN_FAIL: '1' });
+  assert.equal(broken.status, 1); assert.match(broken.stderr, /--recover/); assert.ok(!free());
+  assert.equal(s.run(['release', u, '--recover']).status, 0);
+  for (const bad of [['run'], ['run', '--'], ['run', '--nope', '--', 'true'], ['run', 'true']]) assert.equal(s.run(bad).status, 2);
+  const blocked = s.run(['run', '--', '/usr/bin/touch', join(s.root, 'ran')], { FAKE_FREE: '5' });
+  assert.equal(blocked.status, 1); assert.equal(existsSync(join(s.root, 'ran')), false);
+  for (const sig of ['SIGTERM', 'SIGINT']) {
+    const c = spawn('/bin/bash', [script, 'run', '--', '/bin/sh', '-c', 'echo READY; exec sleep 30'], { env: s.env, stdio: ['ignore', 'pipe', 'pipe'] });
+    await new Promise(r => c.stdout.on('data', d => /READY/.test(d) && r()));
+    c.kill(sig);
+    const status = await new Promise(r => c.on('close', r));
+    assert.equal(status, sig === 'SIGTERM' ? 143 : 130); assert.ok(free(), `${sig} releases`);
+  }
+});
+
+test('recreating the pool leaves a leased sim running, slim as it was and in the pool', t => {
+  const s = setup(t);
+  s.run(['init', '3']);
+  const push = flutterApp(join(s.root, 'push'), ['firebase_messaging']);
+  const [, u, token] = s.run(['acquire', '--project', push]).stdout.match(/ACQUIRED (\S+) (\S+)/);
+  const off = s.read().devices.find(d => d.udid === u).off;
+  const gone = s.read().devices.at(-1).udid;
+  const st = s.read(); st.devices = st.devices.filter(d => d.udid !== gone); writeFileSync(s.env.FAKE_STATE, JSON.stringify(st));
+  writeFileSync(s.env.FAKE_LOG, '');
+  const r = s.run(['acquire']);
+  assert.match(r.stdout, /ACQUIRED/, r.stdout + r.stderr);
+  assert.ok(!s.log().includes(`simslim on ${u}`), 'the sim in use is not touched');
+  const d = s.read().devices.find(d => d.udid === u);
+  assert.deepEqual([d.state, d.off], ['Booted', off]);
+  const pool = () => readFileSync(join(s.home, 'pool'), 'utf8').match(/^[0-9A-F-]{36}/gm);
+  assert.equal(pool().length, 3, 'the pool keeps its size');
+  assert.equal(s.run(['init', '1']).status, 0);
+  assert.ok(pool().includes(u), 'a smaller init keeps the leased sim');
   assert.equal(s.run(['release', u, token]).status, 0);
 });
