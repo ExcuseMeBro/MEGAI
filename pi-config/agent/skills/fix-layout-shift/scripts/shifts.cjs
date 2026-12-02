@@ -12,7 +12,7 @@
 // saves the session to the storageState file. The password stays in the
 // browser and never passes through this script or the agent running it.
 //
-// Needs `npm i -D playwright-core`, Google Chrome (CHROME_PATH= for another
+// Needs playwright-core (preinstalled in this skill's scripts/node_modules), Google Chrome (CHROME_PATH= for another
 // build), and ffmpeg on the PATH for `compare`.
 //
 // Config (shifts.config.cjs):
@@ -242,6 +242,7 @@ async function login(configPath) {
   console.log("Sign in in the browser window, then press Enter here.");
   await new Promise((resolve) => process.stdin.once("data", resolve));
   await ctx.storageState({ path: file });
+  fs.chmodSync(file, 0o600);
   await browser.close();
   console.log(`Saved the session to ${path.relative(process.cwd(), file)}. Keep it out of git.`);
   process.exit(0);

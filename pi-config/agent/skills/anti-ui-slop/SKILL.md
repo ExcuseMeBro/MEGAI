@@ -1,6 +1,7 @@
 ---
 name: anti-ui-slop
 description: Required design contract and finish check for all UI design, implementation, fixes, or reviews. Adapt the project's visual language, cover real content and states, and prevent template-driven UI on web, desktop and mobile.
+disable-model-invocation: true
 ---
 
 # Anti UI Slop

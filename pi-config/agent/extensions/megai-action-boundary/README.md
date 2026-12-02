@@ -31,7 +31,14 @@ shell; shell heredocs are. `git reset --hard`, a worktree-wide `git clean -fd/-f
 creating tags, local `sudo` and remote-script piping still need a prompt.
 
 Recognized categories: recursive destructive file and Git cleanup, push/tag/release,
-remote script piping, privilege escalation, and Brokan task/project deletion.
+remote script piping, privilege escalation, secret upload (`secret-exfil`: a network
+tool such as curl/wget/nc/scp/rsync in the same step as `.env*`, `id_rsa`/`id_ed25519`,
+`*.pem`/`*.key` or another `~/.ssh/` private file; `.env.example`-style templates, `.pub`
+keys and an ssh `-i <key>` identity do not count), and Brokan task/project deletion.
+
+Claude Code and Codex use the same `classify()` through
+`scripts/agent-hooks/action-boundary.mjs` (installed by `megai-agent-sync`, see
+`docs/agent-sync.md`): Claude gets `ask`, Codex (no `ask` support) gets `deny`.
 Broad process stop (`pkill`, `killall`, `launchctl`/`systemctl` stop) is blocked; stopping
 one blocking process by exact numeric PID (`kill <PID>`) is allowed without a prompt.
 UI confirmation displays the bounded exact

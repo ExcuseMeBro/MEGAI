@@ -13,7 +13,8 @@
   "prompts": [
     "!**",
     "+prompts/mdev.md",
-    "+prompts/prdev.md"
+    "+prompts/prdev.md",
+    "+prompts/grill.md"
   ],
   "skills": [
     "!**",
@@ -37,9 +38,26 @@
     "+skills/design-taste-frontend/SKILL.md",
     "+skills/web-design-guidelines/SKILL.md",
     "+skills/codemod/SKILL.md",
-    "+skills/ui-taste/SKILL.md",
     "+skills/fix-layout-shift/SKILL.md",
-    "+skills/break-ui/SKILL.md"
+    "+skills/break-ui/SKILL.md",
+    "+skills/ui-taste/SKILL.md",
+    "+skills/designer-me/SKILL.md",
+    "+skills/tdd/SKILL.md",
+    "+skills/diagnosing-bugs/SKILL.md",
+    "+skills/agp-9-upgrade/SKILL.md",
+    "+skills/android-intent-security/SKILL.md",
+    "+skills/android-permissions-security/SKILL.md",
+    "+skills/csharp-expert/SKILL.md",
+    "+skills/dotnet-run-tests/SKILL.md",
+    "+skills/fp-check/SKILL.md",
+    "+skills/play-policy-insights/SKILL.md",
+    "+skills/property-based-testing/SKILL.md",
+    "+skills/r8-analyzer/SKILL.md",
+    "+skills/rust-review/SKILL.md",
+    "+skills/sharp-edges/SKILL.md",
+    "+skills/socratic-tutor/SKILL.md",
+    "+skills/supply-chain-risk-auditor/SKILL.md",
+    "+skills/variant-analysis/SKILL.md"
   ],
   "packages": [
     {
@@ -64,5 +82,8 @@
   ],
   "retry": {
     "maxRetries": 8
-  }
+  },
+  "enabledModels": [
+    "opencode-go/deepseek-v4.1-flash"
+  ]
 }

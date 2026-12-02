@@ -23,7 +23,9 @@ The script's runtime is preinstalled: `playwright-core` lives in `~/.pi/agent/sk
 node ~/.pi/agent/skills/fix-layout-shift/scripts/shifts.cjs run shifts.config.cjs before
 ```
 
-Keep `shifts.config.cjs`, the `storageState` file and `out/layout-shift/` out of commits (add them to the project's ignore file or delete them when done). Start the project's own dev server for the run and stop it afterwards.
+If `scripts/node_modules` is missing (a fresh restore), run once: `cd ~/.pi/agent/skills/fix-layout-shift/scripts && npm ci --ignore-scripts && node_modules/.bin/playwright-core install ffmpeg`. Never copy the script into the project or add `playwright-core` to its dependencies.
+
+Keep `shifts.config.cjs`, the `storageState` file and `out/layout-shift/` out of commits (add them to the project's ignore file before the first run, or delete them when done). The script writes the `storageState` file as 0600: it holds a live session. Write `shifts.config.cjs` yourself in this run; if the repo already has one, read it before running it, since the script executes it as code. Start the project's own dev server for the run and stop it afterwards.
 
 When an agent invokes this skill on its own as part of a task, skip the Initial Response, scope the run to the routes the task touched (all routes only when asked), fix every cause found, and finish with the Phase 6 proof without waiting for a go-ahead.
 
@@ -54,16 +56,16 @@ Two failure modes, and the first is worse:
 
 List every route and the main flows through them. Read the router (file-based routes, route config, sitemap) for the routes. For flows, find the things users actually do: sign in, create the main object, edit it, search, filter, paginate, submit forms, open dialogs, switch tabs.
 
-Note which pages need auth or seed data, and how to get it: an existing `storageState` file, a seed script, a local auth bypass the project already has. If there's no way in, ask the user to run `node shifts.cjs login shifts.config.cjs` (Phase 2 sets up the script and config). It opens a browser at the app, they sign in themselves, and it saves the session to the config's `storageState` file, so no password passes through you (Hard Rule 7). Make sure that file is gitignored. A shift test of the logged-out page alone misses most of the app.
+Note which pages need auth or seed data, and how to get it: an existing `storageState` file, a seed script, a local auth bypass the project already has. If there's no way in, ask the user to run `node ~/.pi/agent/skills/fix-layout-shift/scripts/shifts.cjs login shifts.config.cjs` (Phase 2 sets up the script and config). It opens a browser at the app, they sign in themselves, and it saves the session to the config's `storageState` file, so no password passes through you (Hard Rule 7). Make sure that file is gitignored. A shift test of the logged-out page alone misses most of the app.
 
 **Completion criterion:** every route is listed, every main flow is written as a sequence of steps, and you can reach every authenticated page.
 
 ### Phase 2 — Record the shifts
 
-Measure every route at both widths on the throttled connection. With a browser available, use [scripts/shifts.cjs](scripts/shifts.cjs): copy it next to the project, run `npm i -D playwright-core` and `npx playwright-core install ffmpeg` (Playwright's own build, for recording video), write the config described at the top of the script, start the app, and run:
+Measure every route at both widths on the throttled connection. With a browser available, use [scripts/shifts.cjs](scripts/shifts.cjs) in place (see Local runtime above; nothing is copied or added to the project), write the config described at the top of the script yourself in this run, start the app, and run:
 
 ```bash
-node shifts.cjs run shifts.config.cjs before
+node ~/.pi/agent/skills/fix-layout-shift/scripts/shifts.cjs run shifts.config.cjs before
 ```
 
 It loads each route on Slow 4G with the cache disabled, 4× CPU throttling on mobile, records every shift with its time, size, and the elements that moved (from where to where), outlines each moving element in red on the video, and writes `out/layout-shift/before/report.md` plus one video per route and width.
@@ -107,8 +109,8 @@ Fix each cause, at its source, in the project's conventions: in the shared compo
 Re-run the exact same config with a new label, then build the side-by-side videos:
 
 ```bash
-node shifts.cjs run shifts.config.cjs after
-node shifts.cjs compare before after
+node ~/.pi/agent/skills/fix-layout-shift/scripts/shifts.cjs run shifts.config.cjs after
+node ~/.pi/agent/skills/fix-layout-shift/scripts/shifts.cjs compare before after
 ```
 
 `compare` writes one `out/layout-shift/compare/<route>-<width>.mp4` per page, before on the left and after on the right. Watch each one. If a red outline still flashes on the right, the fix didn't land: go back to Phase 4 for that shift.

@@ -29,9 +29,9 @@ Autonomous dev delivery); never infer approval for main, releases, tags or force
 ## UI design skill routing
 
 For every UI design, implementation, fix, or review (web, desktop, or mobile),
-delegated work included: read `anti-ui-slop`, `ui-taste` and
+delegated work included: read `designer-me` and
 `~/.pi/agent/rules/ui-design.md` before choosing a direction, editing, or
-reviewing code. A supplied reference is
+reviewing code; load other design skills only as those two route. A supplied reference is
 the spec. Don't claim a visual pass without rendered evidence; a read-only review
 changes no source; skills do not authorize browser runs or third-party connections.
 Skip both for non-UI tasks.
@@ -105,7 +105,11 @@ EVERY delivered commit in remote main in EVERY affected repository.
   user's OK and a `Checks-Change: <reason>` commit trailer, or the review gate blocks.
 - Ground truth, not reading: run it, open it, click it, recompute numbers from the
   source. Asking yourself "are you sure?" or re-reading your own code is not a check.
-  For a bug fix the RED test reproduces the reported symptom before the fix.
+  For a bug fix the RED test reproduces the reported symptom before the fix: a
+  one-command repro goes red before any theory, then 3-5 ranked hypotheses tested one
+  change at a time, and the repro becomes the regression test (`diagnosing-bugs`).
+  Expected values come from an independent source (literal, worked example, spec),
+  never recomputed the way the code does (`tdd`).
 - Independent checker: every code change except docs-only or single-line mechanical
   ones runs `megai-change-review` (fresh read-only Pi process; it sees the goal, the
   diff and `CHECKS.md`, never your reasoning, and cannot edit). Its default is no: a
@@ -249,9 +253,18 @@ the only durable memory. Beacon stays local: never `beacon endpoint connect`,
 `beacon mcp connect`, `beacon share`, `beacon login` or `memory evaluations run`, and
 keep `BEACON_TELEMETRY=0`, `BEACON_INTEL=0`.
 
+Claude Code and Codex also keep their own memories, which the other agents cannot
+see: when you save a durable fact there, `mem_save` it to Engram too. Continuing
+earlier work in a fresh session: get your bearings yourself from the Brokan task and
+its comments, Beacon `summarize_activity` for the repo, and Engram, before asking.
+
 ## Bounded context and continuity
 
 Choose the next critical-path action; avoid speculative tooling or duplicate rules.
+When a task spans a system of repos, read the sibling repos freely (read-only); writes
+stay in the task's worktree. Plan in the conversation; plan mode is not used for routine work.
+Writing or editing a rule, skill or prompt: state what and why, and give the how only
+where models get it wrong; delete or merge a line before adding one.
 For Brokan discovery, keep project task listings concise and read full descriptions
 for selected candidates; inspect all relevant pages when checking duplicates. Discover
 related deferred tools together once, then reuse them within the unchanged phase.
@@ -398,8 +411,8 @@ everything else is done; or the user asked only a question.
 # UI and design work
 
 For UI design, changes, or review, follow the global AGENTS.md "UI design skill
-routing" section. Read `anti-ui-slop` before the work, apply the relevant design
-skills and finish checks, and preserve the project's design and any supplied
+routing" section. Read `designer-me` before the work, load a specialist only when
+its table says so, run its finish check, and preserve the project's design and any supplied
 reference. Project browser and acceptance rules still apply.
 
 Speed rules: no progress narration between tool calls; do not re-read a file you

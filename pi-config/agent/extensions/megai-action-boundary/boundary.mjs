@@ -113,8 +113,20 @@ function rmIsRisky(masked, unmask = (text) => text) {
   return targets.length === 0 || targets.some(riskyRmTarget);
 }
 
+// A network tool (as a real command, not quoted text) whose step names a secret file:
+// `curl -d @.env`, `curl -T ~/.ssh/id_ed25519`, `cat .env | nc host`, `scp .env host:`.
+// `.env.example`-style templates, public keys, an ssh `-i <key>` identity and an
+// `--exclude .env` pattern are not uploads.
+const NETWORK_TOOL = /(?:^|[\s|(])(?:curl|wget|https?|nc|ncat|socat|scp|rsync|sftp)\s/;
+const SECRET_FILE = /(?:^|[\s'"@=<:\/])(?:\.env(?!\.(?:example|sample|template|dist)\b)(?:\.[\w-]+)?|id_(?:rsa|ed25519|ecdsa|dsa)(?!\.pub)|[\w-]+\.(?:pem|p12|pfx|key))(?=$|[\s'";|)])|\.ssh\/(?!known_hosts|config|authorized_keys|[\w.-]*\.pub\b)[\w.-]+/;
+function secretUpload(masked, unmask) {
+  if (!NETWORK_TOOL.test(` ${masked}`)) return false;
+  return SECRET_FILE.test(unmask(masked).replace(/(?:^|\s)(?:-i\s*|--exclude[=\s]|--exclude-from[=\s])\S+|IdentityFile[=\s]\S+/g, ' '));
+}
+
 function dangerous(masked, unmask) {
   if (rmIsRisky(masked, unmask)) return { risk: 'approval', category: 'destructive-file' };
+  if (secretUpload(masked, unmask)) return { risk: 'approval', category: 'secret-exfil' };
   for (const [category, pattern] of DANGEROUS_SHELL) {
     if (pattern.test(masked)) return { risk: category === 'session-stop' ? 'block' : 'approval', category };
   }
