@@ -3,6 +3,7 @@
   "autoRestartOnUpdate": false,
   "advisoryCheck": false,
   "pi": {
-    "subagents": false
+    "subagents": false,
+    "commands": true
   }
 }

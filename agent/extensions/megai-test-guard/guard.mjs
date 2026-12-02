@@ -12,8 +12,8 @@ const PROTECTED_TARGET = /^(?:dev)$/;
 const PREFIX = new Set(['command', 'exec', 'time', 'env', 'nohup', 'then', 'do', 'else']);
 const MAX_DIFF = 8 * 1024 * 1024;
 
-const TEST_PATH = /(?:^|\/)(?:tests?|__tests__|specs?|integration_tests|androidTest|testFixtures)\/|(?:^|\/)test_[^/]+\.py$|[._-](?:test|spec)s?\.[cm]?[jt]sx?$|_test\.(?:go|py|rb|exs?|dart)$|_spec\.rb$|Tests?\.(?:java|kt|swift|cs|scala)$|(?:^|\/)conftest\.py$/i;
-const DOC_PATH = /\.(?:md|mdx|markdown|rst|adoc|txt)$/i;
+export const TEST_PATH = /(?:^|\/)(?:tests?|__tests__|specs?|integration_tests|androidTest|testFixtures)\/|(?:^|\/)test_[^/]+\.py$|[._-](?:test|spec)s?\.[cm]?[jt]sx?$|_test\.(?:go|py|rb|exs?|dart)$|_spec\.rb$|Tests?\.(?:java|kt|swift|cs|scala)$|(?:^|\/)conftest\.py$/i;
+export const DOC_PATH = /\.(?:md|mdx|markdown|rst|adoc|txt)$/i;
 const CI_PATH = /(?:^|\/)(?:\.github\/workflows\/[^/]+\.ya?ml|\.gitlab-ci\.ya?ml|\.circleci\/config\.ya?ml|azure-pipelines\.ya?ml|Jenkinsfile|bitbucket-pipelines\.ya?ml)$/;
 
 // Added lines that disable or narrow tests.
@@ -32,7 +32,7 @@ const SKIP_MARKERS = [
 const ENV_GATE = /skip(?:if|unless)\b|\bskipIf\b|not (?:set|installed|available|configured|found)|unset|unavailable|\brequire[sd]?\b|only on|platform|darwin|linux|windows|win32|\benv\b|getenv|environ|_DSN|_URL|_KEY|_TOKEN|which\(|consent|explicit/i;
 // `test.skip(condition, reason)`: Playwright's conditional form.
 const CONDITIONAL_SKIP = /\b(?:test|it|describe)\.skip\s*\([^'"`)]/;
-const ASSERTION = /\b(?:assert\w*|expect\s*\(|XCTAssert\w*|require\.\w+\(|t\.(?:Error|Errorf|Fatal|Fatalf)\(|should\.|\.to(?:Be|Equal|Match|Throw|Have)\w*\()/;
+export const ASSERTION = /\b(?:assert\w*|expect\s*\(|XCTAssert\w*|require\.\w+\(|t\.(?:Error|Errorf|Fatal|Fatalf)\(|should\.|\.to(?:Be|Equal|Match|Throw|Have)\w*\()/;
 const CI_WEAKENING = [
   [/continue-on-error:\s*true/, 'continue-on-error: true'],
   [/allow_failure:\s*true/, 'allow_failure: true'],
@@ -363,6 +363,44 @@ export function checkReviewed(push, gate) {
   } catch {
     return [`${gate.label}: could not read the pushed range to compare it with the reviewed candidate`];
   }
+}
+
+// ---- Factory regression requirement ------------------------------------------
+
+export const REGRESSION_GATE = Symbol.for('megai.regression-gate');
+
+/** The active requirement: Factory sets { label, check(dir, base, head) } while it runs a task the user sent back. */
+export function regressionGate() {
+  const gate = globalThis[REGRESSION_GATE];
+  return gate && typeof gate.check === 'function' ? { label: String(gate.label ?? 'Factory'), check: gate.check } : undefined;
+}
+
+/**
+ * Findings when a push to dev carries no regression test or recorded exemption for a returned task.
+ * Like the review gate it fails closed and reads the base from the remote.
+ */
+export function checkRegression(push, gate) {
+  if (!gate) return [];
+  if (!push.dir) return [`${gate.label}: the push runs in a directory given as a variable, so its tests cannot be checked`];
+  const unreadable = `${gate.label}: could not read the pushed range to look for a regression test`;
+  try {
+    if (!existsSync(push.dir)) return [unreadable];
+    const range = pushedRange(push, { remoteTip: true });
+    if (!range) return [];
+    return gate.check(push.dir, range[0], range[1]).map((finding) => `${gate.label}: ${finding}`);
+  } catch {
+    return [unreadable];
+  }
+}
+
+export function regressionReason(findings) {
+  return [
+    'megai-test-guard blocked this push to dev: a task the user sent back needs a regression test.',
+    ...findings.map((f) => `- ${f}`),
+    'Add or strengthen a test that fails on what the user reported and passes with the fix, commit it, then push again.',
+    'Only when no automated test can cover it, add a commit-message trailer `Regression-Test: none - <why>`; Factory shows it to the user.',
+    'Run the dev push as its own bash call (only cd beside it) with a literal directory and ref.',
+  ].join('\n');
 }
 
 // Pure text filters that may read a gated dev push's output in the same call.

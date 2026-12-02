@@ -1,10 +1,11 @@
 import type { ExtensionAPI } from '@earendil-works/pi-coding-agent';
-import { blockReason, checkPush, checkReviewed, checkSize, diffLimit, findDevPushes, gatedCommandProblem, guardEnabled, reviewGate, reviewReason, sizeReason, toolCommands } from './guard.mjs';
+import { blockReason, checkPush, checkRegression, checkReviewed, checkSize, diffLimit, findDevPushes, gatedCommandProblem, guardEnabled, regressionGate, regressionReason, reviewGate, reviewReason, sizeReason, toolCommands } from './guard.mjs';
 
 // Blocks a `git push` to dev whose commits weaken tests, unless a commit carries a
 // `Test-Change:` trailer, and a push larger than an active diff budget (a Factory routine's
 // maxDiffLines or MEGAI_DIFF_LIMIT), and, while Factory's independent review gate is active, a
-// dev push whose change the reviewer did not approve (matched by patch-id). Codemode scripts reach bash through nested tool calls,
+// dev push whose change the reviewer did not approve (matched by patch-id), and, while Factory
+// works on a task the user sent back, a dev push without a regression test or recorded exemption. Codemode scripts reach bash through nested tool calls,
 // which pass through this hook too; `ipython` cells are checked through the shell commands
 // visible in their source (bash('…'), os.system, subprocess argv lists). It reads Git only;
 // it never edits, retries or pushes.
@@ -16,13 +17,16 @@ export default function (pi: ExtensionAPI) {
       if (!commands.length) return;
       const cwd = ctx?.cwd ?? process.cwd();
       const gate = reviewGate();
-      const refused = gate ? gatedCommandProblem(event, cwd) : undefined;
-      if (refused) return { block: true, reason: reviewReason([`${gate!.label}: ${refused}`]) };
+      const regression = regressionGate();
+      const refused = gate || regression ? gatedCommandProblem(event, cwd) : undefined;
+      if (refused) return { block: true, reason: gate ? reviewReason([`${gate.label}: ${refused}`]) : regressionReason([`${regression!.label}: ${refused}`]) };
       const pushes = commands.flatMap(command => findDevPushes(command, cwd));
       const findings = pushes.flatMap(checkPush);
       if (findings.length) return { block: true, reason: blockReason(findings) };
       const unreviewed = gate ? pushes.flatMap(push => checkReviewed(push, gate)) : [];
       if (unreviewed.length) return { block: true, reason: reviewReason(unreviewed) };
+      const untested = regression ? pushes.flatMap(push => checkRegression(push, regression)) : [];
+      if (untested.length) return { block: true, reason: regressionReason(untested) };
       const limit = diffLimit();
       const oversize = limit ? pushes.flatMap(push => checkSize(push, limit)) : [];
       if (oversize.length) return { block: true, reason: sizeReason(oversize) };

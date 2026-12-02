@@ -1,7 +1,7 @@
 {
   "review": {
     "enabled": true,
-    "model": "opencode-go/kimi-k3.1-pro:high",
+    "model": "opencode-go/deepseek-v4.1-flash:high",
     "failOn": "high",
     "repairs": 2,
     "timeoutMin": 20

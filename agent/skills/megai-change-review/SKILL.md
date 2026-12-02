@@ -63,3 +63,10 @@ if it fails again, review the diff yourself with the same template and say so).
 
 The report format (risk line, change stack, blast radius, ranked findings with where/scenario/tests/fix, verdict) is
 fixed in `review-core.mjs` so reports are comparable across tasks.
+
+## Gotchas
+
+Real agent mistakes only. When you make or see one this skill should have prevented, add one line here with its
+source task (no source, no line), and delete a line once the skill or tool rules it out.
+
+- The default `openai/gpt-6.2-sol` needs a Pi login. When it is missing, write `review: unavailable (model not logged in)` in the note; do not switch to another model silently (megai#1440).

@@ -33,6 +33,10 @@ All 7 really removed or skipped tests (retired features, removed live tests).
   (`cd "$repo"`, `"$SHA":refs/heads/dev`) lets the push through. This is a guard, not a
   CI gate.
 
+## Regression test for returned tasks
+
+While Factory runs a task the user sent back with feedback, it shares a check as `globalThis[Symbol.for('megai.regression-gate')]` (`{ label, check(dir, base, head) }`). A push to `dev` is then blocked unless the change adds or changes an assertion in a test file, or a commit carries `Regression-Test: none - <reason>`. The base is read from the remote, an unreadable range or a directory given as a variable is blocked, and the push must run as its own call. See the Factory README for how the requirement starts and ends.
+
 ## Diff budget
 
 A second counter-metric limits change size. When a budget is active, a push to `dev` that changes more lines than it allows is blocked. The count is added plus removed lines in `git diff --numstat <merge-base>...<source>`, with lockfiles (`package-lock.json`, `Cargo.lock`, `go.sum`, …) and binaries excluded. The model is told to push the most valuable part within the budget, or nothing, and leave a note. A `Test-Change:` trailer does not lift it.

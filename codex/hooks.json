@@ -1,43 +1,13 @@
 {
   "description": "MEGAI (synced from Pi): keep-going Stop hook and test-weakening push guard.",
   "hooks": {
-    "Stop": [
-      {
-        "hooks": [
-          {
-            "type": "command",
-            "command": "PATH=\"/opt/homebrew/bin:/usr/local/bin:$PATH\" node \"$HOME/.codex/hooks/megai-keep-going.mjs\"",
-            "timeout": 10
-          }
-        ]
-      },
-      {
-        "hooks": [
-          {
-            "type": "command",
-            "command": "PATH=\"/opt/homebrew/bin:/usr/local/bin:$PATH\" node \"$HOME/.local/share/agentmemory-package/node_modules/@agentmemory/agentmemory/plugin/scripts/stop.mjs\"",
-            "timeout": 10
-          }
-        ]
-      }
-    ],
     "PreToolUse": [
       {
         "hooks": [
           {
-            "type": "command",
             "command": "PATH=\"/opt/homebrew/bin:/usr/local/bin:$PATH\" node \"$HOME/.local/share/megai-agent-hooks/test-guard.mjs\"",
-            "timeout": 30
-          }
-        ]
-      },
-      {
-        "matcher": "Edit|Write|Read|Glob|Grep",
-        "hooks": [
-          {
-            "type": "command",
-            "command": "PATH=\"/opt/homebrew/bin:/usr/local/bin:$PATH\" node \"$HOME/.local/share/agentmemory-package/node_modules/@agentmemory/agentmemory/plugin/scripts/pre-tool-use.mjs\"",
-            "timeout": 10
+            "timeout": 30,
+            "type": "command"
           }
         ]
       }
@@ -46,41 +16,38 @@
       {
         "hooks": [
           {
+            "command": "'/Users/user/.local/bin/jcode' setup-hotkey --notify-cli-launch codex",
+            "timeout": 5,
+            "type": "command"
+          }
+        ],
+        "matcher": "startup|resume"
+      },
+      {
+        "hooks": [
+          {
             "type": "command",
-            "command": "PATH=\"/opt/homebrew/bin:/usr/local/bin:$PATH\" node \"$HOME/.local/share/agentmemory-package/node_modules/@agentmemory/agentmemory/plugin/scripts/session-start.mjs\"",
+            "command": "'/Users/user/.beacon/endpoint/hooks/beacon-hooks' --platform codex --log '/Users/user/.beacon/endpoint/logs/runtime.jsonl' --config '/Users/user/.beacon/endpoint/config.json' codex-session-context",
             "timeout": 10
           }
         ]
       }
     ],
-    "UserPromptSubmit": [
+    "Stop": [
       {
         "hooks": [
           {
-            "type": "command",
-            "command": "PATH=\"/opt/homebrew/bin:/usr/local/bin:$PATH\" node \"$HOME/.local/share/agentmemory-package/node_modules/@agentmemory/agentmemory/plugin/scripts/prompt-submit.mjs\"",
-            "timeout": 10
+            "command": "PATH=\"/opt/homebrew/bin:/usr/local/bin:$PATH\" node \"$HOME/.codex/hooks/megai-keep-going.mjs\"",
+            "timeout": 10,
+            "type": "command"
           }
         ]
-      }
-    ],
-    "PostToolUse": [
+      },
       {
         "hooks": [
           {
             "type": "command",
-            "command": "PATH=\"/opt/homebrew/bin:/usr/local/bin:$PATH\" node \"$HOME/.local/share/agentmemory-package/node_modules/@agentmemory/agentmemory/plugin/scripts/post-tool-use.mjs\"",
-            "timeout": 10
-          }
-        ]
-      }
-    ],
-    "PreCompact": [
-      {
-        "hooks": [
-          {
-            "type": "command",
-            "command": "PATH=\"/opt/homebrew/bin:/usr/local/bin:$PATH\" node \"$HOME/.local/share/agentmemory-package/node_modules/@agentmemory/agentmemory/plugin/scripts/pre-compact.mjs\"",
+            "command": "'/Users/user/.beacon/endpoint/hooks/beacon-hooks' --platform codex --log '/Users/user/.beacon/endpoint/logs/runtime.jsonl' --config '/Users/user/.beacon/endpoint/config.json' codex-assistant-response",
             "timeout": 10
           }
         ]

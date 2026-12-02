@@ -1,5 +1,8 @@
 # MEGAI — minimal Pi runtime
 
+Files under `~/.pi/agent/rules/` are part of these rules, loaded only when their trigger
+below applies. Read the named file completely before acting; a trigger is not optional.
+
 Use the user's language. Preserve the selected provider, model and thinking level.
 Read applicable project AGENTS.md and .pi/project.json. Explicit user instructions
 and project safety rules apply. Task delivery to dev is pre-approved (see
@@ -8,38 +11,19 @@ Autonomous dev delivery); never infer approval for main, releases, tags or force
 ## UI design skill routing
 
 For every UI design, implementation, fix, or review (web, desktop, or mobile),
-read and apply `anti-ui-slop` before choosing a direction, editing, or reviewing
-code. Read actual `SKILL.md` files, not just their catalog entries. Apply this
-routing to delegated UI work too; do not load these skills for non-UI tasks.
-
-- Start with the user's brief/reference and the project's DESIGN.md, theme tokens,
-  and reusable components. Reuse existing patterns and scales, not one-off
-  styling. For screenshot/Figma matching, the reference is the spec: match
-  layout, spacing, type, and colors using `interface-design` fidelity guidance.
-  Do not redesign an unrelated area.
-- For the primary workflow, use `interface-design` for product UI, `hallmark`
-  for new websites, `expo-design-system` and `mobile-native` for Expo/React
-  Native (start with `expo-overview`), or `unslop` for AI-looking UI cleanup.
-  Follow the project's own platform guidance where available.
-- Use `anti-ui-slop` reference guidance for unfamiliar patterns. Read
-  `design-taste-frontend` for web art direction on new sites or approved visual
-  redesigns, and `emil-design-eng` for interaction, motion, or component polish.
-  Skip specialists that won't affect the task.
-- Before finishing web UI code or review, read `web-design-guidelines` and apply
-  its relevant checks. For UI code changes, read `ai-design-check` before editing and
-  run its checker on changed UI files afterward; fix actionable findings. Review
-  applicable states, responsive widths, keyboard/focus, and supported themes.
-  A read-only review reports findings without changing source.
-- Respect `/rwbrowser` and existing acceptance gates. Don't claim a visual pass
-  without rendered evidence. Use only free design aids that need no account,
-  API key or paid service. Prefer supplied/local references; use public examples
-  when allowed. Skills do not authorize browser runs or third-party connections.
+delegated work included: read `anti-ui-slop` and `~/.pi/agent/rules/ui-design.md`
+before choosing a direction, editing, or reviewing code. A supplied reference is
+the spec. Don't claim a visual pass without rendered evidence; a read-only review
+changes no source; skills do not authorize browser runs or third-party connections.
+Skip both for non-UI tasks.
 
 ## Project infrastructure
 
-In every project, run databases, Redis, and RustFS in Docker containers when those services are used. Configure local development and tests accordingly, preferably with the project's existing Docker Compose setup. Do not add an unused service or change production infrastructure or existing data solely to satisfy this rule.
+In every project, run databases, Redis, and RustFS in containers on Kiri when those services are used. Kiri is the only container engine on this Mac and on the worker PC: the `docker` command there is a client of Kiri. Never install or start Docker Engine, Docker Desktop, OrbStack, Colima or Podman. Configure local development and tests accordingly, preferably with the project's existing Docker Compose setup. Do not add an unused service or change production infrastructure or existing data solely to satisfy this rule.
 
-- For local PostgreSQL-compatible development and exploratory tests, use pgrust first in an isolated Docker container (Kiri when available), with a pinned image and disposable synthetic data. Verify the required SQL features, extensions and migrations before relying on the result. If the project or a frozen acceptance/CI gate requires a specific PostgreSQL engine or version, run that gate on the required PostgreSQL version; pgrust is an additional compatibility check, never a replacement for a required gate. Do not use it for production or existing data.
+- Before local PostgreSQL-compatible development or exploratory tests read
+  `~/.pi/agent/rules/local-postgres.md` (pgrust first, isolated, synthetic data). It never
+  replaces a required PostgreSQL gate and is never used for production or existing data.
 
 ## Task boundaries
 
@@ -95,7 +79,9 @@ wait for human review or approval, never stop at "ready to merge" or hand the me
 back to the user. Asking for approval of these steps is a defect, not caution.
 
 1. Isolate: implement in a task-owned worktree on `task/<slug>` created from the
-   newest dev (`git fetch <remote>`, then `git worktree add -b task/<slug> <path> <remote>/dev`).
+   newest dev (`git fetch <remote>`, then `git coworktree add -b task/<slug> <path> <remote>/dev`).
+   Use `git coworktree add` wherever you would run `git worktree add`; if it is missing
+   or fails, read `~/.pi/agent/rules/coworktree.md` (also before any `.worktreeinclude`).
    Never edit source directly in the dev/main checkout or in another task's worktree.
 2. Verify: run the project's relevant tests/lint/build and self-review the diff. Fix
    failures and rerun until green, then commit the task changes on the task branch.
@@ -157,42 +143,26 @@ and focused verification.
 
 ## TestScope for pytest
 
-- For iterative pytest checks, default to TestScope when the project's test environment already has the plugin and a compatible local or primary-worktree map. Run the project's normal untargeted pytest command with `TESTSCOPE=on TESTSCOPE_AI=off TESTSCOPE_AUTORECORD=off` in the pytest process. Confirm the `testscope:` output before claiming selection. For named tests, missing/unusable maps or plugins, and non-pytest runners, use the normal project command with selection disabled; don't guess from AI or narrow named tests.
-- On project opt-in, use its existing test/dev dependency manager (verified baseline: `testscope==0.4.2`), keep `.testscope/` out of Git, and record once on Python 3.12+ with the normal pytest command plus `--testscope-record` and `TESTSCOPE=auto TESTSCOPE_AI=off`. Never auto-install it or edit unrelated projects. A recorded map can be reused across worktrees when the plugin finds it.
-- Required suites, final acceptance gates, and intentional full runs must not be narrowed by TestScope: use `TESTSCOPE=off` in the pytest process (or `--testscope-off` when the plugin is loaded). Never count a selected run as full-suite evidence.
+Before iterative pytest runs read `~/.pi/agent/rules/testscope.md`. Required suites,
+final acceptance gates and intentional full runs use `TESTSCOPE=off`; a selected run
+is never full-suite evidence. Never auto-install it or edit unrelated projects.
 
 ## Shared worker PC (default for heavy work)
 
 - Heavy tests, builds, type-checks and dependency installs run on the shared
-  worker PC (`bro@100.118.29.6`, 20 CPU / 31 GB / Docker, key-based SSH over
+  worker PC (`bro@100.118.29.6`, 20 CPU / 31 GB / Kiri, key-based SSH over
   Tailscale) through `~/.local/bin/worker`, in every project and every agent
   (Pi, Claude Code, Codex). The Mac stays for editing, git, light checks and
   what needs the Mac itself.
-- `worker run [--ref SHA] (--image IMG | --build DOCKERFILE) [options] -- CMD`
-  ships the repository (by default the working tree, uncommitted edits
-  included; `--ref` sends exactly that commit). It then runs CMD in a bounded
-  throwaway container (default up to 18 CPU shared fairly between running
-  jobs, 16g memory with 8g guaranteed, non-root, 6 parallel slots, 1h
-  timeout), streams output, returns CMD's exit code and removes the job.
-  Options: `--cache NAME:PATH`, `-e`, `--env-file` (dummy/test values only),
-  `--offline`, `--fetch PATH`. `worker status`, `worker --help` for the rest.
-- GPU: the worker has an NVIDIA RTX 3060 (12 GB VRAM, CUDA, sm_86). Add
-  `--gpu` to `worker run` for CUDA work (ML training/inference, llama.cpp,
-  GPU tests), with a CUDA image such as `nvidia/cuda:12.6.3-base-ubuntu24.04`
-  or a framework image. GPU jobs run one at a time (exclusive lock, others
-  wait); keep VRAM use within 12 GB and use the GPU only when the task needs it.
-- Use the worker's full power: in a worker job, run tests and builds in
-  parallel up to `$WORKER_CPUS` (for example `pytest -n "$WORKER_CPUS"` when
-  xdist is already a project dependency, `go test -p`, `make -j`, Gradle
-  `--parallel --max-workers=$WORKER_CPUS`, a JVM `-Xmx` up to 12g). The Mac's
-  `-Xmx 3g`, `--max-workers=2` and one-heavy-job bounds apply to the Mac, not
-  to worker jobs. Run independent heavy gates as separate concurrent
-  `worker run` jobs rather than one after another, and reuse dependency
-  caches with `--cache`. Pass `--cpus`/`--memory` only to cap a job.
-- Shared image recipes live in `~/.config/worker/images/`:
-  `python3.12-lock.Dockerfile` (repo `requirements.lock`) and
-  `node24-bun.Dockerfile`. Put a project's own recipe and dummy test env in
-  `~/.config/worker/`, not in the repo, unless the project asks for it.
+- The Mac is the primary host: agent threads, task worktrees and the Brokan
+  board live here. The board runs as the LaunchAgent
+  `com.github.excusemebro.brokan` at http://localhost:1317 with data in
+  `~/brokan`, and agents use stdio `brokan mcp` against it (no remote
+  `brokan connect`, no SSH tunnel to bro). bro is only the shared worker for
+  heavy jobs through `worker`.
+- Before the first `worker run` of a session read `~/.pi/agent/rules/worker.md`
+  (syntax, limits, GPU, parallelism, caches, image recipes). Only dummy/test values
+  go in `--env-file`; GPU only when the task needs it.
 - Acceptance/delivery evidence: run the required suite with `--ref <full SHA>`
   of the candidate, using the engine/version the project requires (a database
   service the suite needs runs in the job command or a project recipe, never
@@ -206,30 +176,33 @@ and focused verification.
 
 ## Parallel delivery on this Mac
 
-- Keep up to five independent OpenBot Pi task sessions productive in their own
-  worktrees: implementation, lightweight focused checks and read-only diff review
-  may overlap on disjoint resources. Assign a single owner for each repository's
-  delivery; never integrate two changes into the same `dev` concurrently.
-- Compare required test commands and environments early. Heavy jobs go to the
-  shared worker (section above). Before starting any heavy job that must stay
-  local, keep the existing `megai-task-resources mem` preflight. On
-  this Mac, defer heavy work when the compressor is at least 80% of RAM
-  (`compressor_bytes * 5 >= total_bytes * 4`) or used swap exceeds 80% of
-  total swap (`swap.used_bytes * 5 > swap.total_bytes * 4`). These local
-  thresholds replace the defaults under Memory and process bounds; use the
-  reported bytes, not the helper's generic pressure warnings. If memory
-  data is unavailable, defer. After the preflight passes,
-  use `/usr/bin/lockf -k -t 0 ~/.pi/agent/.mac-heavy-test.lock` followed by the
-  foreground test/build command (or its task runner for setup, test and teardown).
-  Keep the lock file; only the running command holds the slot.
-- If the slot is busy or the preflight does not pass, do not poll or retry
-  unchanged. Keep the candidate, finish lightweight checks and diff review, and
-  record the exact pending gate in Brokan without moving it to `review`. The
-  shared worker is the authorized test host for this; use other CI or test hosts
-  only if the project's acceptance permits it;
-  it must test the exact candidate with the required engine/version and full suite.
-  If no such runner is available, use the next passable local slot. No reduced
-  suite, early push or review status substitutes for required evidence.
+- Up to five independent task sessions may run in their own worktrees on disjoint
+  resources. Assign a single owner for each repository's delivery; never integrate
+  two changes into the same `dev` concurrently.
+- Before starting any heavy job that must stay local, read
+  `~/.pi/agent/rules/local-heavy-jobs.md`. Its `megai-task-resources mem` thresholds
+  replace the defaults under Memory and process bounds; unavailable memory data means
+  defer. The job runs under
+  `/usr/bin/lockf -k -t 0 ~/.pi/agent/.mac-heavy-test.lock`; keep the lock file.
+- Busy slot or failed preflight: do not poll or retry unchanged. Record the exact
+  pending gate in Brokan without moving it to `review`. No reduced suite, early push
+  or review status substitutes for required evidence.
+
+## Persistent memory (Engram)
+
+Engram (MCP server `engram`, database `~/.engram/engram.db`) is the default shared
+memory for Pi, Claude Code and Codex; agentmemory is retired, never start it again.
+Use `mem_search` before work that depends on earlier decisions (add `all_projects=true`
+when the current project has no match) and `mem_save` for verified durable facts. Never
+save secrets. Run it only as stdio `engram mcp`: no `engram serve`, `cloud` or `setup`.
+
+Beacon (MCP server `beacon`, log `~/.beacon/endpoint/logs/runtime.jsonl`) runs beside
+Engram as the local, read-only session history of Pi, Claude Code and Codex. Use its
+`search_activity`/`summarize_activity` for what an earlier session actually did
+(commands, files, errors, tokens); verified conclusions still go to Engram, which stays
+the only durable memory. Beacon stays local: never `beacon endpoint connect`,
+`beacon mcp connect`, `beacon share`, `beacon login` or `memory evaluations run`, and
+keep `BEACON_TELEMETRY=0`, `BEACON_INTEL=0`.
 
 ## Bounded context and continuity
 
@@ -303,8 +276,8 @@ Default parallel Pi lanes: 5, each in its own task worktree and its own database
 <!-- workstreams:begin megai#1166 -->
 ### Workstreams handoff
 
-- Execute only the assigned Brokan card in the assigned repo. Read its current brief, latest owner updates, repository rules, and existing branch/worktree or PR before editing. Reconstruct the goal, allowed paths, development base, acceptance and delivery from these sources. Chat history and other projects' work are outside this handoff.
-- Confirm the assigned host can run the required OS/toolchain/device checks and has capacity for heavy gates. If a required capability, scope decision or approval is missing, report the exact blocker on the same card and stop after preserving the candidate. Use the existing pause convention when unattended. Do not silently run a reduced gate or retry provider failures outside the existing backoff.
-- When the brief changes, reread it before further edits or delivery and reconcile it with the project owner. Resume on the same branch/worktree/PR after checking current HEAD and ownership. Read-only reviewers use the named candidate SHA and report to the owner without editing the candidate.
-- Use the normal delivery/evidence comment to record the brief version if present, full SHA, branch/PR, commands and results, any unmet acceptance and the next action. Link redacted PR/CI reports when available. For host-local evidence, include the machine and exact path. Keep evidence under the same project/task and avoid credentials or raw chat. Do not change the established delivery route or the meaning of `review`.
-<!-- workstreams:end -->
+When executing an assigned Brokan card for an owner, or taking over or handing off a
+card, read `~/.pi/agent/rules/workstreams-handoff.md` first. Execute only the assigned
+card in the assigned repo; report a missing capability, scope decision or approval on
+the same card. Do not silently run a reduced gate, edit a candidate you review, change
+the delivery route or the meaning of `review`, or store credentials or raw chat as evidence.

@@ -6,16 +6,16 @@
         "mcp"
       ]
     },
-    "agentmemory": {
-      "command": "__NODE__",
+    "engram": {
+      "command": "__HOME__/.local/bin/engram",
       "args": [
-        "__HOME__/.local/share/agentmemory-package/node_modules/@agentmemory/agentmemory/dist/standalone.mjs"
+        "mcp",
+        "--tools=agent"
       ],
       "env": {
-        "AGENTMEMORY_TOOLS": "all",
-        "AGENTMEMORY_FORCE_PROXY": "1"
+        "ENGRAM_NO_UPDATE_CHECK": "1"
       },
-      "exposure": "deferred"
+      "description": "Persistent memory shared by all agents: mem_search and mem_context recall earlier decisions, mem_save stores durable facts."
     },
     "figma-console": {
       "command": "__NODE__",
@@ -28,6 +28,24 @@
       },
       "description": "Figma design system as an API: read and write Figma files, variables, components, tokens, FigJam boards and slides, plus accessibility and design-code parity checks. Write tools need the Figma Desktop Bridge plugin running in Figma Desktop.",
       "timeout": 120,
+      "exposure": "deferred"
+    },
+    "securitycontext": {
+      "url": "https://mcp.securitycontext.com"
+    },
+    "beacon": {
+      "command": "/opt/homebrew/bin/beacon",
+      "args": [
+        "mcp",
+        "serve",
+        "--transport",
+        "stdio"
+      ],
+      "env": {
+        "BEACON_TELEMETRY": "0",
+        "BEACON_INTEL": "0"
+      },
+      "description": "Local, read-only agent session history (Beacon) across Pi, Claude Code and Codex: search_activity and summarize_activity show what earlier sessions did (prompts, tools, commands, files, tokens). Durable facts and decisions live in engram, not here.",
       "exposure": "deferred"
     }
   }

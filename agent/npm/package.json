@@ -2,9 +2,10 @@
   "name": "pi-extensions",
   "private": true,
   "dependencies": {
-    "billion-context": "^0.1.194",
+    "billion-context": "^0.1.217",
     "pi-antigravity": "^0.16.0",
-    "pi-web-access": "^0.38.0",
-    "skill-diet": "^0.1.0"
+    "pi-autoresearch": "^2.0.0",
+    "pi-web-access": "^0.48.0",
+    "skill-diet": "^0.2.0"
   }
 }

@@ -86,3 +86,10 @@ BLOCKED needs the named evidence/prerequisite. Stop at acceptance. Keep user
 resource exclusions and native provider settings intact.
 Credentials/private data stay out of argv and public artifacts; raw logs remain
 private, and sanitized exports need their own hashes.
+
+## Gotchas
+
+Real agent mistakes only. When you make or see one this skill should have prevented, add one line here with its
+source task (no source, no line), and delete a line once the skill or tool rules it out.
+
+- Helper scripts named by a criterion are not covered by the contract hash. Record their sha256 in the task, and decide CPU, timeout and pool flags before freezing: `suites.sh` needed `--light --cpus 4` after freezing, because an untouched cluster test failed under the default CPU limit and passed with 4 CPU (megai#1440).

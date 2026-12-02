@@ -1,19 +1,37 @@
 # 🥧 Pi config: latest snapshot
 
 > The live Pi setup, ready to restore on a new Mac with one command.
-> **Pi 1.7.0** and **Pi-Bolt 1.3.1** share `~/.pi/agent`, so both get the same config.
+> **Pi 1.7.0** and **Pi-Bolt 1.4.0** share `~/.pi/agent`, so both get the same config.
 
 | | |
 |---|---|
-| 🧠 Default model | `openai/gpt-6.2-sol` |
+| 🧠 Default model | `opencode-go/deepseek-v4.1-flash` (`high` thinking) |
 | 💭 Thinking | `xhigh` for gpt-6.1-sol, `high` for other models (`modelThinkingLevels`) |
 | 🎨 UI work | `APPEND_SYSTEM.md` routes to one design skill, then `ai-design-check` |
 | 🤖 Codex CLI | `codex/` → `~/.codex`: gpt-6.1-sol `xhigh`, no approvals, full-access sandbox, same quality and design rules |
 | 🐍 Main tool | `ipython`, Unharnessed's persistent Python REPL |
 | 🛡️ Safety | every ipython cell passes through `megai-action-boundary`; `megai-test-guard` blocks weakening dev pushes |
-| 🏭 Factory | `/factory` runs Brokan todo/doing; `factory.json` gates every candidate through an independent read-only reviewer (`opencode-go/kimi-k3.1-pro:high`) before dev |
-| 🧩 Contents | 10 extensions · 84 skills · 3 prompts · 3 MCP servers · 1 local package |
-| 🌱 History | none: each update replaces the single commit |
+| 🏭 Factory | `/factory` runs Brokan todo/doing; `factory.json` gates every candidate through an independent read-only reviewer (`opencode-go/deepseek-v4.1-flash:high`) before dev |
+| 🧠 Memory | **Engram** is the only durable memory (`mem_search` / `mem_save`); agentmemory is retired |
+| 📡 Session history | **Beacon**, local only: Pi, Claude Code and Codex sessions in one trace log, read through the `beacon` MCP |
+| 🆓 Free models | `coarena` provider: DeepSeek V4.1 Flash, Ergo 1.0, Gemini 3.8 Flash, GPT-6 Luna |
+| 🧩 Contents | 12 extensions · 85 skills · 3 prompts · 5 MCP servers · 2 custom providers · 1 local package |
+| 🌱 History | one commit per snapshot on `pi` |
+
+## 🆕 What changed (snapshot 2026-12-03)
+
+| | Change |
+|---|---|
+| 🧠 | **agentmemory → Engram**: the `engram` MCP replaces agentmemory in Pi and Codex; agentmemory's Pi package and Codex hooks are gone |
+| 📡 | **Beacon added beside Engram**: `beacon.ts` Pi extension, Codex hooks and OTLP to `127.0.0.1:4317`, `beacon` MCP (deferred). Engram keeps facts; Beacon keeps raw session history |
+| 🔒 | Beacon stays local: no Beacon Cloud, `share` or evaluations; `BEACON_TELEMETRY=0` and `BEACON_INTEL=0` |
+| 🆓 | New providers in `models.json`: `coarena` (4 free models) and `oneaiapikey` |
+| 🛡️ | New MCP: `securitycontext` (open-source security data) |
+| 🏭 | Factory reviewer is now `deepseek-v4.1-flash:high`; new `regression.mjs` (a returned task needs a regression test) |
+| 🌙 | New skill `dream` (memory cleanup, dry run first); Expo/EAS skills turned off |
+| 📚 | Packages: pi-web-access 0.48.0 · billion-context 0.1.217 · skill-diet 0.2.0 · **pi-autoresearch 2.0.0** |
+| 🎯 | New extension `opencode-single-model`; Pi retries up to 8 times |
+| ⚡ | Pi-Bolt 1.3.1 → 1.4.0 |
 
 ---
 
@@ -61,8 +79,15 @@ The script prints this list at the end:
 3. 🎨 Figma MCP: `echo 'export FIGMA_ACCESS_TOKEN=figd_...' >> ~/.zshrc`
 4. 🔐 OAuth MCP servers: `/mcp` inside Pi.
 5. 📋 brokan: run `brokan service install`, and turn on board Sync in its Settings.
-6. 🧠 agentmemory starts its engine on first use. Memories are not copied over.
-7. 🤖 Codex CLI: `codex login`. Its config runs with no approvals and no sandbox, so use it in git repos.
+6. 🧠 **Engram** (the script does not install it yet): put the `engram` binary at `~/.local/bin/engram`. Memories live in `~/.engram/engram.db` on the old Mac and are not copied.
+7. 📡 **Beacon** (the script does not install it yet), local only:
+   ```sh
+   brew trust asymptote-labs/tap && brew tap asymptote-labs/tap && brew install beacon
+   BEACON_TELEMETRY=0 BEACON_MANAGED_INGEST=0 beacon endpoint install --harness claude,codex,pi < /dev/null
+   ```
+   Until then Pi's `beacon` extension and MCP server have nothing to talk to, and Codex's two Beacon hooks fail without blocking.
+8. 🆓 Coarena: add its key to `auth.json` under `coarena`.
+9. 🤖 Codex CLI: `codex login`. Its config runs with no approvals and no sandbox, so use it in git repos.
 
 ---
 
@@ -78,14 +103,16 @@ agent/                 → ~/.pi/agent
 ├── extensions/        🛡️ megai-action-boundary · 🔁 megai-keep-going · ✂️ megai-lean-prompt
 │                      📏 megai-project-size · 🔎 tgrep · 🐍 ipython · 🏭 megai-factory
 │                      🌊 megai-factory-flow · 🧪 megai-test-guard · 💰 megai-budget-guard
+│                      📡 beacon · 🎯 opencode-single-model
 ├── local-packages/    pi-agy-acp 0.2.0 (Antigravity ACP, MIT)
 ├── prompts/           mdev · prdev · rwbrowser
-├── skills/            84 skills
-├── mcp.json           brokan · agentmemory · figma-console
+├── skills/            85 skills (new: 🌙 dream)
+├── models.json        🆓 coarena · oneaiapikey providers (keys stay in auth.json)
+├── mcp.json           📋 brokan · 🧠 engram · 🎨 figma-console · 🛡️ securitycontext · 📡 beacon
 ├── npm/               package.json + package-lock.json
 └── uh-kernel/         requirements.txt + SOURCE (kernel recipe)
 extras/
-├── agentmemory-package/   lockfile for the agentmemory MCP
+├── agentmemory-package/   lockfile for the retired agentmemory MCP (export.sh still copies it)
 ├── figma-console-mcp/     lockfile for the Figma MCP
 └── config/billion-context/billion-context.json   subagents off, no auto-update
 codex/                 → ~/.codex: config.toml (tokens as ${VAR}), AGENTS.md, keep-going Stop hook
@@ -112,7 +139,7 @@ Why: on 34 Aider polyglot Python exercises, ipython solved 28/34 against 27/34, 
 | 🔑 | `auth.json`, `antigravity-accounts.json`, `mcp-auth.json` (credentials) |
 | 💬 | `sessions/` (conversations), `trust.json` |
 | 🗃️ | `models-store.json`, `backups/`, `install/`, `bin/`, caches |
-| 🧠 | `~/.agentmemory` data, `~/.pi/helpers` (project scripts), the old `~/.config/pi-agy-lean` profile |
+| 🧠 | `~/.engram` and `~/.beacon` data, `~/.agentmemory` data, `~/.pi/helpers` (project scripts), the old `~/.config/pi-agy-lean` profile |
 
 In `mcp.json`:
 - Secret env values are stored as `${VAR}` placeholders.
@@ -127,7 +154,7 @@ In `mcp.json`:
 ./export.sh    # regenerates agent/, extras/ and versions.env from the live setup
 ```
 
-🚨 `export.sh` **refuses to finish** if any credential value from the live auth files ends up in the snapshot. Once it passes, commit and push as a single commit.
+🚨 `export.sh` **refuses to finish** if any credential value from the live auth files ends up in the snapshot. Once it passes, commit and push one snapshot commit (never force-push).
 
 ---
 

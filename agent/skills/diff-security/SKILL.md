@@ -32,9 +32,10 @@ math, crypto, deserialization or parsing of untrusted input, shell/SQL/template/
 construction, file paths or uploads, outbound requests to user-supplied URLs (SSRF),
 CORS/CSP/cookie flags, dependency additions, CI/release scripts.
 
-- High-risk: also read `security-audit/SKILL.md` (guidance mode: "Core principles")
-  and the one companion file for the touched area (e.g. WEB-PROTOCOL-AND-AUTH.md,
-  DATA-ISOLATION-AND-LIFECYCLE.md, SUPPLY-CHAIN-AND-RELEASE.md). Never the full audit.
+- High-risk: also read the guidance part of `security-audit/SKILL.md`, always, also when you already know the fix:
+  `awk '/^## /{p=($0~/^## (Operating modes|Universal execution safety|Core principles)$/)} p' ~/.pi/agent/skills/security-audit/SKILL.md`
+  (no shell, or empty output: read the whole file), and the one companion file for the touched area from the same
+  folder (e.g. WEB-PROTOCOL-AND-AUTH.md, DATA-ISOLATION-AND-LIFECYCLE.md, SUPPLY-CHAIN-AND-RELEASE.md). Never the full audit.
 - Otherwise: this checklist is the whole review.
 
 ## 2. Checklist (only lines the diff touches)
