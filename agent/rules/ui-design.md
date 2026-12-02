@@ -20,6 +20,16 @@ routing to delegated UI work too; do not load these skills for non-UI tasks.
   `design-taste-frontend` for web art direction on new sites or approved visual
   redesigns, and `emil-design-eng` for interaction, motion, or component polish.
   Skip specialists that won't affect the task.
+- Read `ui-taste` when building, restyling or reviewing a screen (landing,
+  pricing, dashboard, docs, settings, login, mobile screen) or setting up a
+  design system. Start with its `scripts/start.py`, then use `find_refs.py` to
+  settle concrete decisions from the measured library screens (1-3 references,
+  name the one used). References are evidence, not a template: never copy a
+  brand's logo, copy, illustrations or exact layout, and the project's own
+  system and any supplied reference still win. Run its review checklist on the
+  rendered result. `shot.py` may render the project's local dev server with
+  headless Playwright (not a `/rwbrowser` review); `capture.py` and
+  `find_art.py` reach third-party sites, so use them only when the user asks.
 - Run these automatically, without being asked, scoped to what the task changed:
   `break-ui` when a UI change renders variable data (names, emails, counts,
   lists, tables, badges, labels from data); `fix-layout-shift` when a web change

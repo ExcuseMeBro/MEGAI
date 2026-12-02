@@ -7,7 +7,7 @@
 |---|---|
 | 🧠 Default model | `opencode-go/deepseek-v4.1-flash` (`high` thinking) |
 | 💭 Thinking | `xhigh` for gpt-6.1-sol, `high` for other models (`modelThinkingLevels`) |
-| 🎨 UI work | `APPEND_SYSTEM.md` routes to one design skill, then `ai-design-check` |
+| 🎨 UI work | `APPEND_SYSTEM.md` routes to one design skill, then `ai-design-check`; `ui-taste` gives measured references from real product screens |
 | 🤖 Codex CLI | `codex/` → `~/.codex`: gpt-6.1-sol `xhigh`, no approvals, full-access sandbox, same quality and design rules |
 | 🐍 Main tool | `ipython`, Unharnessed's persistent Python REPL |
 | 🛡️ Safety | every ipython cell passes through `megai-action-boundary`; `megai-test-guard` blocks weakening dev pushes |
@@ -16,10 +16,19 @@
 | 🧠 Memory | **Engram** is the only durable memory (`mem_search` / `mem_save`); agentmemory is retired |
 | 📡 Session history | **Beacon**, local only: Pi, Claude Code and Codex sessions in one trace log, read through the `beacon` MCP |
 | 🆓 Free models | `coarena` provider: DeepSeek V4.1 Flash, Ergo 1.0, Gemini 3.8 Flash, GPT-6 Luna |
-| 🧩 Contents | 12 extensions · 85 skills · 3 prompts · 5 MCP servers · 2 custom providers · 1 local package |
+| 🧩 Contents | 12 extensions · 86 skills · 3 prompts · 5 MCP servers · 2 custom providers · 1 local package |
 | 🌱 History | one commit per snapshot on `pi` |
 
-## 🆕 What changed (snapshot 2026-12-03, verification)
+## 🆕 What changed (snapshot 2026-12-03, ui-taste)
+
+| | Change |
+|---|---|
+| 🎨 | **New skill `ui-taste`** ([rob1-alt/ui-taste](https://github.com/rob1-alt/ui-taste) at `edbf0b6`, MIT): real screens from well-designed products with the fonts, type scale, colours and radii measured on the live page, a reference search (`find_refs.py`) and an anti-slop review of the rendered page |
+| 🧭 | **UI routing reads `ui-taste`** next to `anti-ui-slop` (`AGENTS.md`), and `rules/ui-design.md` says when and how: 1-3 references per concrete decision, evidence not a template, the project's own system wins; `shot.py` renders the local dev server headless, `capture.py`/`find_art.py` reach third-party sites only on request |
+| 📦 | The ~460 MB screenshot library stays out of git: `export.sh` skips `skills/ui-taste/library/screens`, and `install.sh` (step `uitaste`) fetches it at the commit pinned in `skills/ui-taste/.source`, keeps it across re-runs, and installs pillow, playwright and Chromium for the scripts |
+| 🤖 | Codex CLI: `[features] code_mode = true` |
+
+## Earlier: snapshot 2026-12-03, verification
 
 Based on "Verification Engineering" (agents grade themselves kindly, so the maker never grades its own work).
 
@@ -170,6 +179,8 @@ In `mcp.json`:
 ```sh
 ./export.sh    # regenerates agent/, extras/ and versions.env from the live setup
 ```
+
+ui-taste's screenshot library is not exported; when you update ui-taste, put the new upstream commit in `~/.pi/agent/skills/ui-taste/.source` so `install.sh` fetches the matching screens.
 
 🚨 `export.sh` **refuses to finish** if any credential value from the live auth files ends up in the snapshot. Once it passes, commit and push one snapshot commit (never force-push).
 

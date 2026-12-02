@@ -2,7 +2,9 @@
 # Regenerate this snapshot from the live Pi setup on the source Mac:
 #   ./export.sh            then commit and push (the branch keeps a single commit).
 #
-# Copies configuration only: no credentials, sessions, caches or installs. Secret-looking MCP
+# Copies configuration only: no credentials, sessions, caches or installs. ui-taste's
+# screenshot library (~460 MB) stays out; install.sh fetches it at the commit pinned in
+# skills/ui-taste/.source. Secret-looking MCP
 # env values become ${VAR} placeholders, home paths become __HOME__, and the run fails if any
 # credential value from the live auth files appears in the result.
 set -euo pipefail
@@ -14,6 +16,7 @@ rm -rf agent extras codex
 mkdir -p agent/npm agent/uh-kernel extras
 
 (cd "$A" && rsync -a --exclude node_modules --exclude .DS_Store --exclude __pycache__ \
+	--exclude /skills/ui-taste/library/screens \
 	AGENTS.md APPEND_SYSTEM.md models.json defaults extensions prompts rules skills local-packages "$HERE/agent/")
 # Factory review gate settings (reviewer model, fail level); no secrets.
 [ -f "$A/factory.json" ] && cp "$A/factory.json" agent/factory.json

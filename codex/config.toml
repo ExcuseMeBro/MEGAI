@@ -77,6 +77,9 @@ endpoint = "http://127.0.0.1:4317"
 [otel.trace_exporter."otlp-grpc"]
 endpoint = "http://127.0.0.1:4317"
 
+[features]
+code_mode = true
+
 [mcp_servers.beacon]
 command = "/opt/homebrew/bin/beacon"
 args = ["mcp", "serve", "--transport", "stdio"]

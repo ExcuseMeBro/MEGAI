@@ -12,7 +12,7 @@
 #
 # Safe to run again: existing config files are backed up first. Credentials, sessions and
 # trust decisions in ~/.pi/agent are never touched. Skip steps with PI_RESTORE_SKIP, a
-# comma list of: pi,pibolt,config,codex,packages,mcp,brokan,kernel,megai.
+# comma list of: pi,pibolt,config,codex,packages,mcp,brokan,kernel,uitaste,megai.
 set -euo pipefail
 
 REPO_URL="${PI_RESTORE_REPO:-https://github.com/ExcuseMeBro/MEGAI.git}"
@@ -123,8 +123,15 @@ if ! skip config; then
 	done
 	[ -d "$backup" ] && note "previous config backed up to $backup"
 	# Replace the snapshot's directories as a whole so removed extensions/skills do not linger.
+	# Keep ui-taste's downloaded screenshot library when the pinned upstream commit is unchanged.
+	keep=""
+	if [ -d "$A/skills/ui-taste/library/screens" ] && [ -f "$HERE/agent/skills/ui-taste/.source" ] &&
+		[ "$(sed -n 's/^commit: //p' "$A/skills/ui-taste/.source" 2>/dev/null)" = "$(sed -n 's/^commit: //p' "$HERE/agent/skills/ui-taste/.source" 2>/dev/null)" ]; then
+		keep=$(mktemp -d) && mv "$A/skills/ui-taste/library/screens" "$keep/screens"
+	fi
 	for d in defaults extensions prompts rules skills local-packages; do rm -rf "${A:?}/$d"; done
 	(cd "$HERE/agent" && tar cf - --exclude uh-kernel .) | (cd "$A" && tar xf -)
+	if [ -n "$keep" ]; then mv "$keep/screens" "$A/skills/ui-taste/library/screens" && rmdir "$keep"; fi
 	mkdir -p "$A/uh-kernel" && cp "$HERE/agent/uh-kernel/SOURCE" "$A/uh-kernel/SOURCE"
 	python3 -I - "$A/mcp.json" "$HOME" "$NODE" <<'PY'
 import sys, pathlib
@@ -232,6 +239,40 @@ if ! skip kernel; then
 	"$A/uh-kernel/venv/bin/python" -c 'import rlm.repl, rlm.bash, pandas' >>"$LOG" 2>&1 || die "kernel import check"
 	"$A/uh-kernel/venv/bin/python" -m pip freeze >"$A/uh-kernel/freeze.txt" 2>>"$LOG" || true
 	note "kernel ok"
+fi
+
+# ---------------------------------------------------------------- ui-taste screenshots
+# The snapshot carries the ui-taste skill without its ~460 MB screenshot library; fetch the
+# library from upstream at the commit pinned in skills/ui-taste/.source, plus the Python
+# packages and Chromium its scripts use (find_refs.py --sheet, shot.py).
+UI_TASTE_REPO="https://github.com/rob1-alt/ui-taste.git"
+if ! skip uitaste && [ -f "$A/skills/ui-taste/.source" ]; then
+	step "ui-taste screenshot library"
+	if [ -d "$A/skills/ui-taste/library/screens" ]; then
+		note "already present"
+	else
+		rev=$(sed -n 's/^commit: //p' "$A/skills/ui-taste/.source")
+		tmp=$(mktemp -d)
+		if [[ "$rev" =~ ^[0-9a-f]{40}$ ]] &&
+			git clone -q --filter=blob:none --no-checkout "$UI_TASTE_REPO" "$tmp/ui-taste" >>"$LOG" 2>&1 &&
+			git -C "$tmp/ui-taste" sparse-checkout set skills/ui-taste/library/screens >>"$LOG" 2>&1 &&
+			git -C "$tmp/ui-taste" checkout -q "$rev" >>"$LOG" 2>&1 &&
+			[ -d "$tmp/ui-taste/skills/ui-taste/library/screens" ]; then
+			mv "$tmp/ui-taste/skills/ui-taste/library/screens" "$A/skills/ui-taste/library/screens"
+			note "$(find "$A/skills/ui-taste/library/screens" -type f | wc -l | tr -d ' ') screens at ${rev:0:7}"
+		else
+			warn "could not fetch the ui-taste screenshots; run install.sh again with network access"
+		fi
+		rm -rf "$tmp"
+	fi
+	if ! python3 -c 'import PIL, playwright' >/dev/null 2>&1; then
+		if python3 -m pip install --user -q pillow==11.3.0 playwright==1.60.0 >>"$LOG" 2>&1 &&
+			python3 -m playwright install chromium >>"$LOG" 2>&1; then
+			note "pillow, playwright and Chromium for the ui-taste scripts"
+		else
+			warn "ui-taste scripts need: python3 -m pip install --user pillow==11.3.0 playwright==1.60.0 && python3 -m playwright install chromium"
+		fi
+	fi
 fi
 
 # ---------------------------------------------------------------- megai-task-resources

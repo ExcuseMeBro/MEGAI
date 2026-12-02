@@ -36,7 +36,8 @@
     "+skills/anti-ui-slop/SKILL.md",
     "+skills/design-taste-frontend/SKILL.md",
     "+skills/web-design-guidelines/SKILL.md",
-    "+skills/codemod/SKILL.md"
+    "+skills/codemod/SKILL.md",
+    "+skills/ui-taste/SKILL.md"
   ],
   "packages": [
     {
