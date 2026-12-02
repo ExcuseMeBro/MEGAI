@@ -11,9 +11,9 @@ Autonomous dev delivery); never infer approval for main, releases, tags or force
 ## UI design skill routing
 
 For every UI design, implementation, fix, or review (web, desktop, or mobile),
-delegated work included: read `anti-ui-slop`, `ui-taste` and
+delegated work included: read `designer-me` and
 `~/.pi/agent/rules/ui-design.md` before choosing a direction, editing, or
-reviewing code. A supplied reference is
+reviewing code; load other design skills only as those two route. A supplied reference is
 the spec. Don't claim a visual pass without rendered evidence; a read-only review
 changes no source; skills do not authorize browser runs or third-party connections.
 Skip both for non-UI tasks.

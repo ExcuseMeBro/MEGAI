@@ -2,6 +2,7 @@
 name: web-design-guidelines
 description: Review web UI changes against Vercel Web Interface Guidelines for accessibility, keyboard and focus, forms, motion, responsive content, performance, navigation, touch, themes and locale. Runs as an offline source review, not a browser check.
 license: MIT
+disable-model-invocation: true
 ---
 
 # Web Design Guidelines

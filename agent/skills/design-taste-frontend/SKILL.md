@@ -1,6 +1,7 @@
 ---
 name: design-taste-frontend
 description: Art-direct a new website or approved visual redesign that needs a distinctive, product-led look. Use for landing pages, brand and company sites, storefronts and web marketing, not routine dashboard fixes or strict visual-reference matching.
+disable-model-invocation: true
 ---
 
 # Taste Skill for web art direction

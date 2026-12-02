@@ -1,6 +1,7 @@
 ---
 name: ui-taste
 description: Give the agent UI taste before it builds an interface, and build landing pages that are distinctive rather than templated (three concepts from different directions, one signature move). Use whenever you design, build, restyle or review a user interface or set up a design system (tokens, colour scales, type scale, DESIGN.md) (landing page, pricing page, dashboard, docs, changelog, login, settings, component, mobile screen), when the user says the UI looks generic, "AI-made", bland or off, or asks to make it look like Linear, Stripe, Vercel or another well-designed product. Looks up real screens captured from strong products, with the fonts, type scale, colours, radii and widths they really use, then builds from the project's own design system and checks the rendered result against an anti-slop checklist.
+disable-model-invocation: true
 ---
 
 # UI taste

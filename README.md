@@ -5,9 +5,9 @@
 
 | | |
 |---|---|
-| 🧠 Default model | `opencode-go/deepseek-v4.1-flash` (`high` thinking) |
+| 🧠 Default model | `opencode-go/deepseek-v4.1-flash` (`high` thinking), the only model in `enabledModels` |
 | 💭 Thinking | `xhigh` for gpt-6.1-sol, `high` for other models (`modelThinkingLevels`) |
-| 🎨 UI work | `APPEND_SYSTEM.md` routes to one design skill, then `ai-design-check`; `ui-taste` gives measured references from real product screens |
+| 🎨 UI work | one required read, **`designer-me`** (~1.9k tokens): our models' design gaps, the project's taste kit in `design/reference/`, and a table that loads at most one or two specialists by path; `break-ui`/`fix-layout-shift` run automatically |
 | 🤖 Codex CLI | `codex/` → `~/.codex`: gpt-6.1-sol `xhigh`, no approvals, full-access sandbox, same quality and design rules |
 | 🐍 Main tool | `ipython`, Unharnessed's persistent Python REPL |
 | 🛡️ Safety | every ipython cell passes through `megai-action-boundary`; `megai-test-guard` blocks weakening dev pushes |
@@ -15,11 +15,24 @@
 | 🏭 Factory | `/factory` runs Brokan todo/doing; `factory.json` gates every candidate through an independent read-only reviewer (`opencode-go/deepseek-v4.1-flash:high`) before dev |
 | 🧠 Memory | **Engram** is the only durable memory (`mem_search` / `mem_save`); agentmemory is retired |
 | 📡 Session history | **Beacon**, local only: Pi, Claude Code and Codex sessions in one trace log, read through the `beacon` MCP |
-| 🆓 Free models | `coarena` provider: DeepSeek V4.1 Flash, Ergo 1.0, Gemini 3.8 Flash, GPT-6 Luna |
-| 🧩 Contents | 12 extensions · 86 skills · 3 prompts · 5 MCP servers · 2 custom providers · 1 local package |
+| 🧩 Contents | 12 extensions · 97 skills · 3 prompts · 5 MCP servers · 0 custom providers · 1 local package |
 | 🌱 History | one commit per snapshot on `pi` |
 
-## 🆕 What changed (snapshot 2026-12-03, verification)
+## 🆕 What changed (snapshot 2026-12-03, designer-me)
+
+Based on two posts: "delete ur design skills" (measure the model's baseline, then write only the gap) and "4 skills that kill AI slop" (Emil Kowalski, UI UX Pro Max, Vercel, Taste). Both apply: the packs stay installed and current, but only one small skill loads up front.
+
+| | Change |
+|---|---|
+| 🎯 | **New skill `designer-me`**, written from a measured baseline: the same prompt ("todo list + canvas in one HTML file") on the default model with no skills gave tidy but generic UI (system font, zinc + indigo, gradient logo, sidebar + card, toolbar wrapping over the canvas on mobile). The skill lists exactly those defaults and what to do instead, the 9-point design mindset, a per-project taste kit (`design/reference/<style>.md`: two fonts, one icon set, palette, references, motion profile) and a finish step that renders 390/1440, empty and full |
+| 🧭 | **Routing**: `AGENTS.md`, `APPEND_SYSTEM.md` and `rules/ui-design.md` require only `designer-me`; its table picks at most one or two specialists by path. `ui-taste`'s `find_refs.py` supplies references when the user gave none |
+| 🙈 | **Specialists hidden from automatic selection** (`disable-model-invocation: true`, still available as commands): anti-ui-slop, ui-taste, interface-design, hallmark, unslop, design-taste-frontend, emil-design-eng, animate, mobile-native, web-design-guidelines, ai-design-check |
+| 📦 | **Packs refreshed**: Emil Kowalski `emilkowalski/skills@f2a50de` (16 updated, new: ask-emil, choreograph, gestures, learn-taste, remove-animations); `ui-ux-pro-max@5b829a2`; Vercel `agent-skills@5a37a63` React skills (react-best-practices, composition-patterns, react-view-transitions, react-native-skills). Pi's own adaptations of web-design-guidelines and design-taste-frontend are kept |
+| 🧪 | **New auto checks**: `break-ui` (worst-case data) and `fix-layout-shift` (slow-network shifts, before/after video). `fix-layout-shift` runs its script in place; on a new Mac run `npm ci` in `skills/fix-layout-shift/scripts` and `node_modules/.bin/playwright-core install ffmpeg` |
+| 📏 | **Measured**: skill-routing eval on Pi (`opencode-go/deepseek-v4.1-flash`, 9 cases x2) 18/18 pass; a Flutter fix loads only designer-me (~1.9k tokens), a modal animation designer-me + animate, non-UI questions load nothing |
+| 🧹 | Free providers `coarena` and `oneaiapikey` removed; `enabledModels` limits cycling to `opencode-go/deepseek-v4.1-flash`; `numes` credentials removed |
+
+## Earlier: snapshot 2026-12-03, verification
 
 Based on "Verification Engineering" (agents grade themselves kindly, so the maker never grades its own work).
 
@@ -114,7 +127,7 @@ The script prints this list at the end:
    BEACON_TELEMETRY=0 BEACON_MANAGED_INGEST=0 beacon endpoint install --harness claude,codex,pi < /dev/null
    ```
    Until then Pi's `beacon` extension and MCP server have nothing to talk to, and Codex's two Beacon hooks fail without blocking.
-8. 🆓 Coarena: add its key to `auth.json` under `coarena`.
+8. 🔑 OpenCode Go (the default and only enabled model): add its key to `~/.pi/agent/auth.json` as `"opencode-go": {"type": "api_key", "key": "..."}`.
 9. 🤖 Codex CLI: `codex login`. Its config runs with no approvals and no sandbox, so use it in git repos.
 
 ---
@@ -136,7 +149,7 @@ agent/                 → ~/.pi/agent
 ├── prompts/           mdev · prdev · rwbrowser
 ├── rules/             trigger-loaded parts of AGENTS.md (worker, coworktree, ui-design, …)
 ├── skills/            85 skills (new: 🌙 dream)
-├── models.json        🆓 coarena · oneaiapikey providers (keys stay in auth.json)
+├── models.json        no custom providers (opencode-go comes from its extension; key in auth.json)
 ├── mcp.json           📋 brokan · 🧠 engram · 🎨 figma-console · 🛡️ securitycontext · 📡 beacon
 ├── npm/               package.json + package-lock.json
 └── uh-kernel/         requirements.txt + SOURCE (kernel recipe)
