@@ -19,7 +19,25 @@
 | 🧩 Contents | 12 extensions · 86 skills · 3 prompts · 5 MCP servers · 2 custom providers · 1 local package |
 | 🌱 History | one commit per snapshot on `pi` |
 
-## 🆕 What changed (snapshot 2026-12-03, ui-taste)
+## 🆕 What changed (snapshot 2026-12-03, verification)
+
+Based on "Verification Engineering" (agents grade themselves kindly, so the maker never grades its own work).
+
+| | Change |
+|---|---|
+| ✅ | **`AGENTS.md` → Verification section**: acceptance as pass/fail lines before edits; plan checked first on large tasks; ground truth (run, open, click, recompute) instead of re-reading; a RED test reproduces the reported symptom |
+| 📋 | **`CHECKS.md`** at each repo root: every mistake the user, a reviewer or a Factory lesson catches becomes one line `- <check> (source: <task>)`, under 40 lines, never edited to make work pass. Removing, rewriting or merging lines needs the user's OK and a `Checks-Change: <reason>` commit trailer |
+| 🔍 | **`megai-change-review` reads `CHECKS.md`**: approved base version first, changes after it; the reviewer must answer every check with `PASS/FAIL/N/A <check> — <evidence>`, or the report is malformed (exit 2, as is a cut or unreadable `CHECKS.md`). With `--fail-on`, a FAIL or a check removed without `Checks-Change:` exits 3, so Factory blocks the candidate. Repos without `CHECKS.md` work as before |
+| 🧑‍⚖️ | Independent checker is now required for every code change except docs-only or single-line ones (it was Factory-only); fix and re-review at most **3 rounds**, then a Brokan blocker |
+| 🧾 | **Proof on every pass**: review notes and reports list `PASS <criterion> — <evidence>` (command/worker job, full SHA, screenshot or log) |
+| 🤝 | Codex and Claude Code get the same text through `megai-agent-sync` (`~/.codex/AGENTS.md`, `~/.claude/CLAUDE.md`); the skill is symlinked into both |
+| 📁 | **`rules/` is now in the snapshot**: `AGENTS.md` loads these files by trigger, but `export.sh` did not copy them; `install.sh` restores and backs them up. The skills `rules/ui-design.md` names now ship too: `fix-layout-shift` (new) and `break-ui` (updated), both enabled |
+| 🔢 | Checks are numbered `C1…Cn` in the packet and each must be answered exactly once with evidence; removals are judged against the merge base, so a check another task added later never blocks you; `Checks-Change:` needs a real reason (4+ chars) and drops the approved lines from the checks to answer. A `CHECKS.md` without `- ` lines asks nothing; an unreadable merge-base copy exits 2 |
+| 🧰 | `install.sh` step `skillruntime`: `npm ci` + Playwright ffmpeg for `fix-layout-shift`, which runs its script in place; warns when Chrome or a system `ffmpeg` (for `compare`) is missing |
+| 🧪 | Checked with the reviewer itself over 3 rounds: rounds 1 (7 findings), 2 (merge-base removals, trailer approval, per-check answers, skill runtime) and 3 (empty `CHECKS.md`, unreadable merge base, approved-removal FAIL, ffmpeg warning; no critical/high) were fixed before push. Upstream `fix-layout-shift` notes (unknown `network` profile not rejected, `auth.json` mode, selector text in `report.md`, Phase 2 still says to copy the script) are left to upstream |
+| ⏸️ | Kept out on purpose: live `models.json` provider removal and `enabledModels`, still in progress on the source Mac |
+
+## Earlier: snapshot 2026-12-03, ui-taste
 
 | | Change |
 |---|---|
@@ -27,20 +45,6 @@
 | 🧭 | **UI routing reads `ui-taste`** next to `anti-ui-slop` (`AGENTS.md`), and `rules/ui-design.md` says when and how: 1-3 references per concrete decision, evidence not a template, the project's own system wins; `shot.py` renders the local dev server headless, `capture.py`/`find_art.py` reach third-party sites only on request |
 | 📦 | The ~460 MB screenshot library stays out of git: `export.sh` skips `skills/ui-taste/library/screens`, and `install.sh` (step `uitaste`) fetches it at the commit pinned in `skills/ui-taste/.source`, keeps it across re-runs, and installs pillow, playwright and Chromium for the scripts |
 | 🤖 | Codex CLI: `[features] code_mode = true` |
-
-## Earlier: snapshot 2026-12-03, verification
-
-Based on "Verification Engineering" (agents grade themselves kindly, so the maker never grades its own work).
-
-| | Change |
-|---|---|
-| ✅ | **`AGENTS.md` → Verification section**: acceptance as pass/fail lines before edits; plan checked first on large tasks; ground truth (run, open, click, recompute) instead of re-reading; a RED test reproduces the reported symptom |
-| 📋 | **`CHECKS.md`** at each repo root: every mistake the user, a reviewer or a Factory lesson catches becomes one line `- <check> (source: <task>)`, under 40 lines, never edited to make work pass |
-| 🔍 | **`megai-change-review` reads `CHECKS.md`**: approved base version first, changes after it; the reviewer writes `## Checks` with `PASS/FAIL/N/A` per line. With `--fail-on`, a FAIL exits 3 (Factory blocks the candidate), a missing `## Checks` or a cut file exits 2. Repos without `CHECKS.md` work as before |
-| 🧑‍⚖️ | Independent checker is now required for every code change except docs-only or single-line ones (it was Factory-only); fix and re-review at most **3 rounds**, then a Brokan blocker |
-| 🧾 | **Proof on every pass**: review notes and reports list `PASS <criterion> — <evidence>` (command/worker job, full SHA, screenshot or log) |
-| 🤝 | Codex and Claude Code get the same text through `megai-agent-sync` (`~/.codex/AGENTS.md`, `~/.claude/CLAUDE.md`); the skill is symlinked into both |
-| 📁 | **`rules/` is now in the snapshot**: `AGENTS.md` loads these files by trigger, but `export.sh` did not copy them; `install.sh` restores and backs them up |
 
 ## Earlier: snapshot 2026-12-03
 
@@ -92,7 +96,7 @@ curl -fsSL https://raw.githubusercontent.com/ExcuseMeBro/MEGAI/pi/install.sh | b
 PI_RESTORE_SKIP=brokan,megai bash install.sh
 ```
 
-Step names: `pi` · `pibolt` · `config` · `codex` · `packages` · `mcp` · `brokan` · `kernel` · `megai`.
+Step names: `pi` · `pibolt` · `config` · `codex` · `packages` · `mcp` · `brokan` · `kernel` · `uitaste` · `skillruntime` · `megai`.
 
 ### 🔑 Afterwards: logins (you do these)
 

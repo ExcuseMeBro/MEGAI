@@ -12,7 +12,7 @@
 #
 # Safe to run again: existing config files are backed up first. Credentials, sessions and
 # trust decisions in ~/.pi/agent are never touched. Skip steps with PI_RESTORE_SKIP, a
-# comma list of: pi,pibolt,config,codex,packages,mcp,brokan,kernel,uitaste,megai.
+# comma list of: pi,pibolt,config,codex,packages,mcp,brokan,kernel,uitaste,skillruntime,megai.
 set -euo pipefail
 
 REPO_URL="${PI_RESTORE_REPO:-https://github.com/ExcuseMeBro/MEGAI.git}"
@@ -273,6 +273,22 @@ if ! skip uitaste && [ -f "$A/skills/ui-taste/.source" ]; then
 			warn "ui-taste scripts need: python3 -m pip install --user pillow==11.3.0 playwright==1.60.0 && python3 -m playwright install chromium"
 		fi
 	fi
+fi
+
+# ---------------------------------------------------------------- fix-layout-shift runtime
+# The snapshot carries fix-layout-shift without node_modules; its SKILL.md runs scripts/shifts.cjs in place, so
+# install the locked playwright-core there and Playwright's ffmpeg build (for the recorded videos).
+FLS="$A/skills/fix-layout-shift/scripts"
+if ! skip skillruntime && [ -f "$FLS/package-lock.json" ]; then
+	step "fix-layout-shift runtime"
+	if (cd "$FLS" && "$NPM" ci --omit=dev --no-audit --no-fund >>"$LOG" 2>&1 &&
+		"$(dirname "$NODE")/npx" --no-install playwright-core install ffmpeg >>"$LOG" 2>&1); then
+		note "playwright-core and ffmpeg in $FLS"
+	else
+		warn "fix-layout-shift needs: (cd $FLS && npm ci --omit=dev && npx playwright-core install ffmpeg)"
+	fi
+	[ -d "/Applications/Google Chrome.app" ] || warn "fix-layout-shift drives Google Chrome; install it from google.com/chrome"
+	command -v ffmpeg >/dev/null || warn "fix-layout-shift compare needs a system ffmpeg on PATH: brew install ffmpeg"
 fi
 
 # ---------------------------------------------------------------- megai-task-resources

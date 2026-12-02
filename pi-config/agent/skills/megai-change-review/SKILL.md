@@ -50,12 +50,16 @@ the reviewer checks the change against its trust boundaries, blessed primitives 
 
 Project checks: when the base or head commit has a root `CHECKS.md` (the project's standing pass/fail checks, one
 line per mistake caught once; see AGENTS.md Verification), the packet includes it (approved base first, a changed
-head after it; 8k chars each, redacted). The reviewer must then write a `## Checks` section with one
-`- PASS|FAIL|N/A <check> — <evidence>` line per check; default is no. With `--fail-on`, any FAIL exits `3`, and a
-missing `## Checks` section or a cut/unreadable `CHECKS.md` exits `2`. Deleting or weakening a check is a [high] finding.
+head after it; 8k chars each, redacted) and numbers every check as `C1`, `C2`, …. The reviewer must answer each one
+exactly once in `## Checks` as `- PASS|FAIL|N/A C<n> — <evidence or reason>`; default is no. A missing, duplicated,
+unknown or evidence-less answer makes the report malformed (exit `2`), and so does a cut or unreadable `CHECKS.md`.
+With `--fail-on`, a FAIL exits `3`, and so does a change that removes or rewrites a check, judged against the merge
+base (so checks another task added to the base later do not count), unless a commit in the range carries
+`Checks-Change: <reason>` (at least 4 characters, the user's approval).
 
-Exit codes: `0` report written; `3` a finding at or above `--fail-on`; `2` setup error or malformed report (rerun once;
-if it fails again, review the diff yourself with the same template and say so).
+Exit codes: `0` report written; `3` with `--fail-on`: a finding at or above it, a FAIL check or a check removed without
+`Checks-Change:`; `2` setup error, malformed report or cut/unreadable `CHECKS.md` (rerun once; if it fails again,
+review the diff yourself with the same template and say so).
 
 ## Act on the report
 
