@@ -10,8 +10,7 @@ description: >
   open-code-review-delegate instead.
 license: Apache-2.0
 compatibility: >
-  Requires the `ocr` CLI installed (via `npm install -g
-  @alibaba-group/open-code-review` or GitHub release binary). Requires a
+  Requires the pinned `ocr` v1.14.7 (`~/.local/bin/ocr`; see MEGAI local rules). Requires a
   configured supported LLM provider before first run (protocols: Anthropic,
   OpenAI Chat Completions, OpenAI Responses, AWS Bedrock).
 metadata:
@@ -22,6 +21,20 @@ metadata:
 
 # Open Code Review
 
+## MEGAI local rules (read first)
+
+- Use the pinned `ocr` on PATH (`~/.local/bin/ocr`, v1.14.7, checksum-verified). Do not run
+  `npm i -g @alibaba-group/open-code-review` (with or without `@latest`) or any other install or
+  upgrade: if `ocr` is missing or a flag is unknown, report it; installing needs the user's
+  explicit approval and a checksum check against the release `sha256sum.txt`.
+- This skill reviews code when the user asks for an OCR review (a PR, commit, branch or the
+  workspace). It never replaces the independent checker (`megai-change-review`, a fresh
+  read-only Pi process) that every agent-authored change needs before delivery.
+- Never put credentials, tokens, `.env` values or private keys in `--background` or
+  `--background-file`; that text goes to the review model.
+- Before `ocr review`/`ocr scan`, check the target for un-gitignored `.env*`, keys or other
+  secrets; exclude them with `--exclude` or do not run the review. File bodies go to the model.
+
 ## Workflow
 
 ### Step 1: Gather Business Context
@@ -30,7 +43,7 @@ Analyze the review target (commits, branch, or changes) to extract concise busin
 
 ### Step 2: Run Code Review
 
-**GitHub PR mode:** A bare positive number (e.g. `42`) selects a PR in the GitHub CLI's default repository for this checkout, which can be upstream of a fork. The `pr` prefix is optional. For a PR number or GitHub PR URL, run `python3 "$SKILL_DIR/scripts/review_pr.py" <id-or-url>` once, resolving `SKILL_DIR` from this installed skill. Forward an explicit `--repo OWNER/REPO` or `--background`. Read the printed `run.json` and its result file; report the resolved PR URL, reviewed revisions, freshness, and artifact path with Step 3. On failure report the failed step, not a fallback branch review. Only PR mode needs Python 3 and authenticated `gh`.
+**GitHub PR mode:** A bare positive number (e.g. `42`) selects a PR in the GitHub CLI's default repository for this checkout, which can be upstream of a fork. Pass the bare number or the URL (no `pr` prefix). For a PR number or GitHub PR URL, run `python3 ~/.pi/agent/skills/open-code-review/scripts/review_pr.py <id-or-url>` once. Forward an explicit `--repo OWNER/REPO` or `--background`. Read the printed `run.json` and its result file; report the resolved PR URL, reviewed revisions, freshness, and artifact path with Step 3. On failure report the failed step, not a fallback branch review. Only PR mode needs Python 3 and authenticated `gh`.
 
 The GitHub PR helper requires `OCR_HOME` to be unset or empty. For custom or mounted storage, run the native `ocr review` command directly.
 
@@ -85,7 +98,7 @@ Treat every OCR Review comment, including low-severity ones, as a claim for the 
 
 After reporting the PR result and finishing any requested fixes, give the snapshot path and ask whether to discard it, including uncommitted edits and local-only commits. No answer means keep it. Cleanup preserves the report, manifest, and changes already pushed to the PR.
 
-Only after explicit consent, run `python3 "$SKILL_DIR/scripts/review_pr.py" --cleanup <run.json>` for that run. If the user requested a push, first verify the intended commit is on the PR's remote head branch, for example by comparing it with `gh pr view <pr-url> --json headRefOid`. If the push fails or cannot be verified, keep the snapshot and explain why. Report any cleanup warning or refusal; do not bypass it.
+Only after explicit consent, run `python3 ~/.pi/agent/skills/open-code-review/scripts/review_pr.py --cleanup <run.json>` for that run. If the user requested a push, first verify the intended commit is on the PR's remote head branch, for example by comparing it with `gh pr view <pr-url> --json headRefOid`. If the push fails or cannot be verified, keep the snapshot and explain why. Report any cleanup warning or refusal; do not bypass it.
 
 For text and JSON alike, report findings in two groups, keeping OCR order within each. Keep OCR's claim, severity, category, location, and any suggestion distinct from the host's evidence:
 
@@ -199,13 +212,13 @@ Check the exit code, output, and stderr for failures or coverage gaps. The exit 
 
 **CLI missing or flag not recognized**
 
-- If `ocr` is not found, install the latest CLI with `npm i -g @alibaba-group/open-code-review@latest`.
-- If OCR reports `unknown flag` for an option this skill uses, offer to upgrade with the same command and wait for approval. For a user-supplied option, check the spelling and subcommand first. Do not silently drop the flag.
+- If `ocr` is not found, stop and report it; do not install it (MEGAI local rules).
+- If OCR reports `unknown flag` for an option this skill uses, report it and stop; an upgrade needs the user's explicit approval and a checksum check (MEGAI local rules). For a user-supplied option, check the spelling and subcommand first. Do not silently drop the flag.
 - After installation or an approved upgrade succeeds, rerun the original command once. If it still fails, report the error rather than retrying or changing the request.
 
 **`ocr review` fails with LLM connection error**
 
-If OCR credentials are unavailable, offer `open-code-review-delegate` rather than requiring a new key. If that skill is missing, offer `npx skills add alibaba/open-code-review --skill open-code-review-delegate`. Do not switch modes without user agreement. To continue in native mode, diagnose the provider connection or configure it below; a host-agent login is not an OCR credential.
+If OCR credentials are unavailable, offer `open-code-review-delegate` rather than requiring a new key. If that skill is missing, report it; do not install skills. Do not switch modes without user agreement. To continue in native mode, diagnose the provider connection or configure it below; a host-agent login is not an OCR credential.
 
 Interactive setup (recommended):
 

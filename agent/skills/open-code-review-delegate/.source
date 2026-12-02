@@ -1,0 +1,7 @@
+source: https://github.com/alibaba/open-code-review (skills/open-code-review, skills/open-code-review-delegate)
+tag: v1.14.7
+commit: c445fb4e377d7ece749468c0c80870deb60fe473
+installed: 2026-12-03 (megai#1605)
+cli: ~/.local/bin/ocr -> ~/.local/share/open-code-review-cli (npm @alibaba-group/open-code-review@1.14.7, --ignore-scripts), native binary sha256 checked against the release sha256sum.txt
+adapted: "MEGAI local rules" section in both SKILL.md files (pinned CLI, no self-install, not the delivery checker, no secrets in --background); upstream install/upgrade lines (npm -g, npx skills add) replaced with stop-and-report; review_pr.py called by absolute path; exclude secrets from the review payload
+update: diff upstream skills/ at the new tag against this copy, re-apply the MEGAI section, reinstall the CLI at the same version

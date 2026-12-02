@@ -9,8 +9,7 @@ description: >
   with its own model provider, choose open-code-review instead.
 license: Apache-2.0
 compatibility: >
-  Requires the `ocr` CLI installed (via `npm install -g
-  @alibaba-group/open-code-review` or GitHub release binary). Does NOT
+  Requires the pinned `ocr` v1.14.7 (`~/.local/bin/ocr`; see MEGAI local rules). Does NOT
   require a configured LLM endpoint — delegation mode is LLM-free on the
   OCR side.
 metadata:
@@ -20,6 +19,20 @@ metadata:
 ---
 
 # Open Code Review — Delegation Mode
+
+## MEGAI local rules (read first)
+
+- Use the pinned `ocr` on PATH (`~/.local/bin/ocr`, v1.14.7, checksum-verified). Do not run
+  `npm i -g @alibaba-group/open-code-review` (with or without `@latest`) or any other install or
+  upgrade: if `ocr` is missing or a flag is unknown, report it; installing needs the user's
+  explicit approval and a checksum check against the release `sha256sum.txt`.
+- This skill reviews code when the user asks for an OCR review (a PR, commit, branch or the
+  workspace). It never replaces the independent checker (`megai-change-review`, a fresh
+  read-only Pi process) that every agent-authored change needs before delivery.
+- Never put credentials, tokens, `.env` values or private keys in `--background` or
+  `--background-file`; that text goes to the review model.
+- Before `ocr review`/`ocr scan`, check the target for un-gitignored `.env*`, keys or other
+  secrets; exclude them with `--exclude` or do not run the review. File bodies go to the model.
 
 ## Workflow
 
@@ -202,7 +215,7 @@ condition aborts the command. When the command reports either limit:
 
 ### Troubleshooting CLI Version Compatibility
 
-If an OCR command fails with `command not found`, install the CLI with `npm install -g @alibaba-group/open-code-review` if your environment permits, then retry the same command. If installation is not permitted, explain the prerequisite and stop; do not substitute `ocr review` or ask for an API key.
+If an OCR command fails with `command not found`, explain the prerequisite and stop (MEGAI local rules: no self-install); do not substitute `ocr review` or ask for an API key.
 
 The `--format` flag is available in `ocr` v1.9.0 and later. The Skill and the
 installed CLI can be updated independently. If a requested `preview` or `rule`
@@ -216,8 +229,4 @@ workflow.
 The host-agent Skill may consume the equivalent text output to complete its
 review checklist. Programmatic integrations that require `schema_version` or
 other JSON fields must require a JSON-capable CLI instead: verify with
-`ocr --version` and upgrade when necessary:
-
-```bash
-npm install -g @alibaba-group/open-code-review
-```
+`ocr --version`; an upgrade needs the user's explicit approval and a checksum check (MEGAI local rules).

@@ -23,7 +23,7 @@
 | | Change |
 |---|---|
 | 💬 | **Crit skills**: `crit` (inline review of a diff, plan, live page or HTML file with human comments), `crit-cli` (agents write or answer crit comments, share/pull/push reviews; not user-invocable) and `crit-story`. `crit` and `crit-story` run only when asked by name; `crit-cli` is model-only (not user-invocable). They need the `crit` CLI (`brew`). Vendored without a LICENSE or `.source` pin |
-| 🔍 | **Open Code Review**: `open-code-review` (OCR's own pipeline and model provider) and `open-code-review-delegate` (OCR picks files and rules, the host agent's model reviews). The model may pick them for review requests (their descriptions name OCR and native/delegate mode). Need the `ocr` CLI; PR mode also needs Python 3 and an authenticated `gh`. Vendored without a LICENSE or `.source` pin |
+| 🔍 | **Open Code Review** ([alibaba/open-code-review](https://github.com/alibaba/open-code-review) v1.14.7, Apache-2.0; pin in `.source`): `open-code-review` (OCR's own pipeline and model provider) and `open-code-review-delegate` (OCR picks files and rules, the host agent's model reviews). The model may pick them for review requests (their descriptions name OCR and native/delegate mode). A "MEGAI local rules" section in both: use the pinned `ocr` only (upstream install/upgrade lines replaced with stop-and-report), never a substitute for `megai-change-review`, no secrets in `--background` or the review payload. CLI pinned at `~/.local/share/open-code-review-cli` (binary checked against the release `sha256sum.txt`) on the Mac and the worker; PR mode also needs Python 3 and an authenticated `gh` |
 | 🧑‍⚖️ | `megai-change-review` default reviewer is now `opencode-go/deepseek-v4.1-flash:high` (was `openai/gpt-6.2-sol:high`, which has no subscription) |
 | 🧭 | `AGENTS.md`: every subagent/delegate is a Pi agent on `opencode-go/deepseek-v4.1-flash`; `openai/...` only when the user names one (ChatGPT plan lapsed 2026-11-26, megai#1605) |
 | 🤖 | Codex CLI: `gpt-5.6-terra` at `xhigh`, auto-compact at 217k of its 272k window |
@@ -189,6 +189,7 @@ The script prints this list at the end:
    Until then Pi's `beacon` extension and MCP server have nothing to talk to, and Codex's two Beacon hooks fail without blocking.
 8. 🔑 OpenCode Go (the default and only enabled model): add its key to `~/.pi/agent/auth.json` as `"opencode-go": {"type": "api_key", "key": "..."}`.
 9. 🤖 Codex CLI: `codex login`. Its config runs with no approvals and no sandbox, so use it in git repos.
+10. 🔎 **Open Code Review CLI** (the script does not install it; both OCR skills report a missing `ocr` instead of installing it): `npm install --prefix ~/.local/share/open-code-review-cli --ignore-scripts --save-exact @alibaba-group/open-code-review@1.14.7`, check the native binary against the v1.14.7 release `sha256sum.txt`, and point `~/.local/bin/ocr` at it with `OCR_NO_UPDATE=1` (details in `agent/skills/open-code-review/.source`). Native mode also needs `ocr config provider`; delegate mode does not.
 
 ---
 
