@@ -95,6 +95,13 @@ class Cases(unittest.TestCase):
         for other in ("low-risk-rename", "full-audit", "sql-slow", "deliver"):
             self.assertIn("designer-me", cases[other]["never"], other)
 
+    def test_bug_and_tdd_cases_require_their_skills(self):
+        cases = {c["id"]: c for c in routing.load_cases(ROOT / "cases.json")}
+        for bug in ("bug-export", "flaky-test"):
+            self.assertIn(["diagnosing-bugs"], cases[bug]["all"], bug)
+        for tdd in ("tdd-feature", "tautology-review"):
+            self.assertIn(["tdd"], cases[tdd]["all"], tdd)
+
     def test_invalid_cases_are_rejected(self):
         ok = {"id": "a", "prompt": "p", "all": [["x"]], "never": []}
         for bad in ([ok, ok], [{**ok, "prompt": " "}], [{**ok, "all": [[]]}], [{**ok, "all": []}]):
