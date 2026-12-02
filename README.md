@@ -11,14 +11,23 @@
 | 🤖 Codex CLI | `codex/` → `~/.codex`: gpt-6.1-sol `xhigh`, no approvals, full-access sandbox, same quality and design rules |
 | 🐍 Main tool | `ipython`, Unharnessed's persistent Python REPL |
 | 🛡️ Safety | every ipython cell passes through `megai-action-boundary` (also a `PreToolUse` hook in Claude Code and Codex); `megai-test-guard` blocks weakening dev pushes |
-| ✅ Verification | "done" is a claim: pass/fail criteria first, a root `CHECKS.md` per project (one line per mistake caught once), an independent read-only checker that reads `CHECKS.md` and defaults to no, proof on every pass, 3 rounds max. Same rules in Pi, Codex and Claude Code |
+| ✅ Verification | "done" is a claim: pass/fail criteria first, a root `CHECKS.md` per project (one line per mistake caught once), an independent read-only checker that reads `CHECKS.md` and defaults to no, proof on every pass plus a `NOT CHECKED:` line, `KEY ASSUMPTIONS:` (money, personal data, user data, user-facing flows) listed first, 3 rounds max. Same rules in Pi, Codex and Claude Code |
 | 🏭 Factory | `/factory` runs Brokan todo/doing; `factory.json` gates every candidate through an independent read-only reviewer (`opencode-go/deepseek-v4.1-flash:high`) before dev |
 | 🧠 Memory | **Engram** is the only durable memory (`mem_search` / `mem_save`); agentmemory is retired |
 | 📡 Session history | **Beacon**, local only: Pi, Claude Code and Codex sessions in one trace log, read through the `beacon` MCP |
 | 🧩 Contents | 12 extensions · 113 skills · 3 prompts · 5 MCP servers · 0 custom providers · 1 local package |
 | 🌱 History | one commit per snapshot on `pi` |
 
-## 🆕 What changed (snapshot 2026-12-03, vendor skill packs)
+## 🆕 What changed (snapshot 2026-12-03, honest reports)
+
+Based on lucian's "2027 AI usage" article. Criteria first, the independent checker, `CHECKS.md` and independent expected values were already in place; two gaps were closed by extending existing bullets, no new ones.
+
+| | Change |
+|---|---|
+| 🙈 | **`NOT CHECKED:` line**: after the `PASS` lines, the Brokan review note and the final report name what was not verified and why (or `none`), so a mocked, skipped or untested path is never hidden behind green passes |
+| ⚠️ | **`KEY ASSUMPTIONS:` first**: assumptions touching money, personal data, existing user data or a user-facing flow lead the report and the Brokan note; autonomy is unchanged (still proceed, no extra questions) |
+
+## Earlier: snapshot 2026-12-03, vendor skill packs
 
 From EdgeFill's list of 20 official skill packs, only those that fit the stack in use (Go, Flutter/Android, Next.js, Python, Java, .NET, Rust). Supabase, GSAP, ClickHouse, Cloudflare, Remotion, dbt, Laravel, WordPress, Apify, Browserbase and the Google Cloud pack are not used here and stay out. Each skill keeps its upstream `LICENSE` and a `SOURCE` file with the pinned commit.
 

@@ -99,8 +99,10 @@ EVERY delivered commit in remote main in EVERY affected repository.
   rounds, then record the exact blocker in Brokan and report.
 - Proof on every pass: the Brokan review note and the final report list each
   criterion and applicable check as `PASS <criterion> — <evidence>` (command and
-  result or worker job, full SHA, screenshot/log path, link). A pass without proof
-  is a claim; "done" with no proof is level 0.
+  result or worker job, full SHA, screenshot/log path, link), then
+  `NOT CHECKED: <what was not verified, and why>` or `NOT CHECKED: none`, so a
+  mocked, skipped or untested path is never hidden behind green passes. A pass
+  without proof is a claim; "done" with no proof is level 0.
 
 ## Autonomous dev delivery (standing user approval)
 
