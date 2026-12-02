@@ -87,6 +87,14 @@ class Cases(unittest.TestCase):
         self.assertGreaterEqual(sum("security-audit" in c["never"] for c in cases), 3)
         self.assertGreaterEqual(sum(["security-audit"] in c["all"] for c in cases), 3)
 
+    def test_ui_cases_require_designer_me_and_others_forbid_it(self):
+        cases = {c["id"]: c for c in routing.load_cases(ROOT / "cases.json")}
+        self.assertNotIn("anti-ui-slop", (ROOT / "cases.json").read_text())
+        for ui in ("admin-table", "flutter-screen", "landing", "unslop"):
+            self.assertIn(["designer-me"], cases[ui]["all"], ui)
+        for other in ("low-risk-rename", "full-audit", "sql-slow", "deliver"):
+            self.assertIn("designer-me", cases[other]["never"], other)
+
     def test_invalid_cases_are_rejected(self):
         ok = {"id": "a", "prompt": "p", "all": [["x"]], "never": []}
         for bad in ([ok, ok], [{**ok, "prompt": " "}], [{**ok, "all": [[]]}], [{**ok, "all": []}]):
