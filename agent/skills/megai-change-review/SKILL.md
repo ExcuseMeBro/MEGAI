@@ -76,7 +76,7 @@ review the diff yourself with the same template and say so).
 
 ## Act on the report
 
-1. Read `report.md`. Treat every finding as a claim to verify in code, not as a fact.
+1. Read `report.md`. Treat every finding as a claim to verify in code, not as a fact. When a human reviews the change in Crit (`/crit`), `megai-crit-findings <report.md>` posts the findings as inline comments.
 2. For each **critical/high** finding that holds: write the failing test first, then the smallest fix, rerun affected tests.
    If it does not hold, write one line of evidence (file:line, test name) why.
 3. Medium/low: fix when cheap and in scope; otherwise note it in the Brokan task.

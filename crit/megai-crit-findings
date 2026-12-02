@@ -1,0 +1,166 @@
+#!/usr/bin/env python3
+"""Post megai-change-review findings as crit inline comments (megai#1609).
+
+    megai-crit-findings <report.md> [--session ID] [--dry-run]
+
+Run from the reviewed repository, then open the review with `crit` (or
+`crit --range <base>..<head>`). Each finding becomes one comment on its
+`Where: <file:line>`; a finding whose location is not a file in this
+repository becomes a review-level comment. Nothing is shared or resolved.
+"""
+from __future__ import annotations
+
+import argparse
+import json
+import re
+import shutil
+import subprocess
+import sys
+from pathlib import Path
+
+AUTHOR = "megai-change-review"
+# Report text is model output that may quote the reviewed code: drop terminal escape sequences
+# and other control characters before it reaches `crit comments` in someone's terminal.
+ESCAPES = re.compile(r"\x1b(?:\[[0-?]*[ -/]*[@-~]|\][^\x07\x1b\n]*(?:\x07|\x1b\\)|[@-Z\\-_])|[\x00-\x08\x0b-\x1f\x7f-\x9f]")
+
+
+FINDINGS = re.compile(r"##\s+findings\b", re.I)
+MAX_SCAN = 64 << 20  # bytes read to bound a model-chosen anchor
+
+
+def clean(s: str) -> str:
+    return ESCAPES.sub("", s)
+
+
+def line_count(path: Path, need: int) -> int:
+    """Lines in `path`, counted in chunks; stops once `need` lines are seen or MAX_SCAN is read."""
+    n, read, last = 0, 0, b"\n"
+    with path.open("rb") as fh:
+        while n < need and read < MAX_SCAN:
+            chunk = fh.read(1 << 20)
+            if not chunk:
+                return n + (0 if last == b"\n" else 1)
+            n += chunk.count(b"\n")
+            read += len(chunk)
+            last = chunk[-1:]
+    return n
+HEAD = re.compile(r"^### \[(critical|high|medium|low)\]\s*(.+?)\s*$", re.I)
+FIELD = re.compile(r"^- (Where|Scenario|Tests|Fix):\s*(.*)$")
+LOC = re.compile(r"`?([^\s`:,]+?):(\d+)(?:-(\d+))?`?")
+
+
+def parse(text: str) -> list[dict]:
+    findings, cur, field = [], None, None
+    in_findings = False
+    for line in clean(text).splitlines():
+        if line.startswith("## "):
+            in_findings = FINDINGS.match(line.strip()) is not None
+            cur = field = None
+            continue
+        if not in_findings:
+            continue
+        if line.startswith("Verdict:"):
+            break
+        m = HEAD.match(line)
+        if m:
+            cur = {"severity": m.group(1).lower(), "title": m.group(2), "fields": {}}
+            findings.append(cur)
+            field = None
+            continue
+        if cur is None:
+            continue
+        m = FIELD.match(line)
+        if m:
+            field = m.group(1)
+            cur["fields"][field] = m.group(2).strip()
+        elif field and line.strip():
+            cur["fields"][field] += " " + line.strip()
+    return findings
+
+
+def to_comment(f: dict, root: Path) -> dict:
+    where = f["fields"].get("Where", "")
+    lines = [f"**[{f['severity']}] {f['title']}**"]
+    for k in ("Scenario", "Tests", "Fix"):
+        if f["fields"].get(k):
+            lines.append(f"- {k}: {f['fields'][k]}")
+    body = "\n".join(lines)
+    m = LOC.search(where)
+    if m:
+        path = m.group(1).removeprefix("./")
+        start, end = int(m.group(2)), m.group(3)
+        target = (root / path).resolve()
+        if target.is_file() and target.is_relative_to(root.resolve()) and start > 0:
+            try:
+                count = line_count(target, max(start, int(end or 0)))
+            except OSError:
+                count = 0
+            if start <= count:  # an anchor past the end would make crit reject the whole batch
+                stop = min(int(end), count) if end else start
+                path = target.relative_to(root.resolve()).as_posix()
+                return {"file": path, "line": f"{start}-{stop}" if stop > start else start, "body": body}
+    return {"body": f"{body}\n- Where: {where or '(none)'}", "scope": "review"}
+
+
+def main(argv: list[str]) -> int:
+    ap = argparse.ArgumentParser(prog="megai-crit-findings", description=__doc__.strip().splitlines()[0])
+    ap.add_argument("report")
+    ap.add_argument("--session")
+    ap.add_argument("--dry-run", action="store_true")
+    a = ap.parse_args(argv)  # unknown options exit 2
+    dry, session = a.dry_run, a.session
+    crit = shutil.which("crit") or str(Path.home() / ".local/bin/crit")
+    if not dry and not Path(crit).is_file():
+        print("crit not found on PATH or in ~/.local/bin", file=sys.stderr)
+        return 2
+    report = Path(a.report)
+    try:
+        text = report.read_text()
+    except OSError as exc:
+        print(f"cannot read {report}: {exc}", file=sys.stderr)
+        return 2
+    try:
+        root = Path(subprocess.run(["git", "rev-parse", "--show-toplevel"], check=True,
+                                   capture_output=True, text=True).stdout.strip())
+    except (OSError, subprocess.CalledProcessError):
+        print("run from inside the reviewed Git repository", file=sys.stderr)
+        return 2
+    if not any(FINDINGS.match(l.strip()) for l in text.splitlines()):
+        print(f"{report} has no '## Findings' section; is it a megai-change-review report?", file=sys.stderr)
+        return 1
+    findings = parse(text)
+    if not findings:
+        print("no findings in report; nothing posted")
+        return 0
+    comments = [to_comment(f, root) for f in findings]
+    payload = json.dumps(comments, ensure_ascii=False)
+    if dry:
+        print(json.dumps(comments, indent=2, ensure_ascii=False))
+        return 0
+    cmd = [crit, "comment", "--json", "--author", AUTHOR]
+    if session:
+        cmd += ["--session", session]
+    r = subprocess.run(cmd, input=payload, text=True, cwd=root)
+    if r.returncode == 0:
+        print(f"posted {len(comments)} finding(s) to crit; open with `crit`")
+        return 0
+    # The batch is atomic: one rejected anchor drops all. Post one by one, the rejected ones as
+    # review-level comments, so no finding is lost.
+    posted = 0
+    for c in comments:
+        one = subprocess.run(cmd, input=json.dumps([c], ensure_ascii=False), text=True, cwd=root,
+                             capture_output=True)
+        if one.returncode != 0 and "file" in c:
+            c = {"body": f"{c['body']}\n- Where: {c['file']}:{c['line']}", "scope": "review"}
+            one = subprocess.run(cmd, input=json.dumps([c], ensure_ascii=False), text=True, cwd=root,
+                                 capture_output=True)
+        if one.returncode == 0:
+            posted += 1
+        else:
+            print(f"not posted: {c['body'].splitlines()[0]}: {one.stderr.strip()}", file=sys.stderr)
+    print(f"posted {posted}/{len(comments)} finding(s) to crit one by one; open with `crit`")
+    return 0 if posted == len(comments) else 1
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

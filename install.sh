@@ -12,7 +12,7 @@
 #
 # Safe to run again: existing config files are backed up first. Credentials, sessions and
 # trust decisions in ~/.pi/agent are never touched. Skip steps with PI_RESTORE_SKIP, a
-# comma list of: pi,pibolt,config,codex,packages,mcp,brokan,kernel,uitaste,skillruntime,megai.
+# comma list of: pi,pibolt,config,codex,packages,mcp,brokan,kernel,uitaste,skillruntime,megai,crit.
 set -euo pipefail
 
 REPO_URL="${PI_RESTORE_REPO:-https://github.com/ExcuseMeBro/MEGAI.git}"
@@ -328,6 +328,19 @@ if ! skip megai; then
 		warn "could not clone MEGAI dev; install megai-task-resources later with scripts/install_task_resources.py"
 	fi
 	rm -rf "$tmp"
+fi
+
+# ---------------------------------------------------------------- crit (review surface for the crit skills)
+# crit/install-crit.sh: the sha256-pinned crit CLI (unless a pinned crit is already on PATH), a global
+# ~/.crit.config.json with sharing disabled, each agent's own crit skill variant for Claude Code and
+# Codex, and megai-crit-findings. It stops before changing anything when a precondition fails.
+if ! skip crit && [ -f "$HERE/crit/install-crit.sh" ]; then
+	step "crit (CLI, sharing off, per-agent skills, megai-crit-findings)"
+	if bash "$HERE/crit/install-crit.sh" >>"$LOG" 2>&1; then
+		note "$(tail -1 "$LOG")"
+	else
+		warn "crit setup stopped: $(tail -1 "$LOG") (backups in ~/.pi/agent/local-change-receipts/crit-1609-*); fix that, then run this restore again (PI_RESTORE_SKIP limits the steps)"
+	fi
 fi
 
 # ---------------------------------------------------------------- check
