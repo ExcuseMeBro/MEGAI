@@ -1,6 +1,7 @@
 ---
 name: interface-design
 description: Craft-first interface design for dashboards, admin panels, SaaS apps, tools, settings pages, data interfaces, and interactive products. Use when designing, building, reviewing, auditing, refining, or matching a user-provided screenshot of product UI. Covers visual craft, layout hierarchy, tokens, states, visual direction, and reference fidelity. Not for marketing pages, landing pages, campaigns, or brand-only work.
+disable-model-invocation: true
 ---
 
 # Interface Design

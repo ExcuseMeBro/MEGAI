@@ -5,21 +5,61 @@
 
 | | |
 |---|---|
-| 🧠 Default model | `opencode-go/deepseek-v4.1-flash` (`high` thinking) |
+| 🧠 Default model | `opencode-go/deepseek-v4.1-flash` (`high` thinking), the only model in `enabledModels` |
 | 💭 Thinking | `xhigh` for gpt-6.1-sol, `high` for other models (`modelThinkingLevels`) |
-| 🎨 UI work | `APPEND_SYSTEM.md` routes to one design skill, then `ai-design-check`; `ui-taste` gives measured references from real product screens |
+| 🎨 UI work | one required read, **`designer-me`** (~1.9k tokens): our models' design gaps, the project's taste kit in `design/reference/`, and a table that loads at most one or two specialists by path; `break-ui`/`fix-layout-shift` run automatically |
 | 🤖 Codex CLI | `codex/` → `~/.codex`: gpt-6.1-sol `xhigh`, no approvals, full-access sandbox, same quality and design rules |
 | 🐍 Main tool | `ipython`, Unharnessed's persistent Python REPL |
-| 🛡️ Safety | every ipython cell passes through `megai-action-boundary`; `megai-test-guard` blocks weakening dev pushes |
+| 🛡️ Safety | every ipython cell passes through `megai-action-boundary` (also a `PreToolUse` hook in Claude Code and Codex); `megai-test-guard` blocks weakening dev pushes |
 | ✅ Verification | "done" is a claim: pass/fail criteria first, a root `CHECKS.md` per project (one line per mistake caught once), an independent read-only checker that reads `CHECKS.md` and defaults to no, proof on every pass, 3 rounds max. Same rules in Pi, Codex and Claude Code |
 | 🏭 Factory | `/factory` runs Brokan todo/doing; `factory.json` gates every candidate through an independent read-only reviewer (`opencode-go/deepseek-v4.1-flash:high`) before dev |
 | 🧠 Memory | **Engram** is the only durable memory (`mem_search` / `mem_save`); agentmemory is retired |
 | 📡 Session history | **Beacon**, local only: Pi, Claude Code and Codex sessions in one trace log, read through the `beacon` MCP |
-| 🆓 Free models | `coarena` provider: DeepSeek V4.1 Flash, Ergo 1.0, Gemini 3.8 Flash, GPT-6 Luna |
-| 🧩 Contents | 12 extensions · 86 skills · 3 prompts · 5 MCP servers · 2 custom providers · 1 local package |
+| 🧩 Contents | 12 extensions · 99 skills · 3 prompts · 5 MCP servers · 0 custom providers · 1 local package |
 | 🌱 History | one commit per snapshot on `pi` |
 
-## 🆕 What changed (snapshot 2026-12-03, verification)
+## 🆕 What changed (snapshot 2026-12-03, how-I-use-AI)
+
+Based on Matt Stockton's "How I Use AI Now". Only what the setup lacked; verification, Engram, Factory and plan-free work were already in place.
+
+| | Change |
+|---|---|
+| 🔁 | **Fresh-session continuity**: a new session picks up earlier work from the Brokan task and its comments, Beacon `summarize_activity` and Engram, before asking the user |
+| 🧠 | **One memory for three agents**: a fact Claude Code or Codex saves in its own memory is also saved to Engram (`mem_save`), so the others see it |
+| 🗂️ | **Multi-repo systems**: sibling repos may be read freely (read-only); writes stay in the task worktree. Planning happens in the conversation, not in plan mode |
+| ✂️ | **Rule-writing style**: rules, skills and prompts say what and why, give the how only where models get it wrong, and delete or merge a line before adding one |
+| ❓ | **`/grill` prompt** (user-invoked only): the agent interviews you one question at a time, each with its recommended answer, checks code/Brokan/Engram first, and ends with pass/fail acceptance in the Brokan task. Synced to Claude Code (`/grill`) and Codex (`$grill`) |
+| ⚙️ | Not changed: model and thinking levels (the article's "medium instead of extra high" needs a measured trial first) |
+
+## Earlier: snapshot 2026-12-03, debugging loop and harness guard
+
+Based on Matt Pocock's debugging loop ("Claude proves it with a test that failed first") and Google's "Practical Harness Engineering" codelab (deny → ask → allow, behavioral evals).
+
+| | Change |
+|---|---|
+| 🐞 | **New skill `diagnosing-bugs`** ([mattpocock/skills](https://github.com/mattpocock/skills) at `fe3b143`, MIT, adapted): a one-command repro that goes red before any theory, minimise, 3-5 ranked falsifiable hypotheses (posted to Brokan, no waiting), one change at a time with tagged debug logs, the repro becomes the regression test, cleanup checklist. Heavy loops run on the worker |
+| 🧪 | **New skill `tdd`** (same source, adapted): seams written into the Brokan acceptance with what each catches and misses, red before green one vertical slice at a time, no tautological or never-red tests, mocks only at system boundaries |
+| ✅ | **`AGENTS.md` Verification**: bug fixes follow the repro → hypotheses → regression-test loop; expected values come from an independent source (literal, worked example, spec), never recomputed the way the code does |
+| 🔍 | **`megai-change-review`**: a test whose expected value is recomputed like the code, or a bug-fix test that would pass without the fix, is a finding of at least medium |
+| 🛡️ | **`megai-action-boundary`**: new `secret-exfil` category (curl/wget/nc/scp/rsync in the same step as `.env*`, private keys, `*.pem`/`*.key` or a private `~/.ssh` file; templates, `.pub`, `-i` and `--exclude` are ignored). Claude Code and Codex now use the same `classify()` through MEGAI `scripts/agent-hooks/action-boundary.mjs`: Claude asks (also in `bypassPermissions`), Codex denies (no `ask`); trusted in `codex/config.toml` |
+| 📏 | **Measured**: skill-routing eval on Claude haiku, new cases x3: 12/12 (bug reports load `diagnosing-bugs`, test-first and tautology reviews load `tdd`); full set x1 with 0 forbidden loads. MEGAI dev `8a9e6a7` (hooks, `harness_evals.py`) and `1985bce` (routing cases) |
+| ⏸️ | Left for its own snapshot: `open-code-review` skills, still being installed on the source Mac |
+
+## Earlier: snapshot 2026-12-03, designer-me
+
+Based on two posts: "delete ur design skills" (measure the model's baseline, then write only the gap) and "4 skills that kill AI slop" (Emil Kowalski, UI UX Pro Max, Vercel, Taste). Both apply: the packs stay installed and current, but only one small skill loads up front.
+
+| | Change |
+|---|---|
+| 🎯 | **New skill `designer-me`**, written from a measured baseline: the same prompt ("todo list + canvas in one HTML file") on the default model with no skills gave tidy but generic UI (system font, zinc + indigo, gradient logo, sidebar + card, toolbar wrapping over the canvas on mobile). The skill lists exactly those defaults and what to do instead, the 9-point design mindset, a per-project taste kit (`design/reference/<style>.md`: two fonts, one icon set, palette, references, motion profile) and a finish step that renders 390/1440, empty and full |
+| 🧭 | **Routing**: `AGENTS.md`, `APPEND_SYSTEM.md` and `rules/ui-design.md` require only `designer-me`; its table picks at most one or two specialists by path. `ui-taste`'s `find_refs.py` supplies references when the user gave none |
+| 🙈 | **Specialists hidden from automatic selection** (`disable-model-invocation: true`, still available as commands): anti-ui-slop, ui-taste, interface-design, hallmark, unslop, design-taste-frontend, emil-design-eng, animate, mobile-native, web-design-guidelines, ai-design-check |
+| 📦 | **Packs refreshed**: Emil Kowalski `emilkowalski/skills@f2a50de` (16 updated, new: ask-emil, choreograph, gestures, learn-taste, remove-animations); `ui-ux-pro-max@5b829a2`; Vercel `agent-skills@5a37a63` React skills (react-best-practices, composition-patterns, react-view-transitions, react-native-skills). Pi's own adaptations of web-design-guidelines and design-taste-frontend are kept |
+| 🧪 | **New auto checks**: `break-ui` (worst-case data) and `fix-layout-shift` (slow-network shifts, before/after video). `fix-layout-shift` runs its script in place; on a new Mac run `npm ci` in `skills/fix-layout-shift/scripts` and `node_modules/.bin/playwright-core install ffmpeg` |
+| 📏 | **Measured**: skill-routing eval on Pi (`opencode-go/deepseek-v4.1-flash`, 9 cases x2) 18/18 pass; a Flutter fix loads only designer-me (~1.9k tokens), a modal animation designer-me + animate, non-UI questions load nothing |
+| 🧹 | Free providers `coarena` and `oneaiapikey` removed; `enabledModels` limits cycling to `opencode-go/deepseek-v4.1-flash`; `numes` credentials removed |
+
+## Earlier: snapshot 2026-12-03, verification
 
 Based on "Verification Engineering" (agents grade themselves kindly, so the maker never grades its own work).
 
@@ -114,7 +154,7 @@ The script prints this list at the end:
    BEACON_TELEMETRY=0 BEACON_MANAGED_INGEST=0 beacon endpoint install --harness claude,codex,pi < /dev/null
    ```
    Until then Pi's `beacon` extension and MCP server have nothing to talk to, and Codex's two Beacon hooks fail without blocking.
-8. 🆓 Coarena: add its key to `auth.json` under `coarena`.
+8. 🔑 OpenCode Go (the default and only enabled model): add its key to `~/.pi/agent/auth.json` as `"opencode-go": {"type": "api_key", "key": "..."}`.
 9. 🤖 Codex CLI: `codex login`. Its config runs with no approvals and no sandbox, so use it in git repos.
 
 ---
@@ -133,10 +173,10 @@ agent/                 → ~/.pi/agent
 │                      🌊 megai-factory-flow · 🧪 megai-test-guard · 💰 megai-budget-guard
 │                      📡 beacon · 🎯 opencode-single-model
 ├── local-packages/    pi-agy-acp 0.2.0 (Antigravity ACP, MIT)
-├── prompts/           mdev · prdev · rwbrowser
+├── prompts/           mdev · prdev · rwbrowser · grill
 ├── rules/             trigger-loaded parts of AGENTS.md (worker, coworktree, ui-design, …)
 ├── skills/            85 skills (new: 🌙 dream)
-├── models.json        🆓 coarena · oneaiapikey providers (keys stay in auth.json)
+├── models.json        no custom providers (opencode-go comes from its extension; key in auth.json)
 ├── mcp.json           📋 brokan · 🧠 engram · 🎨 figma-console · 🛡️ securitycontext · 📡 beacon
 ├── npm/               package.json + package-lock.json
 └── uh-kernel/         requirements.txt + SOURCE (kernel recipe)

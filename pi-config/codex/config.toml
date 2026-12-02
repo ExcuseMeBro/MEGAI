@@ -93,3 +93,6 @@ trusted_hash = "sha256:f6aae56dfc667388a72ab09ebd87507a9535e1dc07eba66c16f7789b2
 
 [hooks.state."__HOME__/.codex/hooks.json:stop:1:0"]
 trusted_hash = "sha256:aa76352ce5969d324c18b58e8839d68577793786176793543fd0f7cd49046c19"
+
+[hooks.state."__HOME__/.codex/hooks.json:pre_tool_use:1:0"]
+trusted_hash = "sha256:50acf1257a73fcf376ec7aac8d40f76403527514cf863791b43fb6f135d513e9"
