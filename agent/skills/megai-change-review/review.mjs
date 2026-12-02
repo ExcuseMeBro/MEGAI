@@ -3,13 +3,14 @@
 // a fresh, read-only Pi reviewer on it. Usage (from the task worktree root):
 //   node review.mjs [--base REF] [--model provider/id[:thinking]] [--goal-file PATH]
 //                   [--fail-on low|medium|high|critical] [--packet-only] [--timeout-min N]
-// Exit codes: 0 report written, 2 usage/setup error or malformed report, 3 findings at --fail-on.
+// Exit codes: 0 report written, 2 usage/setup error, malformed report or cut/unreadable CHECKS.md,
+// 3 with --fail-on: a finding at that level, a FAIL project check or a check removed from CHECKS.md.
 import { execFileSync, spawn } from 'node:child_process';
 import { rmSync } from 'node:fs';
 import { existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { DEFAULT_MODEL, LIMITS, READ_ONLY_TOOLS, REVIEWER_SYSTEM, atLeast, buildPacket, modelListed, parseReport, securityContextsFor, validModel, validRef } from './review-core.mjs';
+import { DEFAULT_MODEL, LIMITS, READ_ONLY_TOOLS, REVIEWER_SYSTEM, atLeast, buildPacket, modelListed, parseReport, redact, securityContextsFor, validModel, validRef } from './review-core.mjs';
 
 const fail = msg => { console.error(`review: ${msg}`); process.exit(2); };
 const args = process.argv.slice(2);
@@ -81,8 +82,12 @@ const security = policy.selected.map(path => {
   return { path, base: b.text, fork: f.text, head: h.text, error: Boolean(b.error || f.error || h.error) };
 });
 // CHECKS.md (root): the project's standing pass/fail checks, from the pinned base and head.
-const cb = blob(baseSha, baseTree, 'CHECKS.md'), ch = blob(head, headTree, 'CHECKS.md');
-const checks = { base: cb.text ?? null, head: ch.text ?? null, error: Boolean(cb.error || ch.error) };
+// Base tip governs; removals are judged against the merge base; a `Checks-Change:` trailer (the user's approval,
+// as with the test guard's `Test-Change:`) anywhere in the range lets this change remove or rewrite checks.
+const cb = blob(baseSha, baseTree, 'CHECKS.md'), cf = blob(mergeBase, forkTree, 'CHECKS.md'), ch = blob(head, headTree, 'CHECKS.md');
+const CHECKS_TRAILER = /^Checks-Change:\s*\S.{3,}$/im;
+const checks = { base: cb.text ?? null, fork: cf.text ?? null, head: ch.text ?? null, baseError: Boolean(cb.error),
+  forkError: Boolean(cf.error), headError: Boolean(ch.error), approved: CHECKS_TRAILER.test(git('log', '--format=%B', `${mergeBase}..${head}`)) };
 const packet = buildPacket({ security, securityOmitted: policy.omitted, checks,
   base: `${base} (${baseSha.slice(0, 12)})`, head, goal, files,
   stat: git('diff', ...NOHELPERS, '--stat', range),
@@ -121,17 +126,24 @@ child.on('close', code => {
   try { rmSync(tree, { recursive: true, force: true }); } catch { /* temp */ }
   const reportPath = join(dir, 'report.md');
   writeFileSync(reportPath, out, { mode: 0o600 });
-  const r = parseReport(out, { checksRequired: packet.checksPresent });
+  const r = parseReport(out, { checksRequired: packet.checksExpected > 0, checksExpected: packet.checksExpected });
   const bySev = ['critical', 'high', 'medium', 'low'].map(s => `${s} ${r.findings.filter(f => f.severity === s).length}`).join(', ');
   console.log(`report: ${reportPath}`);
   console.log(`reviewer: ${opt.model} (fresh session, tools ${READ_ONLY_TOOLS}); base ${base}; head ${head}`);
   console.log(`Risk: ${r.risk ?? '?'}; findings: ${r.findings.length} (${bySev}); verdict: ${r.verdict ?? '?'}`);
-  if (packet.checksPresent) console.log(`checks: ${r.checks.pass} pass, ${r.checks.fail} fail, ${r.checks.na} n/a${r.checks.failed.length ? `; failed: ${r.checks.failed.slice(0, 5).join(' | ')}` : ''}`);
+  if (packet.checksPresent) console.log(redact(`checks: ${r.checks.pass} pass, ${r.checks.fail} fail, ${r.checks.na} n/a of ${packet.checksExpected}${packet.checksRemoved.length ? `; removed by this change: ${packet.checksRemoved.length}${checks.approved ? ' (approved by Checks-Change)' : ''}` : ''}${r.checks.failed.length ? `; failed: ${r.checks.failed.slice(0, 5).join(' | ')}` : ''}`).text);
   if (code !== 0 || !r.wellFormed) { console.error(`review: reviewer exited ${code}; report ${r.wellFormed ? 'ok' : `malformed (${r.problems.slice(0, 3).join('; ') || 'missing risk, sections or verdict'})`}.`); process.exit(2); }
   if (opt.failOn && atLeast(r.findings, opt.failOn)) process.exit(3);
   // Default answer no: any failed project check blocks the gate, whatever its finding severity.
+  if (packet.checksIncomplete) { console.error('review: CHECKS.md was cut or unreadable; the project checks are unverified.'); process.exit(2); }
+  // Default answer no: a failed project check blocks the gate, whatever the finding severities. A removed or
+  // rewritten check blocks too, unless a commit in the range carries a `Checks-Change: <reason>` trailer (the
+  // user's approval, as with the test guard's `Test-Change:`).
   if (opt.failOn && r.checks.fail > 0) process.exit(3);
-  if (opt.failOn && packet.checksIncomplete) { console.error('review: CHECKS.md was cut or unreadable; the project checks are unverified.'); process.exit(2); }
+  if (opt.failOn && packet.checksRemoved.length && !checks.approved) {
+    console.error('review: this change removes or rewrites CHECKS.md lines without a `Checks-Change: <reason>` commit trailer.');
+    process.exit(3);
+  }
   if (opt.failOn && packet.securityIncomplete) { console.error('review: an approved SECURITY_CONTEXT.md was omitted, cut or unreadable; the policy check is unverified.'); process.exit(2); }
   process.exit(0);
 });

@@ -100,8 +100,9 @@ EVERY delivered commit in remote main in EVERY affected repository.
   before work and verify every applicable line before handoff. When the user, a
   reviewer or a Factory lesson catches a mistake a check could have caught, add one
   line in the same change (create the file if missing):
-  `- <observable pass/fail check> (source: <task id>)`. Merge duplicates, keep it
-  under 40 lines, never edit or delete a line to make work pass (that needs the user).
+  `- <observable pass/fail check> (source: <task id>)`, under 40 lines. Never edit or
+  delete a line to make work pass; removing, rewriting or merging lines needs the
+  user's OK and a `Checks-Change: <reason>` commit trailer, or the review gate blocks.
 - Ground truth, not reading: run it, open it, click it, recompute numbers from the
   source. Asking yourself "are you sure?" or re-reading your own code is not a check.
   For a bug fix the RED test reproduces the reported symptom before the fix.
