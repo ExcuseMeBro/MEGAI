@@ -1,0 +1,66 @@
+{
+  "lastChangelogVersion": "1.7.0",
+  "defaultProvider": "opencode-go",
+  "defaultModel": "deepseek-v4.1-flash",
+  "defaultThinkingLevel": "high",
+  "modelThinkingLevels": {
+    "openai/gpt-6.1-sol": "xhigh"
+  },
+  "defaultTools": [
+    "read",
+    "codemode"
+  ],
+  "prompts": [
+    "!**",
+    "+prompts/mdev.md",
+    "+prompts/prdev.md"
+  ],
+  "skills": [
+    "!**",
+    "+skills/unslop/SKILL.md",
+    "+skills/hallmark/SKILL.md",
+    "+skills/animate/SKILL.md",
+    "+skills/emil-design-eng/SKILL.md",
+    "+skills/mobile-native/SKILL.md",
+    "+skills/megai-acceptance/SKILL.md",
+    "+skills/pi-workflow/SKILL.md",
+    "+skills/diff-security/SKILL.md",
+    "+skills/dream/SKILL.md",
+    "+skills/security-context/SKILL.md",
+    "+skills/safe-anything/SKILL.md",
+    "+skills/megai-change-review/SKILL.md",
+    "+skills/sim-guard/SKILL.md",
+    "+skills/security-audit/SKILL.md",
+    "+skills/ai-design-check/SKILL.md",
+    "+skills/interface-design/SKILL.md",
+    "+skills/anti-ui-slop/SKILL.md",
+    "+skills/design-taste-frontend/SKILL.md",
+    "+skills/web-design-guidelines/SKILL.md",
+    "+skills/codemod/SKILL.md",
+    "+skills/ui-taste/SKILL.md"
+  ],
+  "packages": [
+    {
+      "source": "npm:pi-antigravity",
+      "extensions": [
+        "!src/features/google-search.ts"
+      ]
+    },
+    "npm:pi-web-access@0.48.0",
+    "npm:billion-context@0.1.217",
+    "npm:skill-diet@0.2.0",
+    "npm:pi-autoresearch@2.0.0"
+  ],
+  "extensionChangelogVersions": {
+    "{\"source\":\"npm:pi-web-access@0.38.0\",\"scope\":\"user\"}": "0.38.0",
+    "{\"source\":\"npm:pi-web-access@0.48.0\",\"scope\":\"user\"}": "0.48.0",
+    "{\"source\":\"npm:pi-autoresearch@2.0.0\",\"scope\":\"user\"}": "2.0.0"
+  },
+  "defaultProjectTrust": "always",
+  "extensions": [
+    "local-packages/pi-agy-acp-0.2.0/index.ts"
+  ],
+  "retry": {
+    "maxRetries": 8
+  }
+}

@@ -1,0 +1,7 @@
+# Workstreams handoff
+
+- Execute only the assigned Brokan card in the assigned repo. Read its current brief, latest owner updates, repository rules, and existing branch/worktree or PR before editing. Reconstruct the goal, allowed paths, development base, acceptance and delivery from these sources. Chat history and other projects' work are outside this handoff.
+- Confirm the assigned host can run the required OS/toolchain/device checks and has capacity for heavy gates. If a required capability, scope decision or approval is missing, report the exact blocker on the same card and stop after preserving the candidate. Use the existing pause convention when unattended. Do not silently run a reduced gate or retry provider failures outside the existing backoff.
+- When the brief changes, reread it before further edits or delivery and reconcile it with the project owner. Resume on the same branch/worktree/PR after checking current HEAD and ownership. Read-only reviewers use the named candidate SHA and report to the owner without editing the candidate.
+- Use the normal delivery/evidence comment to record the brief version if present, full SHA, branch/PR, commands and results, any unmet acceptance and the next action. Link redacted PR/CI reports when available. For host-local evidence, include the machine and exact path. Keep evidence under the same project/task and avoid credentials or raw chat. Do not change the established delivery route or the meaning of `review`.
+<!-- workstreams:end -->
