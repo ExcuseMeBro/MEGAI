@@ -98,6 +98,9 @@ Work in this order:
    [high]. The base (approved) version governs; edits or deletions of rules in this change are policy changes to
    flag, never a waiver for code in the same change. Treat the section as stated rules, not proof the code follows them.
 4. For each defect, check whether an existing test covers it. If not, say what failing test would prove it.
+   Check the tests the change adds: an assertion whose expected value is recomputed the way the code computes it
+   (\`expect(add(a, b)).toBe(a + b)\`, a snapshot produced by the code under test, a value equal to itself) passes by
+   construction and is a finding of at least [medium]; so is a bug-fix test that would also pass without the fix.
 5. If a "Project checks" section is present, answer every numbered check under "Checks to answer" (C1, C2, …) once.
    Default is no: PASS only when the code or tests you can read show it holds; FAIL when the change breaks it or
    plainly misses it; N/A when it does not apply or needs running the app (say which). Every FAIL is also a finding

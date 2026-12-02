@@ -87,7 +87,11 @@ EVERY delivered commit in remote main in EVERY affected repository.
   user's OK and a `Checks-Change: <reason>` commit trailer, or the review gate blocks.
 - Ground truth, not reading: run it, open it, click it, recompute numbers from the
   source. Asking yourself "are you sure?" or re-reading your own code is not a check.
-  For a bug fix the RED test reproduces the reported symptom before the fix.
+  For a bug fix the RED test reproduces the reported symptom before the fix: a
+  one-command repro goes red before any theory, then 3-5 ranked hypotheses tested one
+  change at a time, and the repro becomes the regression test (`diagnosing-bugs`).
+  Expected values come from an independent source (literal, worked example, spec),
+  never recomputed the way the code does (`tdd`).
 - Independent checker: every code change except docs-only or single-line mechanical
   ones runs `megai-change-review` (fresh read-only Pi process; it sees the goal, the
   diff and `CHECKS.md`, never your reasoning, and cannot edit). Its default is no: a

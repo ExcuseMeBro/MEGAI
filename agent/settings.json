@@ -40,7 +40,9 @@
     "+skills/fix-layout-shift/SKILL.md",
     "+skills/break-ui/SKILL.md",
     "+skills/ui-taste/SKILL.md",
-    "+skills/designer-me/SKILL.md"
+    "+skills/designer-me/SKILL.md",
+    "+skills/tdd/SKILL.md",
+    "+skills/diagnosing-bugs/SKILL.md"
   ],
   "packages": [
     {

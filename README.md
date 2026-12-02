@@ -10,15 +10,29 @@
 | 🎨 UI work | one required read, **`designer-me`** (~1.9k tokens): our models' design gaps, the project's taste kit in `design/reference/`, and a table that loads at most one or two specialists by path; `break-ui`/`fix-layout-shift` run automatically |
 | 🤖 Codex CLI | `codex/` → `~/.codex`: gpt-6.1-sol `xhigh`, no approvals, full-access sandbox, same quality and design rules |
 | 🐍 Main tool | `ipython`, Unharnessed's persistent Python REPL |
-| 🛡️ Safety | every ipython cell passes through `megai-action-boundary`; `megai-test-guard` blocks weakening dev pushes |
+| 🛡️ Safety | every ipython cell passes through `megai-action-boundary` (also a `PreToolUse` hook in Claude Code and Codex); `megai-test-guard` blocks weakening dev pushes |
 | ✅ Verification | "done" is a claim: pass/fail criteria first, a root `CHECKS.md` per project (one line per mistake caught once), an independent read-only checker that reads `CHECKS.md` and defaults to no, proof on every pass, 3 rounds max. Same rules in Pi, Codex and Claude Code |
 | 🏭 Factory | `/factory` runs Brokan todo/doing; `factory.json` gates every candidate through an independent read-only reviewer (`opencode-go/deepseek-v4.1-flash:high`) before dev |
 | 🧠 Memory | **Engram** is the only durable memory (`mem_search` / `mem_save`); agentmemory is retired |
 | 📡 Session history | **Beacon**, local only: Pi, Claude Code and Codex sessions in one trace log, read through the `beacon` MCP |
-| 🧩 Contents | 12 extensions · 97 skills · 3 prompts · 5 MCP servers · 0 custom providers · 1 local package |
+| 🧩 Contents | 12 extensions · 99 skills · 3 prompts · 5 MCP servers · 0 custom providers · 1 local package |
 | 🌱 History | one commit per snapshot on `pi` |
 
-## 🆕 What changed (snapshot 2026-12-03, designer-me)
+## 🆕 What changed (snapshot 2026-12-03, debugging loop and harness guard)
+
+Based on Matt Pocock's debugging loop ("Claude proves it with a test that failed first") and Google's "Practical Harness Engineering" codelab (deny → ask → allow, behavioral evals).
+
+| | Change |
+|---|---|
+| 🐞 | **New skill `diagnosing-bugs`** ([mattpocock/skills](https://github.com/mattpocock/skills) at `fe3b143`, MIT, adapted): a one-command repro that goes red before any theory, minimise, 3-5 ranked falsifiable hypotheses (posted to Brokan, no waiting), one change at a time with tagged debug logs, the repro becomes the regression test, cleanup checklist. Heavy loops run on the worker |
+| 🧪 | **New skill `tdd`** (same source, adapted): seams written into the Brokan acceptance with what each catches and misses, red before green one vertical slice at a time, no tautological or never-red tests, mocks only at system boundaries |
+| ✅ | **`AGENTS.md` Verification**: bug fixes follow the repro → hypotheses → regression-test loop; expected values come from an independent source (literal, worked example, spec), never recomputed the way the code does |
+| 🔍 | **`megai-change-review`**: a test whose expected value is recomputed like the code, or a bug-fix test that would pass without the fix, is a finding of at least medium |
+| 🛡️ | **`megai-action-boundary`**: new `secret-exfil` category (curl/wget/nc/scp/rsync in the same step as `.env*`, private keys, `*.pem`/`*.key` or a private `~/.ssh` file; templates, `.pub`, `-i` and `--exclude` are ignored). Claude Code and Codex now use the same `classify()` through MEGAI `scripts/agent-hooks/action-boundary.mjs`: Claude asks (also in `bypassPermissions`), Codex denies (no `ask`); trusted in `codex/config.toml` |
+| 📏 | **Measured**: skill-routing eval on Claude haiku, new cases x3: 12/12 (bug reports load `diagnosing-bugs`, test-first and tautology reviews load `tdd`); full set x1 with 0 forbidden loads. MEGAI dev `8a9e6a7` (hooks, `harness_evals.py`) and `1985bce` (routing cases) |
+| ⏸️ | Left for its own snapshot: `open-code-review` skills, still being installed on the source Mac |
+
+## Earlier: snapshot 2026-12-03, designer-me
 
 Based on two posts: "delete ur design skills" (measure the model's baseline, then write only the gap) and "4 skills that kill AI slop" (Emil Kowalski, UI UX Pro Max, Vercel, Taste). Both apply: the packs stay installed and current, but only one small skill loads up front.
 
