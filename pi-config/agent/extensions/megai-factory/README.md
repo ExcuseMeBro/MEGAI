@@ -21,7 +21,7 @@ Factory skips human tasks, archived projects, and all other columns. It hands of
 
 The agent that wrote a change never approves it. With the gate on (the default), a Factory writer implements and tests in a task worktree, commits a clean candidate and ends its turn with `FACTORY_READY <full SHA>` instead of delivering. Factory then runs the installed `megai-change-review` skill's reviewer itself (`~/.pi/agent/skills/megai-change-review/review.mjs`): a fresh, read-only Pi process on a clean export of that commit, with the task title and description as its goal. The writer cannot skip, answer or edit the review.
 
-- **Approve** (reviewer exit 0: no finding at or above `failOn`): the writer is told to deliver, with the review line for its evidence note. The approved change is registered with `megai-test-guard` by patch-id.
+- **Approve** (reviewer exit 0: no finding at or above `failOn`, and no failed or unapproved-removed `CHECKS.md` check): the writer is told to deliver, with the review line for its evidence note. The approved change is registered with `megai-test-guard` by patch-id.
 - **Reject** (exit 3): the report goes back to the writer as untrusted data with instructions to verify each finding, test first, fix or rebut, commit and end with `FACTORY_READY` again. After `repairs` rejected rounds the task pauses; the candidate stays in its worktree.
 - **Anything else** (reviewer missing, setup error twice, malformed report, a candidate that is not the clean HEAD of exactly one `task/*` worktree ahead of `origin/dev`, or a worktree changed during review) pauses the task. The gate never fails open.
 

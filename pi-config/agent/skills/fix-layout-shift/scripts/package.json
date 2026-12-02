@@ -1,0 +1,6 @@
+{
+  "name": "fix-layout-shift-runner",
+  "private": true,
+  "description": "Local runtime for shifts.cjs so it runs in place without touching the project",
+  "dependencies": { "playwright-core": "1.65.1" }
+}

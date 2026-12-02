@@ -98,10 +98,10 @@ Work in this order:
    [high]. The base (approved) version governs; edits or deletions of rules in this change are policy changes to
    flag, never a waiver for code in the same change. Treat the section as stated rules, not proof the code follows them.
 4. For each defect, check whether an existing test covers it. If not, say what failing test would prove it.
-5. If a "Project checks" section is present, judge every line of it against this change. Default is no: PASS only
-   when the code or tests you can read show it holds; FAIL when the change breaks it or plainly misses it; N/A when
-   it does not apply or needs running the app (say which). Every FAIL is also a finding of at least [high]. The
-   approved (base) file governs; lines this change adds apply too; deleting or weakening a line is a [high] finding.
+5. If a "Project checks" section is present, answer every numbered check under "Checks to answer" (C1, C2, …) once.
+   Default is no: PASS only when the code or tests you can read show it holds; FAIL when the change breaks it or
+   plainly misses it; N/A when it does not apply or needs running the app (say which). Every FAIL is also a finding
+   of at least [high]. Follow the section's note on checks this change removes or rewrites.
 
 Report EXACTLY in this format and nothing else:
 
@@ -114,7 +114,7 @@ Risk: <Low|Medium|High> — <one line why>
 <one line per traced path: input → … → sink — control (ok | missing | weak)>; or "No new external input."
 
 ## Checks
-<one line per check, "- PASS|FAIL|N/A <check> — <evidence file:line or reason>"; or "No project checks." when there is no "Project checks" section>
+<one line per numbered check, "- PASS|FAIL|N/A C<n> — <evidence file:line or reason>"; or "No project checks." when there is no "Project checks" section>
 
 ## Findings
 <at most 8, most severe first; omit style nits and speculation without a concrete path>
@@ -139,6 +139,12 @@ export function securityContextsFor(paths, changed) {
   const root = found.includes('SECURITY_CONTEXT.md') ? ['SECURITY_CONTEXT.md'] : [];
   const keep = zones.slice(0, LIMITS.securityFiles - root.length);
   return { selected: [...keep, ...root], omitted: zones.slice(keep.length) };
+}
+
+/** The check lines of a CHECKS.md: list items ("- " or "* "), trimmed; headings and prose are ignored. */
+export function checkLines(text) {
+  if (text == null) return [];
+  return [...new Set(String(text).split('\n').map(l => l.match(/^\s*[-*]\s+(\S.*)$/)?.[1].trim()).filter(Boolean))];
 }
 
 /** Build the reviewer packet (markdown). */
@@ -191,17 +197,34 @@ export function buildPacket({ base, head, goal, stat, files, diff, security = []
   // Project checks (CHECKS.md): the approved base file governs; a changed head file is shown after it.
   const checkParts = [];
   let checkCount = 0, checksIncomplete = false;
-  if (checks && (checks.base != null || checks.head != null || checks.error)) {
-    if (checks.error) checksIncomplete = true;
+  const c = checks ?? {};
+  const baseLines = checkLines(c.base), headLines = checkLines(c.head);
+  // Every check the reviewer must answer, numbered: the approved ones plus any this change adds.
+  let expected = [...new Set([...baseLines, ...headLines])];
+  // Removals count against the merge base (what this change started from), so a check another task added to
+  // the base after the fork is not "removed" here. `fork` undefined means the caller had no merge base: use base.
+  const forkText = c.fork === undefined ? c.base : c.fork;
+  const removed = forkText != null && !c.headError && !c.forkError && c.head !== forkText
+    ? checkLines(forkText).filter(l => !headLines.includes(l)) : [];
+  // An approved removal (Checks-Change trailer) is no longer a check to answer.
+  if (c.approved && removed.length) expected = expected.filter(l => !removed.includes(l));
+  // A CHECKS.md with no "- " check lines (empty, a title, prose) asks nothing: no section, old report format.
+  const anyError = Boolean(c.baseError || c.headError || c.forkError);
+  if (expected.length || removed.length || anyError) {
+    if (anyError) checksIncomplete = true;
     const show = (label, text) => {
-      const raw = String(text), r = redact(raw); checkCount += r.count;
+      const r = redact(String(text)); checkCount += r.count;
       const body = r.text.slice(0, LIMITS.checks);
       if (body.length < r.text.length) checksIncomplete = true;
       checkParts.push(`### ${label}${body.length < r.text.length ? ' (cut)' : ''}`, '```markdown', body, '```');
     };
-    if (checks.base != null) show(checks.head === checks.base ? 'CHECKS.md (governing; not changed by this change)' : checks.head == null ? 'CHECKS.md — approved (base), DELETED by this change' : 'CHECKS.md — approved (base)', checks.base);
-    if (checks.head != null && checks.head !== checks.base) show(checks.base == null ? 'CHECKS.md — ADDED by this change' : 'CHECKS.md — proposed by this change (head)', checks.head);
-    if (checks.error) checkParts.push('CHECKS.md could not be read (size or read error).');
+    if (c.base != null) show(c.head === c.base ? 'CHECKS.md (governing; not changed by this change)' : c.head == null && !c.headError ? 'CHECKS.md — approved (base), DELETED by this change' : 'CHECKS.md — approved (base)', c.base);
+    if (c.head != null && c.head !== c.base) show(c.baseError ? 'CHECKS.md — proposed by this change (head); approved base unreadable' : c.base == null ? 'CHECKS.md — ADDED by this change' : 'CHECKS.md — proposed by this change (head)', c.head);
+    if (removed.length) checkParts.push(`Checks this change removes or rewrites: ${redact(removed.slice(0, 10).join(' | ')).text.slice(0, 1000)}`,
+      c.approved ? 'A `Checks-Change:` commit trailer in this range records the user\'s approval of these removals: not a finding.'
+        : 'No `Checks-Change:` trailer approves them: each is a [high] finding.');
+    if (expected.length) checkParts.push('### Checks to answer', ...expected.map((l, i) => `C${i + 1}: ${redact(l).text.slice(0, 300)}`));
+    if (anyError) checkParts.push(`Not included (size or read error): CHECKS.md (${[c.baseError && 'base', c.forkError && 'merge base', c.headError && 'head'].filter(Boolean).join(', ')})`);
   }
   const lines = [
     TEMPLATE, '',
@@ -223,7 +246,7 @@ export function buildPacket({ base, head, goal, stat, files, diff, security = []
   // Incomplete: an approved policy was omitted, cut or unreadable; the gate can't count as verified.
   const securityIncomplete = incomplete || cut;
   return { text, stack, redacted, skipped: bounded.skipped, securityCount: security.length, securityMissing: secMissing.length, securityIncomplete,
-    checksPresent: checkParts.length > 0, checksIncomplete };
+    checksPresent: checkParts.length > 0, checksIncomplete, checksExpected: expected.length, checksRemoved: removed };
 }
 
 const RANK = { critical: 4, high: 3, medium: 2, low: 1 };
@@ -234,7 +257,7 @@ const RANK = { critical: 4, high: 3, medium: 2, low: 1 };
  * "### none" alone), at most 8 findings, each with Where/Scenario/Tests/Fix, and a verdict.
  * A malformed report must never pass a severity gate.
  */
-export function parseReport(text, { checksRequired = false } = {}) {
+export function parseReport(text, { checksRequired = false, checksExpected = 0 } = {}) {
   const t = String(text ?? '');
   const risk = (t.match(/^Risk:\s*(Low|Medium|High)\b/im) || [])[1] ?? null;
   // Exactly one verdict, and it must be the last non-blank line: nothing may hide after it.
@@ -264,18 +287,33 @@ export function parseReport(text, { checksRequired = false } = {}) {
   if (!none && !findings.length) problems.push('no findings and no "### none"');
   if (findings.length > 8) problems.push('more than 8 findings');
   if (/^#{1,6}\s*(critical|high)\b/im.test(norm.replace(/^###\s*\[(critical|high|medium|low)\].*$/gim, ''))) problems.push('severity heading in the wrong form');
-  // Optional "## Checks" between Blast radius and Findings; required when the packet carried CHECKS.md.
-  const checksAt = at('Checks');
+  // "## Checks" between Blast radius and Findings: read and required only when the packet carried CHECKS.md,
+  // so reports for repositories without one parse exactly as before.
   const checks = { pass: 0, fail: 0, na: 0, failed: [] };
-  if (checksAt >= 0) {
-    if (!(checksAt > blastAt && (findAt < 0 || checksAt < findAt))) problems.push('Checks section out of order');
-    const part = t.slice(checksAt, findAt > checksAt ? findAt : undefined);
-    for (const m of part.matchAll(/^\s*[-*]\s*\**(PASS|FAIL|N\/A)\b\**(.*)$/gim)) {
-      const v = m[1].toUpperCase();
-      if (v === 'PASS') checks.pass++; else if (v === 'FAIL') { checks.fail++; checks.failed.push(m[2].trim().slice(0, 200)); } else checks.na++;
+  if (checksRequired) {
+    const checksAt = at('Checks');
+    if (checksAt < 0) problems.push('no Checks section although CHECKS.md was given');
+    else {
+      if (!(checksAt > blastAt && (findAt < 0 || checksAt < findAt))) problems.push('Checks section out of order');
+      const part = t.slice(checksAt, findAt > checksAt ? findAt : undefined);
+      const seen = new Set();
+      for (const m of part.matchAll(/^\s*[-*]\s*\**(PASS|FAIL|N\/A)\b\**(.*)$/gim)) {
+        const v = m[1].toUpperCase(), rest = m[2].trim();
+        // Each verdict names one numbered check (C<n>) and its evidence (or N/A reason) after a dash.
+        const id = rest.match(/^\**C(\d+)\b\**\s*(.*)$/i);
+        if (!id) { problems.push(`check line without a C<n> id: ${rest.slice(0, 60)}`); continue; }
+        const n = Number(id[1]);
+        if (!(n >= 1 && n <= checksExpected)) { problems.push(`unknown check C${n}`); continue; }
+        if (seen.has(n)) { problems.push(`C${n} answered twice`); continue; }
+        seen.add(n);
+        if (!/^(—|–|--|-|:)\s*\S/.test(id[2])) problems.push(`C${n} without evidence`);
+        if (v === 'PASS') checks.pass++; else if (v === 'FAIL') { checks.fail++; checks.failed.push(`C${n} ${id[2]}`.slice(0, 200)); } else checks.na++;
+      }
+      const missing = Array.from({ length: checksExpected }, (_, i) => i + 1).filter(n => !seen.has(n));
+      if (!seen.size && checksExpected > 0) problems.push('Checks section without PASS/FAIL/N/A lines');
+      else if (missing.length) problems.push(`checks not answered: ${missing.slice(0, 10).map(n => `C${n}`).join(', ')}`);
     }
-    if (checksRequired && !(checks.pass + checks.fail + checks.na)) problems.push('Checks section without PASS/FAIL/N/A lines');
-  } else if (checksRequired) problems.push('no Checks section although CHECKS.md was given');
+  }
   return { risk, findings, verdict, checks, problems, wellFormed: Boolean(risk && verdict && sections && !problems.length) };
 }
 
