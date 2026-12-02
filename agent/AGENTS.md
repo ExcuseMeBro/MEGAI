@@ -235,9 +235,18 @@ the only durable memory. Beacon stays local: never `beacon endpoint connect`,
 `beacon mcp connect`, `beacon share`, `beacon login` or `memory evaluations run`, and
 keep `BEACON_TELEMETRY=0`, `BEACON_INTEL=0`.
 
+Claude Code and Codex also keep their own memories, which the other agents cannot
+see: when you save a durable fact there, `mem_save` it to Engram too. Continuing
+earlier work in a fresh session: get your bearings yourself from the Brokan task and
+its comments, Beacon `summarize_activity` for the repo, and Engram, before asking.
+
 ## Bounded context and continuity
 
 Choose the next critical-path action; avoid speculative tooling or duplicate rules.
+When a task spans a system of repos, read the sibling repos freely (read-only); writes
+stay in the task's worktree. Plan in the conversation; plan mode is not used for routine work.
+Writing or editing a rule, skill or prompt: state what and why, and give the how only
+where models get it wrong; delete or merge a line before adding one.
 For Brokan discovery, keep project task listings concise and read full descriptions
 for selected candidates; inspect all relevant pages when checking duplicates. Discover
 related deferred tools together once, then reuse them within the unchanged phase.

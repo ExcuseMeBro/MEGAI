@@ -18,7 +18,20 @@
 | 🧩 Contents | 12 extensions · 99 skills · 3 prompts · 5 MCP servers · 0 custom providers · 1 local package |
 | 🌱 History | one commit per snapshot on `pi` |
 
-## 🆕 What changed (snapshot 2026-12-03, debugging loop and harness guard)
+## 🆕 What changed (snapshot 2026-12-03, how-I-use-AI)
+
+Based on Matt Stockton's "How I Use AI Now". Only what the setup lacked; verification, Engram, Factory and plan-free work were already in place.
+
+| | Change |
+|---|---|
+| 🔁 | **Fresh-session continuity**: a new session picks up earlier work from the Brokan task and its comments, Beacon `summarize_activity` and Engram, before asking the user |
+| 🧠 | **One memory for three agents**: a fact Claude Code or Codex saves in its own memory is also saved to Engram (`mem_save`), so the others see it |
+| 🗂️ | **Multi-repo systems**: sibling repos may be read freely (read-only); writes stay in the task worktree. Planning happens in the conversation, not in plan mode |
+| ✂️ | **Rule-writing style**: rules, skills and prompts say what and why, give the how only where models get it wrong, and delete or merge a line before adding one |
+| ❓ | **`/grill` prompt** (user-invoked only): the agent interviews you one question at a time, each with its recommended answer, checks code/Brokan/Engram first, and ends with pass/fail acceptance in the Brokan task. Synced to Claude Code (`/grill`) and Codex (`$grill`) |
+| ⚙️ | Not changed: model and thinking levels (the article's "medium instead of extra high" needs a measured trial first) |
+
+## Earlier: snapshot 2026-12-03, debugging loop and harness guard
 
 Based on Matt Pocock's debugging loop ("Claude proves it with a test that failed first") and Google's "Practical Harness Engineering" codelab (deny → ask → allow, behavioral evals).
 
@@ -160,7 +173,7 @@ agent/                 → ~/.pi/agent
 │                      🌊 megai-factory-flow · 🧪 megai-test-guard · 💰 megai-budget-guard
 │                      📡 beacon · 🎯 opencode-single-model
 ├── local-packages/    pi-agy-acp 0.2.0 (Antigravity ACP, MIT)
-├── prompts/           mdev · prdev · rwbrowser
+├── prompts/           mdev · prdev · rwbrowser · grill
 ├── rules/             trigger-loaded parts of AGENTS.md (worker, coworktree, ui-design, …)
 ├── skills/            85 skills (new: 🌙 dream)
 ├── models.json        no custom providers (opencode-go comes from its extension; key in auth.json)

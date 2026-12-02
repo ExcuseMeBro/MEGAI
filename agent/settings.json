@@ -13,7 +13,8 @@
   "prompts": [
     "!**",
     "+prompts/mdev.md",
-    "+prompts/prdev.md"
+    "+prompts/prdev.md",
+    "+prompts/grill.md"
   ],
   "skills": [
     "!**",
