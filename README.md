@@ -15,10 +15,22 @@
 | 🏭 Factory | `/factory` runs Brokan todo/doing; `factory.json` gates every candidate through an independent read-only reviewer (`opencode-go/deepseek-v4.1-flash:high`) before dev |
 | 🧠 Memory | **Engram** is the only durable memory (`mem_search` / `mem_save`); agentmemory is retired |
 | 📡 Session history | **Beacon**, local only: Pi, Claude Code and Codex sessions in one trace log, read through the `beacon` MCP |
-| 🧩 Contents | 12 extensions · 99 skills · 3 prompts · 5 MCP servers · 0 custom providers · 1 local package |
+| 🧩 Contents | 12 extensions · 113 skills · 3 prompts · 5 MCP servers · 0 custom providers · 1 local package |
 | 🌱 History | one commit per snapshot on `pi` |
 
-## 🆕 What changed (snapshot 2026-12-03, how-I-use-AI)
+## 🆕 What changed (snapshot 2026-12-03, vendor skill packs)
+
+From EdgeFill's list of 20 official skill packs, only those that fit the stack in use (Go, Flutter/Android, Next.js, Python, Java, .NET, Rust). Supabase, GSAP, ClickHouse, Cloudflare, Remotion, dbt, Laravel, WordPress, Apify, Browserbase and the Google Cloud pack are not used here and stay out. Each skill keeps its upstream `LICENSE` and a `SOURCE` file with the pinned commit.
+
+| | Change |
+|---|---|
+| 🤖 | **Android** ([android/skills](https://github.com/android/skills) at `7f7b217`, Apache-2.0): `agp-9-upgrade`, `play-policy-insights`, `android-intent-security`, `android-permissions-security`, `r8-analyzer` |
+| 🟣 | **.NET** ([dotnet/skills](https://github.com/dotnet/skills) at `13a5df6`, MIT): `csharp-expert`, `dotnet-run-tests` (upstream `run-tests`, renamed so the name says .NET) |
+| 🛡️ | **Trail of Bits** ([trailofbits/skills](https://github.com/trailofbits/skills) at `149d7b2`, CC BY-SA 4.0): `fp-check`, `variant-analysis`, `supply-chain-risk-auditor`, `sharp-edges`, `property-based-testing`, `rust-review` |
+| 🎓 | **Jane Street** ([janestreet/agent_skills](https://github.com/janestreet/agent_skills) at `45a7e47`, MIT): `socratic-tutor`, only when you ask to be taught or quizzed |
+| 🧪 | Routing checked: MEGAI `benchmark/skill-routing` has one case per skill with a forbidden near-miss; Claude haiku and Pi `deepseek-v4.1-flash` load each skill for its own request |
+
+## Earlier: snapshot 2026-12-03, how-I-use-AI
 
 Based on Matt Stockton's "How I Use AI Now". Only what the setup lacked; verification, Engram, Factory and plan-free work were already in place.
 
