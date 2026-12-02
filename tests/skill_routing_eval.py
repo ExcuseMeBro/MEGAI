@@ -102,6 +102,22 @@ class Cases(unittest.TestCase):
         for tdd in ("tdd-feature", "tautology-review"):
             self.assertIn(["tdd"], cases[tdd]["all"], tdd)
 
+    def test_vendor_pack_cases_require_their_skills(self):
+        cases = {c["id"]: c for c in routing.load_cases(ROOT / "cases.json")}
+        expected = {
+            "agp-upgrade": "agp-9-upgrade", "play-policy": "play-policy-insights",
+            "r8-keep": "r8-analyzer", "dotnet-test": "dotnet-run-tests", "fp-verify": "fp-check",
+            "variant-hunt": "variant-analysis", "supply-chain": "supply-chain-risk-auditor",
+            "property-test": "property-based-testing", "rust-unsafe": "rust-review",
+            "footguns": "sharp-edges", "tutor": "socratic-tutor",
+        }
+        for case, skill in expected.items():
+            self.assertIn([skill], cases[case]["all"], case)
+            self.assertIn("designer-me", cases[case]["never"], case)
+        self.assertIn(["android-intent-security", "android-permissions-security"], cases["android-exported"]["all"])
+        # Plain questions must stay skill-free, so the tutor cannot take over "what is X".
+        self.assertEqual(cases["plain-question"]["never"], ["*"])
+
     def test_invalid_cases_are_rejected(self):
         ok = {"id": "a", "prompt": "p", "all": [["x"]], "never": []}
         for bad in ([ok, ok], [{**ok, "prompt": " "}], [{**ok, "all": [[]]}], [{**ok, "all": []}]):

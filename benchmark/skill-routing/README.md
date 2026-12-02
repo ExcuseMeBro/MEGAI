@@ -7,7 +7,7 @@ changes nothing.
 
 ```sh
 python3 benchmark/skill-routing/run.py run --agent claude --model haiku --repeat 2 --out before.json
-python3 benchmark/skill-routing/run.py run --agent pi --model antigravity/gemini-3.8-flash --repeat 2 --out before-pi.json
+python3 benchmark/skill-routing/run.py run --agent pi --model opencode-go/deepseek-v4.1-flash --repeat 2 --out before-pi.json
 python3 benchmark/skill-routing/run.py compare before.json after.json
 python3 -m unittest tests.skill_routing_eval   # offline scorer tests
 ```

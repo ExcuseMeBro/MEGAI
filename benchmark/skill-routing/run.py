@@ -2,7 +2,7 @@
 """Skill-routing eval: which skills does a real agent load for a request?
 
   run.py run --agent claude --model haiku --repeat 3 --out RESULT.json
-  run.py run --agent pi --model antigravity/gemini-3.8-flash --repeat 3 --out RESULT.json
+  run.py run --agent pi --model opencode-go/deepseek-v4.1-flash --repeat 3 --out RESULT.json
   run.py compare BEFORE.json AFTER.json
 
 Each case starts a fresh agent in an empty temporary directory with the user's real
