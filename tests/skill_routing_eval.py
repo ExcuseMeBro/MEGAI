@@ -106,15 +106,18 @@ class Cases(unittest.TestCase):
         cases = {c["id"]: c for c in routing.load_cases(ROOT / "cases.json")}
         expected = {
             "agp-upgrade": "agp-9-upgrade", "play-policy": "play-policy-insights",
-            "r8-keep": "r8-analyzer", "dotnet-test": "dotnet-run-tests", "fp-verify": "fp-check",
-            "variant-hunt": "variant-analysis", "supply-chain": "supply-chain-risk-auditor",
-            "property-test": "property-based-testing", "rust-unsafe": "rust-review",
-            "footguns": "sharp-edges", "tutor": "socratic-tutor",
+            "android-exported": "android-intent-security", "android-perms": "android-permissions-security",
+            "r8-keep": "r8-analyzer", "csharp-specialist": "csharp-expert", "dotnet-test": "dotnet-run-tests",
+            "fp-verify": "fp-check", "variant-hunt": "variant-analysis",
+            "supply-chain": "supply-chain-risk-auditor", "property-test": "property-based-testing",
+            "rust-unsafe": "rust-review", "footguns": "sharp-edges", "tutor": "socratic-tutor",
         }
+        # Every vendored pack skill (megai#1607) has its own case that requires it alone.
+        self.assertEqual(len(set(expected.values())), 14)
         for case, skill in expected.items():
-            self.assertIn([skill], cases[case]["all"], case)
-            self.assertIn("designer-me", cases[case]["never"], case)
-        self.assertIn(["android-intent-security", "android-permissions-security"], cases["android-exported"]["all"])
+            self.assertEqual(cases[case]["all"], [[skill]], case)
+            for glob in ("designer-me", "expo-*", "eas-*", "hallmark"):
+                self.assertIn(glob, cases[case]["never"], case)
         # Plain questions must stay skill-free, so the tutor cannot take over "what is X".
         self.assertEqual(cases["plain-question"]["never"], ["*"])
 
