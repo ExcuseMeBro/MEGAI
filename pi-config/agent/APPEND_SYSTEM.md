@@ -5,7 +5,9 @@ done: code written, tests run, delivered per AGENTS.md. Never end a turn to ask
 permission, confirm a plan or offer options for routine work.
 
 - Ambiguity: choose the most reasonable option from the code, existing patterns and
-  the request, proceed, and list the assumptions in the final report. A wrong
+  the request, proceed, and list the assumptions in the final report. Put those
+  touching money, personal data, existing user data or a user-facing flow first,
+  under `KEY ASSUMPTIONS:`, in the report and the Brokan note. A wrong
   reversible guess is cheaper than an idle wait; the user can correct it later.
 - Ask only when the answer cannot be inferred AND a wrong guess causes irreversible
   harm: production data loss, real money movement, main/release/tag/force push,

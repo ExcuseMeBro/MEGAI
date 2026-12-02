@@ -6,19 +6,40 @@
 | | |
 |---|---|
 | 🧠 Default model | `opencode-go/deepseek-v4.1-flash` (`high` thinking), the only model in `enabledModels` |
-| 💭 Thinking | `xhigh` for gpt-6.1-sol, `high` for other models (`modelThinkingLevels`) |
+| 💭 Thinking | `high` by default (`modelThinkingLevels` still holds the unused `xhigh` entry for gpt-6.1-sol) |
 | 🎨 UI work | one required read, **`designer-me`** (~1.9k tokens): our models' design gaps, the project's taste kit in `design/reference/`, and a table that loads at most one or two specialists by path; `break-ui`/`fix-layout-shift` run automatically |
-| 🤖 Codex CLI | `codex/` → `~/.codex`: gpt-6.1-sol `xhigh`, no approvals, full-access sandbox, same quality and design rules |
+| 🤖 Codex CLI | `codex/` → `~/.codex`: gpt-5.6-terra `xhigh` (the ChatGPT plan has no sol models since 2026-11-26), compact at 217k, no approvals, full-access sandbox, same quality and design rules |
 | 🐍 Main tool | `ipython`, Unharnessed's persistent Python REPL |
 | 🛡️ Safety | every ipython cell passes through `megai-action-boundary` (also a `PreToolUse` hook in Claude Code and Codex); `megai-test-guard` blocks weakening dev pushes |
-| ✅ Verification | "done" is a claim: pass/fail criteria first, a root `CHECKS.md` per project (one line per mistake caught once), an independent read-only checker that reads `CHECKS.md` and defaults to no, proof on every pass, 3 rounds max. Same rules in Pi, Codex and Claude Code |
+| ✅ Verification | "done" is a claim: pass/fail criteria first, a root `CHECKS.md` per project (one line per mistake caught once), an independent read-only checker that reads `CHECKS.md` and defaults to no, proof on every pass plus a `NOT CHECKED:` line, `KEY ASSUMPTIONS:` (money, personal data, user data, user-facing flows) listed first, 3 rounds max. Same rules in Pi, Codex and Claude Code |
 | 🏭 Factory | `/factory` runs Brokan todo/doing; `factory.json` gates every candidate through an independent read-only reviewer (`opencode-go/deepseek-v4.1-flash:high`) before dev |
 | 🧠 Memory | **Engram** is the only durable memory (`mem_search` / `mem_save`); agentmemory is retired |
 | 📡 Session history | **Beacon**, local only: Pi, Claude Code and Codex sessions in one trace log, read through the `beacon` MCP |
-| 🧩 Contents | 12 extensions · 113 skills · 3 prompts · 5 MCP servers · 0 custom providers · 1 local package |
+| 🧩 Contents | 12 extensions · 118 skills · 4 prompts (3 enabled: mdev, prdev, grill) · 5 MCP servers · 0 custom providers · 1 local package |
 | 🌱 History | one commit per snapshot on `pi` |
 
-## 🆕 What changed (snapshot 2026-12-03, vendor skill packs)
+## 🆕 What changed (snapshot 2026-12-03, review tools and model routing)
+
+| | Change |
+|---|---|
+| 💬 | **Crit skills**: `crit` (inline review of a diff, plan, live page or HTML file with human comments), `crit-cli` (agents write or answer crit comments, share/pull/push reviews; not user-invocable) and `crit-story`. `crit` and `crit-story` run only when asked by name; `crit-cli` is model-only (not user-invocable). They need the `crit` CLI (`brew`). Vendored without a LICENSE or `.source` pin |
+| 🔍 | **Open Code Review** ([alibaba/open-code-review](https://github.com/alibaba/open-code-review) v1.14.7, Apache-2.0; pin in `.source`): `open-code-review` (OCR's own pipeline and model provider) and `open-code-review-delegate` (OCR picks files and rules, the host agent's model reviews). The model may pick them for review requests (their descriptions name OCR and native/delegate mode). A "MEGAI local rules" section in both: use the pinned `ocr` only (upstream install/upgrade lines replaced with stop-and-report), never a substitute for `megai-change-review`, no secrets in `--background` or the review payload. CLI pinned at `~/.local/share/open-code-review-cli` (binary checked against the release `sha256sum.txt`) on the Mac and the worker; PR mode also needs Python 3 and an authenticated `gh` |
+| 🧑‍⚖️ | `megai-change-review` default reviewer is now `opencode-go/deepseek-v4.1-flash:high` (was `openai/gpt-6.2-sol:high`, which has no subscription) |
+| 🧭 | `AGENTS.md`: every subagent/delegate is a Pi agent on `opencode-go/deepseek-v4.1-flash`; `openai/...` only when the user names one (ChatGPT plan lapsed 2026-11-26, megai#1605) |
+| 🤖 | Codex CLI: `gpt-5.6-terra` at `xhigh`, auto-compact at 217k of its 272k window |
+| ⏸️ | Kept out: `megai-change-review/blast` (a Go call-graph tool still being written, not wired into the review yet) |
+
+## Earlier: snapshot 2026-12-03, honest reports
+
+Based on lucian's "2027 AI usage" article. Criteria first, the independent checker, `CHECKS.md` and independent expected values were already in place; two gaps were closed by extending existing bullets, no new ones.
+
+| | Change |
+|---|---|
+| 🙈 | **`NOT CHECKED:` line**: after the `PASS` lines, the Brokan review note and the final report name what was not verified and why (or `none`), so a mocked, skipped or untested path is never hidden behind green passes |
+| ⚠️ | **`KEY ASSUMPTIONS:` first**: assumptions touching money, personal data, existing user data or a user-facing flow lead the report and the Brokan note; autonomy is unchanged (still proceed, no extra questions) |
+
+
+## Earlier: snapshot 2026-12-03, vendor skill packs
 
 From EdgeFill's list of 20 official skill packs, only those that fit the stack in use (Go, Flutter/Android, Next.js, Python, Java, .NET, Rust). Supabase, GSAP, ClickHouse, Cloudflare, Remotion, dbt, Laravel, WordPress, Apify, Browserbase and the Google Cloud pack are not used here and stay out. Each skill keeps its upstream `LICENSE` and a `SOURCE` file with the pinned commit.
 
@@ -154,7 +175,7 @@ Step names: `pi` · `pibolt` · `config` · `codex` · `packages` · `mcp` · `b
 
 The script prints this list at the end:
 
-1. 🤖 Run `pi-bolt`, then `/login`, then choose **OpenAI** and sign in with ChatGPT.
+1. 🤖 Optional: `pi-bolt`, `/login`, **OpenAI** (ChatGPT). Since the plan lapsed on 2026-11-26 (megai#1605) nothing depends on it; the default model is OpenCode Go (step 8).
 2. 🌌 Sign in to the Antigravity accounts again from inside Pi.
 3. 🎨 Figma MCP: `echo 'export FIGMA_ACCESS_TOKEN=figd_...' >> ~/.zshrc`
 4. 🔐 OAuth MCP servers: `/mcp` inside Pi.
@@ -168,6 +189,7 @@ The script prints this list at the end:
    Until then Pi's `beacon` extension and MCP server have nothing to talk to, and Codex's two Beacon hooks fail without blocking.
 8. 🔑 OpenCode Go (the default and only enabled model): add its key to `~/.pi/agent/auth.json` as `"opencode-go": {"type": "api_key", "key": "..."}`.
 9. 🤖 Codex CLI: `codex login`. Its config runs with no approvals and no sandbox, so use it in git repos.
+10. 🔎 **Open Code Review CLI** (the script does not install it; both OCR skills report a missing `ocr` instead of installing it): `npm install --prefix ~/.local/share/open-code-review-cli --ignore-scripts --save-exact @alibaba-group/open-code-review@1.14.7`, check the native binary against the v1.14.7 release `sha256sum.txt`, and point `~/.local/bin/ocr` at it with `OCR_NO_UPDATE=1` (details in `agent/skills/open-code-review/.source`). Native mode also needs `ocr config provider`; delegate mode does not.
 
 ---
 
@@ -187,7 +209,7 @@ agent/                 → ~/.pi/agent
 ├── local-packages/    pi-agy-acp 0.2.0 (Antigravity ACP, MIT)
 ├── prompts/           mdev · prdev · rwbrowser · grill
 ├── rules/             trigger-loaded parts of AGENTS.md (worker, coworktree, ui-design, …)
-├── skills/            99 skills (new: 🎯 designer-me, 🧪 break-ui, fix-layout-shift)
+├── skills/            118 skills (new: 💬 crit, crit-cli, crit-story · 🔍 open-code-review, open-code-review-delegate)
 ├── models.json        no custom providers (opencode-go comes from its extension; key in auth.json)
 ├── mcp.json           📋 brokan · 🧠 engram · 🎨 figma-console · 🛡️ securitycontext · 📡 beacon
 ├── npm/               package.json + package-lock.json

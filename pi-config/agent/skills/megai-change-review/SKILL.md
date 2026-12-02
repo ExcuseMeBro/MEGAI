@@ -24,7 +24,7 @@ node ~/.pi/agent/skills/megai-change-review/review.mjs --base <remote>/dev --goa
 
 - `--base`: the branch the task started from (`origin/dev`, or the snapshot branch such as `origin/for-ustama`).
 - `--goal-file`: the Brokan task's scope and acceptance criteria (no secrets). Without it the commit messages are the goal.
-- `--model`: default `openai/gpt-6.2-sol:high`. Name another model explicitly if you need one, for example a second
+- `--model`: default `opencode-go/deepseek-v4.1-flash:high`. Name another model explicitly if you need one, for example a second
   reviewer from a different model family for a **High** risk change. Never substitute silently.
 - `--packet-only`: build the packet and stop (to inspect what the reviewer will see).
 
@@ -80,4 +80,4 @@ fixed in `review-core.mjs` so reports are comparable across tasks.
 Real agent mistakes only. When you make or see one this skill should have prevented, add one line here with its
 source task (no source, no line), and delete a line once the skill or tool rules it out.
 
-- The default `openai/gpt-6.2-sol` needs a Pi login. When it is missing, write `review: unavailable (model not logged in)` in the note; do not switch to another model silently (megai#1440).
+- The default `opencode-go/deepseek-v4.1-flash` needs a Pi login (opencode-go). When it is missing, write `review: unavailable (model not logged in)` in the note; do not switch to another model silently (megai#1440).

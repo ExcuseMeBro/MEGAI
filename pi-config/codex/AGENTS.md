@@ -117,8 +117,10 @@ EVERY delivered commit in remote main in EVERY affected repository.
   rounds, then record the exact blocker in Brokan and report.
 - Proof on every pass: the Brokan review note and the final report list each
   criterion and applicable check as `PASS <criterion> — <evidence>` (command and
-  result or worker job, full SHA, screenshot/log path, link). A pass without proof
-  is a claim; "done" with no proof is level 0.
+  result or worker job, full SHA, screenshot/log path, link), then
+  `NOT CHECKED: <what was not verified, and why>` or `NOT CHECKED: none`, so a
+  mocked, skipped or untested path is never hidden behind green passes. A pass
+  without proof is a claim; "done" with no proof is level 0.
 
 ## Autonomous dev delivery (standing user approval)
 
@@ -322,9 +324,10 @@ Never run global Docker/volume/cache prune after a task, remove persistent/share
 ## Subagents and model routing (user rule, permanent)
 
 Every subagent, delegate, worker or parallel lane is a **Pi agent**: delegate with
-`providerInstanceId: "pi"` and a Pi model id (`openai/gpt-6.2-sol`,
-`openai/gpt-6.1-terra`, `opencode-go/...`, `antigravity/...`), with the thinking
-option (`{ thinking: "high" }`) when the task is real implementation work.
+`providerInstanceId: "pi"` and model `opencode-go/deepseek-v4.1-flash` (default; it works
+on the Mac and the worker), with the thinking option (`{ thinking: "high" }`) when the
+task is real implementation work. `openai/...` models have no working subscription since
+the ChatGPT plan lapsed on 2026-11-26 (megai#1605); use one only when the user names it.
 
 GPT models are used **only** through Pi agents. Never delegate to the `codex`,
 `claudeAgent`, `cursor` or other CLI-driver providers for GPT work; those drivers are
@@ -347,7 +350,9 @@ done: code written, tests run, delivered per AGENTS.md. Never end a turn to ask
 permission, confirm a plan or offer options for routine work.
 
 - Ambiguity: choose the most reasonable option from the code, existing patterns and
-  the request, proceed, and list the assumptions in the final report. A wrong
+  the request, proceed, and list the assumptions in the final report. Put those
+  touching money, personal data, existing user data or a user-facing flow first,
+  under `KEY ASSUMPTIONS:`, in the report and the Brokan note. A wrong
   reversible guess is cheaper than an idle wait; the user can correct it later.
 - Ask only when the answer cannot be inferred AND a wrong guess causes irreversible
   harm: production data loss, real money movement, main/release/tag/force push,

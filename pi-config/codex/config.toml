@@ -1,13 +1,13 @@
-# MEGAI: gpt-6.1-sol at xhigh, no approvals, no sandbox (use in git repos)
-model = "gpt-6.1-sol"
+# MEGAI: gpt-5.6-terra at xhigh (ChatGPT free plan has no sol models since 2026-11-26, megai#1605), no approvals, no sandbox (use in git repos)
+model = "gpt-5.6-terra"
 model_reasoning_effort = "xhigh"
 plan_mode_reasoning_effort = "xhigh"
 approval_policy = "never"
 sandbox_mode = "danger-full-access"
 
 project_doc_max_bytes = 65536
-# MEGAI: compact at 400k of the 500k window so long sessions keep quality (megai#1203)
-model_auto_compact_token_limit = 400000
+# MEGAI: compact at 217k of the 272k window (was 400k/500k for sol) so long sessions keep quality (megai#1203)
+model_auto_compact_token_limit = 217000
 
 [projects."__HOME__/Projects"]
 trust_level = "trusted"
