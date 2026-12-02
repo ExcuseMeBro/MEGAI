@@ -5,7 +5,7 @@
     python3 scripts/install_agent_sync.py --sync   # install, then run megai-agent-sync
 
 Installs `scripts/agent_sync.py` as `~/.local/bin/megai-agent-sync` and
-`scripts/agent-hooks/test-guard.mjs` into `~/.local/share/megai-agent-hooks/`.
+`scripts/agent-hooks/{test-guard,action-boundary}.mjs` into `~/.local/share/megai-agent-hooks/`.
 """
 import os
 import stat
@@ -17,6 +17,7 @@ SCRIPTS = Path(__file__).resolve().parent
 FILES = (
     (SCRIPTS / "agent_sync.py", ".local/bin/megai-agent-sync", True),
     (SCRIPTS / "agent-hooks/test-guard.mjs", ".local/share/megai-agent-hooks/test-guard.mjs", False),
+    (SCRIPTS / "agent-hooks/action-boundary.mjs", ".local/share/megai-agent-hooks/action-boundary.mjs", False),
 )
 
 
