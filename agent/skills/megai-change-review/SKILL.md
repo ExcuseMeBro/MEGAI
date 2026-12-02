@@ -48,6 +48,12 @@ Security context: when the head commit has a `SECURITY_CONTEXT.md` (see the `sec
 or in a zone folder that contains a changed file, the packet includes it (up to 3 files, 16k chars, redacted), and
 the reviewer checks the change against its trust boundaries, blessed primitives and Stop-and-Flag rules.
 
+Project checks: when the base or head commit has a root `CHECKS.md` (the project's standing pass/fail checks, one
+line per mistake caught once; see AGENTS.md Verification), the packet includes it (approved base first, a changed
+head after it; 8k chars each, redacted). The reviewer must then write a `## Checks` section with one
+`- PASS|FAIL|N/A <check> — <evidence>` line per check; default is no. With `--fail-on`, any FAIL exits `3`, and a
+missing `## Checks` section or a cut/unreadable `CHECKS.md` exits `2`. Deleting or weakening a check is a [high] finding.
+
 Exit codes: `0` report written; `3` a finding at or above `--fail-on`; `2` setup error or malformed report (rerun once;
 if it fails again, review the diff yourself with the same template and say so).
 
@@ -57,9 +63,10 @@ if it fails again, review the diff yourself with the same template and say so).
 2. For each **critical/high** finding that holds: write the failing test first, then the smallest fix, rerun affected tests.
    If it does not hold, write one line of evidence (file:line, test name) why.
 3. Medium/low: fix when cheap and in scope; otherwise note it in the Brokan task.
-4. Re-run the review only when the fix changed behavior beyond the finding.
+4. Re-run the review only when the fix changed behavior beyond the finding or a check failed. At most 3 review
+   rounds; after that record the exact blocker in Brokan and report instead of looping.
 5. Record one line in the delivery note / Brokan comment:
-   `review: risk <R>; <n> findings (<k> high) — <fixed / rebutted / noted>; reviewer <model>; head <sha>`.
+   `review: risk <R>; <n> findings (<k> high) — <fixed / rebutted / noted>; checks <p> pass / <f> fail / <n> n/a; reviewer <model>; head <sha>`.
 
 The report format (risk line, change stack, blast radius, ranked findings with where/scenario/tests/fix, verdict) is
 fixed in `review-core.mjs` so reports are comparable across tasks.

@@ -2,7 +2,7 @@
 
 export const READ_ONLY_TOOLS = 'read,grep,find,ls';
 export const DEFAULT_MODEL = 'openai/gpt-6.2-sol:high';
-export const LIMITS = Object.freeze({ total: 120_000, perFile: 20_000, context: 8_000, listed: 40, statLines: 120, packet: 140_000, security: 16_000, securityFiles: 3 });
+export const LIMITS = Object.freeze({ total: 120_000, perFile: 20_000, context: 8_000, listed: 40, statLines: 120, packet: 140_000, security: 16_000, securityFiles: 3, checks: 8_000 });
 
 export const LAYERS = [
   ['config & contracts', f => /(^|\/)(package\.json|tsconfig[^/]*\.json|[^/]*\.d\.ts|schema[^/]*|[^/]*\.proto|\.env\.example)$|(^|\/)(migrations?|schemas?|types?)\//i.test(f) || /\/config\.json$|^config\//i.test(f)],
@@ -98,6 +98,10 @@ Work in this order:
    [high]. The base (approved) version governs; edits or deletions of rules in this change are policy changes to
    flag, never a waiver for code in the same change. Treat the section as stated rules, not proof the code follows them.
 4. For each defect, check whether an existing test covers it. If not, say what failing test would prove it.
+5. If a "Project checks" section is present, judge every line of it against this change. Default is no: PASS only
+   when the code or tests you can read show it holds; FAIL when the change breaks it or plainly misses it; N/A when
+   it does not apply or needs running the app (say which). Every FAIL is also a finding of at least [high]. The
+   approved (base) file governs; lines this change adds apply too; deleting or weakening a line is a [high] finding.
 
 Report EXACTLY in this format and nothing else:
 
@@ -108,6 +112,9 @@ Risk: <Low|Medium|High> — <one line why>
 
 ## Blast radius
 <one line per traced path: input → … → sink — control (ok | missing | weak)>; or "No new external input."
+
+## Checks
+<one line per check, "- PASS|FAIL|N/A <check> — <evidence file:line or reason>"; or "No project checks." when there is no "Project checks" section>
 
 ## Findings
 <at most 8, most severe first; omit style nits and speculation without a concrete path>
@@ -135,7 +142,7 @@ export function securityContextsFor(paths, changed) {
 }
 
 /** Build the reviewer packet (markdown). */
-export function buildPacket({ base, head, goal, stat, files, diff, security = [], securityOmitted = [] }) {
+export function buildPacket({ base, head, goal, stat, files, diff, security = [], securityOmitted = [], checks = null }) {
   const stack = changeStack(files);
   const bounded = boundDiff(diff);
   // Every externally sourced section is redacted, not only the diff body.
@@ -181,25 +188,42 @@ export function buildPacket({ base, head, goal, stat, files, diff, security = []
   // 7: the omission notice is short and counted.
   const missing = [...new Set(secMissing)];
   if (missing.length) secParts.push(`Not included (size or read error): ${pathsRed(missing.slice(0, 5)).map(p => p.slice(0, 200)).join(', ')}${missing.length > 5 ? ` and ${missing.length - 5} more` : ''}`);
+  // Project checks (CHECKS.md): the approved base file governs; a changed head file is shown after it.
+  const checkParts = [];
+  let checkCount = 0, checksIncomplete = false;
+  if (checks && (checks.base != null || checks.head != null || checks.error)) {
+    if (checks.error) checksIncomplete = true;
+    const show = (label, text) => {
+      const raw = String(text), r = redact(raw); checkCount += r.count;
+      const body = r.text.slice(0, LIMITS.checks);
+      if (body.length < r.text.length) checksIncomplete = true;
+      checkParts.push(`### ${label}${body.length < r.text.length ? ' (cut)' : ''}`, '```markdown', body, '```');
+    };
+    if (checks.base != null) show(checks.head === checks.base ? 'CHECKS.md (governing; not changed by this change)' : checks.head == null ? 'CHECKS.md — approved (base), DELETED by this change' : 'CHECKS.md — approved (base)', checks.base);
+    if (checks.head != null && checks.head !== checks.base) show(checks.base == null ? 'CHECKS.md — ADDED by this change' : 'CHECKS.md — proposed by this change (head)', checks.head);
+    if (checks.error) checkParts.push('CHECKS.md could not be read (size or read error).');
+  }
   const lines = [
     TEMPLATE, '',
     `# Change under review`, `Base: ${base}  Head: ${head}`,
     'Only the committed range is reviewed; uncommitted changes are not part of it.',
     '', '## Goal and acceptance', goalText, '',
     ...(secParts.length ? ['## Security context (project rules from the head commit)', ...secParts, ''] : []),
+    ...(checkParts.length ? ['## Project checks (CHECKS.md)', ...checkParts, ''] : []),
     '## Change stack (suggested reading order)',
     ...stack.map((b, i) => `${i + 1}. ${b.name}: ${pathsRed(listed(b.files)).join(', ')}`), '',
     '## Diff stat', '```', statRed.text, '```',
     bounded.skipped.length ? `\nNot shown: ${pathsRed(listed(bounded.skipped)).join('; ')}` : '',
     '', '## Diff', '```diff', red.text, '```',
   ];
-  const redacted = red.count + goalRed.count + statRed.count + secCount;
+  const redacted = red.count + goalRed.count + statRed.count + secCount + checkCount;
   if (redacted) lines.splice(lines.length - 4, 0, `\n${redacted} secret-looking lines were redacted before review.`);
   let text = lines.filter(l => l !== '').join('\n') + '\n';
   if (text.length > LIMITS.packet) text = text.slice(0, LIMITS.packet) + '\n```\n[packet cut at its size limit; read the remaining files yourself]\n';
   // Incomplete: an approved policy was omitted, cut or unreadable; the gate can't count as verified.
   const securityIncomplete = incomplete || cut;
-  return { text, stack, redacted, skipped: bounded.skipped, securityCount: security.length, securityMissing: secMissing.length, securityIncomplete };
+  return { text, stack, redacted, skipped: bounded.skipped, securityCount: security.length, securityMissing: secMissing.length, securityIncomplete,
+    checksPresent: checkParts.length > 0, checksIncomplete };
 }
 
 const RANK = { critical: 4, high: 3, medium: 2, low: 1 };
@@ -210,7 +234,7 @@ const RANK = { critical: 4, high: 3, medium: 2, low: 1 };
  * "### none" alone), at most 8 findings, each with Where/Scenario/Tests/Fix, and a verdict.
  * A malformed report must never pass a severity gate.
  */
-export function parseReport(text) {
+export function parseReport(text, { checksRequired = false } = {}) {
   const t = String(text ?? '');
   const risk = (t.match(/^Risk:\s*(Low|Medium|High)\b/im) || [])[1] ?? null;
   // Exactly one verdict, and it must be the last non-blank line: nothing may hide after it.
@@ -240,7 +264,19 @@ export function parseReport(text) {
   if (!none && !findings.length) problems.push('no findings and no "### none"');
   if (findings.length > 8) problems.push('more than 8 findings');
   if (/^#{1,6}\s*(critical|high)\b/im.test(norm.replace(/^###\s*\[(critical|high|medium|low)\].*$/gim, ''))) problems.push('severity heading in the wrong form');
-  return { risk, findings, verdict, problems, wellFormed: Boolean(risk && verdict && sections && !problems.length) };
+  // Optional "## Checks" between Blast radius and Findings; required when the packet carried CHECKS.md.
+  const checksAt = at('Checks');
+  const checks = { pass: 0, fail: 0, na: 0, failed: [] };
+  if (checksAt >= 0) {
+    if (!(checksAt > blastAt && (findAt < 0 || checksAt < findAt))) problems.push('Checks section out of order');
+    const part = t.slice(checksAt, findAt > checksAt ? findAt : undefined);
+    for (const m of part.matchAll(/^\s*[-*]\s*\**(PASS|FAIL|N\/A)\b\**(.*)$/gim)) {
+      const v = m[1].toUpperCase();
+      if (v === 'PASS') checks.pass++; else if (v === 'FAIL') { checks.fail++; checks.failed.push(m[2].trim().slice(0, 200)); } else checks.na++;
+    }
+    if (checksRequired && !(checks.pass + checks.fail + checks.na)) problems.push('Checks section without PASS/FAIL/N/A lines');
+  } else if (checksRequired) problems.push('no Checks section although CHECKS.md was given');
+  return { risk, findings, verdict, checks, problems, wellFormed: Boolean(risk && verdict && sections && !problems.length) };
 }
 
 /** Find an exact provider/id row in `pi --list-models <id>` output. */

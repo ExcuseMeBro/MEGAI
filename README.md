@@ -11,6 +11,7 @@
 | 🤖 Codex CLI | `codex/` → `~/.codex`: gpt-6.1-sol `xhigh`, no approvals, full-access sandbox, same quality and design rules |
 | 🐍 Main tool | `ipython`, Unharnessed's persistent Python REPL |
 | 🛡️ Safety | every ipython cell passes through `megai-action-boundary`; `megai-test-guard` blocks weakening dev pushes |
+| ✅ Verification | "done" is a claim: pass/fail criteria first, a root `CHECKS.md` per project (one line per mistake caught once), an independent read-only checker that reads `CHECKS.md` and defaults to no, proof on every pass, 3 rounds max. Same rules in Pi, Codex and Claude Code |
 | 🏭 Factory | `/factory` runs Brokan todo/doing; `factory.json` gates every candidate through an independent read-only reviewer (`opencode-go/deepseek-v4.1-flash:high`) before dev |
 | 🧠 Memory | **Engram** is the only durable memory (`mem_search` / `mem_save`); agentmemory is retired |
 | 📡 Session history | **Beacon**, local only: Pi, Claude Code and Codex sessions in one trace log, read through the `beacon` MCP |
@@ -18,7 +19,21 @@
 | 🧩 Contents | 12 extensions · 85 skills · 3 prompts · 5 MCP servers · 2 custom providers · 1 local package |
 | 🌱 History | one commit per snapshot on `pi` |
 
-## 🆕 What changed (snapshot 2026-12-03)
+## 🆕 What changed (snapshot 2026-12-03, verification)
+
+Based on "Verification Engineering" (agents grade themselves kindly, so the maker never grades its own work).
+
+| | Change |
+|---|---|
+| ✅ | **`AGENTS.md` → Verification section**: acceptance as pass/fail lines before edits; plan checked first on large tasks; ground truth (run, open, click, recompute) instead of re-reading; a RED test reproduces the reported symptom |
+| 📋 | **`CHECKS.md`** at each repo root: every mistake the user, a reviewer or a Factory lesson catches becomes one line `- <check> (source: <task>)`, under 40 lines, never edited to make work pass |
+| 🔍 | **`megai-change-review` reads `CHECKS.md`**: approved base version first, changes after it; the reviewer writes `## Checks` with `PASS/FAIL/N/A` per line. With `--fail-on`, a FAIL exits 3 (Factory blocks the candidate), a missing `## Checks` or a cut file exits 2. Repos without `CHECKS.md` work as before |
+| 🧑‍⚖️ | Independent checker is now required for every code change except docs-only or single-line ones (it was Factory-only); fix and re-review at most **3 rounds**, then a Brokan blocker |
+| 🧾 | **Proof on every pass**: review notes and reports list `PASS <criterion> — <evidence>` (command/worker job, full SHA, screenshot or log) |
+| 🤝 | Codex and Claude Code get the same text through `megai-agent-sync` (`~/.codex/AGENTS.md`, `~/.claude/CLAUDE.md`); the skill is symlinked into both |
+| 📁 | **`rules/` is now in the snapshot**: `AGENTS.md` loads these files by trigger, but `export.sh` did not copy them; `install.sh` restores and backs them up |
+
+## Earlier: snapshot 2026-12-03
 
 | | Change |
 |---|---|
@@ -106,6 +121,7 @@ agent/                 → ~/.pi/agent
 │                      📡 beacon · 🎯 opencode-single-model
 ├── local-packages/    pi-agy-acp 0.2.0 (Antigravity ACP, MIT)
 ├── prompts/           mdev · prdev · rwbrowser
+├── rules/             trigger-loaded parts of AGENTS.md (worker, coworktree, ui-design, …)
 ├── skills/            85 skills (new: 🌙 dream)
 ├── models.json        🆓 coarena · oneaiapikey providers (keys stay in auth.json)
 ├── mcp.json           📋 brokan · 🧠 engram · 🎨 figma-console · 🛡️ securitycontext · 📡 beacon
@@ -116,6 +132,7 @@ extras/
 ├── figma-console-mcp/     lockfile for the Figma MCP
 └── config/billion-context/billion-context.json   subagents off, no auto-update
 codex/                 → ~/.codex: config.toml (tokens as ${VAR}), AGENTS.md, keep-going Stop hook
+                         (Claude Code's ~/.claude/CLAUDE.md is generated from agent/ by `megai-agent-sync`, MEGAI dev)
 versions.env           pinned versions and revisions
 install.sh             🚀 restore
 export.sh              📸 snapshot

@@ -61,8 +61,8 @@ routine coding; use full audit only for an explicit codebase audit/pen-test or
 requested report. Its sandbox and non-production constraints govern audit-specific
 dynamic validation.
 Guarded safety/installer/acceptance changes retain their formal gate and frozen criteria;
-existing frozen acceptance criteria cannot be weakened. No mandatory extra agent
-or duplicate reviewer in manual work; Factory gates each Git candidate through an
+existing frozen acceptance criteria cannot be weakened. Manual work uses the one
+independent checker in Verification below, no further duplicate reviewer; Factory gates each Git candidate through an
 independent read-only reviewer before dev (end with `FACTORY_READY <sha>`, then
 push dev as its own bash call). Revalidate task and source before boundary writes.
 Git delivery must be verified locally AND remotely before review, never
@@ -70,6 +70,31 @@ local-only. Runtime-only work needs actual configuration verification, not inven
 Git delivery, and remains in review until the user's completion decision.
 Git Done requires explicitly approved main promotion and verified inclusion of
 EVERY delivered commit in remote main in EVERY affected repository.
+
+## Verification: "done" is a claim, a check is the proof
+
+- Criteria first: before edits, write the task's acceptance as pass/fail lines in
+  the Brokan task (observable: "form submits on mobile", not "works well"). If you
+  cannot write them, settle scope first. A large task (schema/data migration,
+  multi-repo, multi-day) checks its plan against the criteria before building.
+- `CHECKS.md` at the repository root holds the project's standing checks: read it
+  before work and verify every applicable line before handoff. When the user, a
+  reviewer or a Factory lesson catches a mistake a check could have caught, add one
+  line in the same change (create the file if missing):
+  `- <observable pass/fail check> (source: <task id>)`. Merge duplicates, keep it
+  under 40 lines, never edit or delete a line to make work pass (that needs the user).
+- Ground truth, not reading: run it, open it, click it, recompute numbers from the
+  source. Asking yourself "are you sure?" or re-reading your own code is not a check.
+  For a bug fix the RED test reproduces the reported symptom before the fix.
+- Independent checker: every code change except docs-only or single-line mechanical
+  ones runs `megai-change-review` (fresh read-only Pi process; it sees the goal, the
+  diff and `CHECKS.md`, never your reasoning, and cannot edit). Its default is no: a
+  critical/high finding or a FAIL check blocks delivery. Fix and re-review at most 3
+  rounds, then record the exact blocker in Brokan and report.
+- Proof on every pass: the Brokan review note and the final report list each
+  criterion and applicable check as `PASS <criterion> — <evidence>` (command and
+  result or worker job, full SHA, screenshot/log path, link). A pass without proof
+  is a claim; "done" with no proof is level 0.
 
 ## Autonomous dev delivery (standing user approval)
 

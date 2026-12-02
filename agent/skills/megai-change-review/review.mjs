@@ -80,7 +80,10 @@ const security = policy.selected.map(path => {
   const b = blob(baseSha, baseTree, path), f = blob(mergeBase, forkTree, path), h = blob(head, headTree, path);
   return { path, base: b.text, fork: f.text, head: h.text, error: Boolean(b.error || f.error || h.error) };
 });
-const packet = buildPacket({ security, securityOmitted: policy.omitted,
+// CHECKS.md (root): the project's standing pass/fail checks, from the pinned base and head.
+const cb = blob(baseSha, baseTree, 'CHECKS.md'), ch = blob(head, headTree, 'CHECKS.md');
+const checks = { base: cb.text ?? null, head: ch.text ?? null, error: Boolean(cb.error || ch.error) };
+const packet = buildPacket({ security, securityOmitted: policy.omitted, checks,
   base: `${base} (${baseSha.slice(0, 12)})`, head, goal, files,
   stat: git('diff', ...NOHELPERS, '--stat', range),
   diff: git('diff', ...NOHELPERS, '-U3', '--no-color', range),
@@ -88,7 +91,7 @@ const packet = buildPacket({ security, securityOmitted: policy.omitted,
 const dir = mkdtempSync(join(tmpdir(), 'megai-review-'));
 const packetPath = join(dir, 'packet.md');
 writeFileSync(packetPath, packet.text, { mode: 0o600 });
-console.log(`packet: ${packetPath} (${packet.text.length} chars, ${files.length} files, ${packet.redacted} redacted lines, ${packet.skipped.length} not shown${packet.securityCount ? `, security context files: ${packet.securityCount}${packet.securityMissing ? ` (${packet.securityMissing} not included, see packet)` : ''}` : ''})`);
+console.log(`packet: ${packetPath} (${packet.text.length} chars, ${files.length} files, ${packet.redacted} redacted lines, ${packet.skipped.length} not shown${packet.securityCount ? `, security context files: ${packet.securityCount}${packet.securityMissing ? ` (${packet.securityMissing} not included, see packet)` : ''}` : ''}${packet.checksPresent ? ', CHECKS.md included' : ''})`);
 if (opt.packetOnly) process.exit(0);
 
 const pi = process.env.MEGAI_REVIEW_PI || 'pi';
@@ -118,13 +121,17 @@ child.on('close', code => {
   try { rmSync(tree, { recursive: true, force: true }); } catch { /* temp */ }
   const reportPath = join(dir, 'report.md');
   writeFileSync(reportPath, out, { mode: 0o600 });
-  const r = parseReport(out);
+  const r = parseReport(out, { checksRequired: packet.checksPresent });
   const bySev = ['critical', 'high', 'medium', 'low'].map(s => `${s} ${r.findings.filter(f => f.severity === s).length}`).join(', ');
   console.log(`report: ${reportPath}`);
   console.log(`reviewer: ${opt.model} (fresh session, tools ${READ_ONLY_TOOLS}); base ${base}; head ${head}`);
   console.log(`Risk: ${r.risk ?? '?'}; findings: ${r.findings.length} (${bySev}); verdict: ${r.verdict ?? '?'}`);
+  if (packet.checksPresent) console.log(`checks: ${r.checks.pass} pass, ${r.checks.fail} fail, ${r.checks.na} n/a${r.checks.failed.length ? `; failed: ${r.checks.failed.slice(0, 5).join(' | ')}` : ''}`);
   if (code !== 0 || !r.wellFormed) { console.error(`review: reviewer exited ${code}; report ${r.wellFormed ? 'ok' : `malformed (${r.problems.slice(0, 3).join('; ') || 'missing risk, sections or verdict'})`}.`); process.exit(2); }
   if (opt.failOn && atLeast(r.findings, opt.failOn)) process.exit(3);
+  // Default answer no: any failed project check blocks the gate, whatever its finding severity.
+  if (opt.failOn && r.checks.fail > 0) process.exit(3);
+  if (opt.failOn && packet.checksIncomplete) { console.error('review: CHECKS.md was cut or unreadable; the project checks are unverified.'); process.exit(2); }
   if (opt.failOn && packet.securityIncomplete) { console.error('review: an approved SECURITY_CONTEXT.md was omitted, cut or unreadable; the policy check is unverified.'); process.exit(2); }
   process.exit(0);
 });

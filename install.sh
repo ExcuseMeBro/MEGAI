@@ -115,7 +115,7 @@ export PATH="$(dirname "$NODE"):$PATH"
 if ! skip config; then
 	step "Config into $A"
 	backup="$A/backups/pre-restore-$(date +%Y%m%d-%H%M%S)"
-	for f in settings.json mcp.json models.json factory.json AGENTS.md APPEND_SYSTEM.md defaults extensions prompts skills local-packages npm/package.json npm/package-lock.json; do
+	for f in settings.json mcp.json models.json factory.json AGENTS.md APPEND_SYSTEM.md defaults extensions prompts rules skills local-packages npm/package.json npm/package-lock.json; do
 		if [ -e "$A/$f" ]; then
 			mkdir -p "$backup/$(dirname "$f")"
 			cp -R "$A/$f" "$backup/$f"
@@ -123,7 +123,7 @@ if ! skip config; then
 	done
 	[ -d "$backup" ] && note "previous config backed up to $backup"
 	# Replace the snapshot's directories as a whole so removed extensions/skills do not linger.
-	for d in defaults extensions prompts skills local-packages; do rm -rf "${A:?}/$d"; done
+	for d in defaults extensions prompts rules skills local-packages; do rm -rf "${A:?}/$d"; done
 	(cd "$HERE/agent" && tar cf - --exclude uh-kernel .) | (cd "$A" && tar xf -)
 	mkdir -p "$A/uh-kernel" && cp "$HERE/agent/uh-kernel/SOURCE" "$A/uh-kernel/SOURCE"
 	python3 -I - "$A/mcp.json" "$HOME" "$NODE" <<'PY'
