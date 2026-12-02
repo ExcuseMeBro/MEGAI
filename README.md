@@ -175,7 +175,7 @@ agent/                 → ~/.pi/agent
 ├── local-packages/    pi-agy-acp 0.2.0 (Antigravity ACP, MIT)
 ├── prompts/           mdev · prdev · rwbrowser · grill
 ├── rules/             trigger-loaded parts of AGENTS.md (worker, coworktree, ui-design, …)
-├── skills/            85 skills (new: 🌙 dream)
+├── skills/            99 skills (new: 🎯 designer-me, 🧪 break-ui, fix-layout-shift)
 ├── models.json        no custom providers (opencode-go comes from its extension; key in auth.json)
 ├── mcp.json           📋 brokan · 🧠 engram · 🎨 figma-console · 🛡️ securitycontext · 📡 beacon
 ├── npm/               package.json + package-lock.json
