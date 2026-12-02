@@ -13,7 +13,8 @@
   "prompts": [
     "!**",
     "+prompts/mdev.md",
-    "+prompts/prdev.md"
+    "+prompts/prdev.md",
+    "+prompts/grill.md"
   ],
   "skills": [
     "!**",
@@ -37,9 +38,12 @@
     "+skills/design-taste-frontend/SKILL.md",
     "+skills/web-design-guidelines/SKILL.md",
     "+skills/codemod/SKILL.md",
-    "+skills/ui-taste/SKILL.md",
     "+skills/fix-layout-shift/SKILL.md",
-    "+skills/break-ui/SKILL.md"
+    "+skills/break-ui/SKILL.md",
+    "+skills/ui-taste/SKILL.md",
+    "+skills/designer-me/SKILL.md",
+    "+skills/tdd/SKILL.md",
+    "+skills/diagnosing-bugs/SKILL.md"
   ],
   "packages": [
     {
@@ -64,5 +68,8 @@
   ],
   "retry": {
     "maxRetries": 8
-  }
+  },
+  "enabledModels": [
+    "opencode-go/deepseek-v4.1-flash"
+  ]
 }

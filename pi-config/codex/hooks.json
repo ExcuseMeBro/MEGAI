@@ -1,5 +1,5 @@
 {
-  "description": "MEGAI (synced from Pi): keep-going Stop hook and test-weakening push guard.",
+  "description": "MEGAI (synced from Pi): keep-going Stop hook, test-weakening push guard and action boundary.",
   "hooks": {
     "PreToolUse": [
       {
@@ -8,6 +8,15 @@
             "command": "PATH=\"/opt/homebrew/bin:/usr/local/bin:$PATH\" node \"$HOME/.local/share/megai-agent-hooks/test-guard.mjs\"",
             "timeout": 30,
             "type": "command"
+          }
+        ]
+      },
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "PATH=\"/opt/homebrew/bin:/usr/local/bin:$PATH\" node \"$HOME/.local/share/megai-agent-hooks/action-boundary.mjs\" --agent codex",
+            "timeout": 10
           }
         ]
       }

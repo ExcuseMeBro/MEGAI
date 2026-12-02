@@ -1,0 +1,5 @@
+source: https://github.com/mattpocock/skills (skills/engineering/tdd)
+commit: fe3b143d813e0d9f0b22531e4e4c5f239745d643
+installed: 2026-12-03
+adapted: MEGAI autonomy (seams and hypotheses go to Brokan, no waiting), worker for heavy loops, megai-change-review as the review stage
+update: diff upstream SKILL.md against this copy and re-apply the MEGAI adaptations

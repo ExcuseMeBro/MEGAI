@@ -22,6 +22,7 @@ import re
 import sys
 import io
 import tempfile
+import unicodedata
 from datetime import datetime
 from pathlib import Path
 from core import search, DATA_DIR
@@ -36,6 +37,30 @@ if sys.stderr.encoding and sys.stderr.encoding.lower() != 'utf-8':
 
 # ============ CONFIGURATION ============
 REASONING_FILE = "ui-reasoning.csv"
+
+_RTL_LANGUAGES = {"ar", "fa", "he", "ps", "ur", "yi"}
+
+
+def resolve_preview_locale(text: str, lang: str = None, direction: str = None) -> tuple:
+    """Resolve preview language and direction; only letters count for inference."""
+    if lang:
+        default_direction = "rtl" if lang.split("-")[0].lower() in _RTL_LANGUAGES else "ltr"
+        return lang, direction or default_direction
+
+    for character in text:
+        if not character.isalpha() or unicodedata.bidirectional(character) not in {"R", "AL"}:
+            continue
+        name = unicodedata.name(character, "")
+        if name.startswith("ARABIC "):
+            inferred_lang = "ar"
+        elif name.startswith("HEBREW "):
+            inferred_lang = "he"
+        else:
+            inferred_lang = "und"
+        return inferred_lang, direction or "rtl"
+
+    return "en", direction or "ltr"
+
 
 SEARCH_CONFIG = {
     "product": {"max_results": 1},
@@ -114,7 +139,7 @@ _DARK_PRIMARY_MARKERS = (
 # Query phrases that are an explicit request for a dark theme.
 _DARK_QUERY_MARKERS = (
     "dark mode", "dark theme", "dark ui", "dark-mode", "darkmode",
-    "night mode", "midnight", "oled",
+    "night mode", "midnight", "oled", "amoled",
 )
 
 # Anti-pattern clauses that contradict a resolved dark mode.
@@ -180,7 +205,9 @@ def _style_is_dark_primary(style: dict) -> bool:
 def _query_wants_dark(query: str) -> bool:
     """True when the query explicitly asks for a dark theme."""
     lowered = (query or "").lower()
-    return any(marker in lowered for marker in _DARK_QUERY_MARKERS)
+    # Anchor at a word start so "homeschooled" or "water-cooled" is not "oled".
+    return any(re.search(r"(?<!\w)" + re.escape(marker), lowered)
+               for marker in _DARK_QUERY_MARKERS)
 
 
 def _resolve_color_mode(query: str, style: dict) -> str:
@@ -472,7 +499,8 @@ class DesignSystemGenerator:
         return search_result.get("results", [])
 
     def generate(self, query: str, project_name: str = None,
-                 variance: int = None, motion: int = None, density: int = None) -> dict:
+                 variance: int = None, motion: int = None, density: int = None,
+                 lang: str = None, direction: str = None) -> dict:
         """Generate complete design system recommendation.
 
         variance/motion/density are optional 1-10 dials (see DIAL_TIERS) that bias
@@ -543,8 +571,14 @@ class DesignSystemGenerator:
         reasoning_effects = reasoning.get("key_effects", "")
         combined_effects = style_effects if style_effects else reasoning_effects
 
+        preview_lang, preview_direction = resolve_preview_locale(query, lang=lang)
+        if not lang and preview_direction == "ltr" and project_name:
+            preview_lang, preview_direction = resolve_preview_locale(project_name)
+
         return {
             "project_name": project_name or query.upper(),
+            "lang": preview_lang,
+            "direction": direction or preview_direction,
             "category": category,
             "pattern": {
                 "name": best_landing.get("Pattern Name", reasoning.get("pattern", "Hero + Features + CTA")),
@@ -594,7 +628,9 @@ class DesignSystemGenerator:
                 "mood": best_typography.get("Mood/Style Keywords", reasoning.get("typography_mood", "")),
                 "best_for": best_typography.get("Best For", ""),
                 "google_fonts_url": best_typography.get("Google Fonts URL", ""),
-                "css_import": best_typography.get("CSS Import", "")
+                "css_import": best_typography.get("CSS Import", ""),
+                "tailwind_config": best_typography.get("Tailwind Config", ""),
+                "category": best_typography.get("Category", ""),
             },
             "key_effects": combined_effects,
             "anti_patterns": _filter_anti_patterns_for_mode(
@@ -612,6 +648,7 @@ class DesignSystemGenerator:
                 "typography": best_typography.get("Font Pairing Name"),
                 "landing": best_landing.get("Pattern Name"),
             },
+            "color_mode": color_mode,
             "source_derivations": {
                 "color_mode": best_color.get("_mode_derivation"),
             },
@@ -643,23 +680,62 @@ def hex_to_ansi(hex_color: str) -> str:
     hex_color = hex_color.lstrip('#')
     if len(hex_color) != 6:
         return ""
-    r, g, b = int(hex_color[0:2], 16), int(hex_color[2:4], 16), int(hex_color[4:6], 16)
+    try:
+        r, g, b = int(hex_color[0:2], 16), int(hex_color[2:4], 16), int(hex_color[4:6], 16)
+    except ValueError:
+        return ""
     return f"\033[38;2;{r};{g};{b}m██\033[0m "
 
 
+_ANSI_ESCAPE_RE = re.compile(r"\033\[[0-9;]*[A-Za-z]")
+
+
+def _char_display_width(ch: str) -> int:
+    """Return terminal display column width for a single Unicode character."""
+    if unicodedata.category(ch) in ("Mn", "Me", "Cf", "Cc"):
+        return 0
+    if unicodedata.east_asian_width(ch) in ("W", "F"):
+        return 2
+    return 1
+
+
+def display_width(text: str) -> int:
+    """Measure terminal display columns, ignoring ANSI escapes and combining marks."""
+    return sum(_char_display_width(ch) for ch in _ANSI_ESCAPE_RE.sub("", text))
+
+
 def ansi_ljust(s: str, width: int) -> str:
-    """Like str.ljust but accounts for zero-width ANSI escape sequences."""
-    import re
-    visible_len = len(re.sub(r'\033\[[0-9;]*m', '', s))
-    pad = width - visible_len
+    """Pad string with spaces to terminal display width, ignoring ANSI escapes."""
+    pad = width - display_width(s)
     return s + (" " * max(0, pad))
 
 
 def section_header(name: str, width: int) -> str:
     """Create a Unicode section separator: ├─── NAME ───...┤"""
     label = f"─── {name} "
-    fill = "─" * (width - len(label) - 1)
+    fill = "─" * max(0, width - display_width(label) - 1)
     return f"├{label}{fill}┤"
+
+
+def _split_word_to_width(word: str, max_width: int) -> list:
+    """Split a long word into display-width-bounded chunks without breaking combining marks."""
+    if max_width <= 0:
+        return [word]
+    chunks = []
+    chunk = []
+    chunk_width = 0
+    for ch in word:
+        ch_width = _char_display_width(ch)
+        if chunk and chunk_width + ch_width > max_width:
+            chunks.append("".join(chunk))
+            chunk = [ch]
+            chunk_width = ch_width
+        else:
+            chunk.append(ch)
+            chunk_width += ch_width
+    if chunk:
+        chunks.append("".join(chunk))
+    return chunks
 
 
 def format_ascii_box(design_system: dict) -> str:
@@ -675,29 +751,39 @@ def format_ascii_box(design_system: dict) -> str:
     motion_snippet = design_system.get("motion_snippet", {})
 
     def wrap_text(text: str, prefix: str, width: int) -> list:
-        """Wrap long text into multiple lines, splitting tokens (URLs) wider than a line."""
+        """Wrap long text into multiple lines, splitting tokens wider than a line by display width."""
         if not text:
             return []
-        room = width - 2 - len(prefix)
+        prefix_width = display_width(prefix)
+        room = width - 2 - prefix_width
         words = []
         for word in text.split():
-            words.extend(word[i:i + room] for i in range(0, len(word), room))
+            if room > 0 and display_width(word) > room:
+                words.extend(_split_word_to_width(word, room))
+            else:
+                words.append(word)
         lines = []
         current_line = prefix
+        current_width = prefix_width
         for word in words:
-            if len(current_line) + len(word) + 1 <= width - 2:
-                current_line += (" " if current_line != prefix else "") + word
+            word_width = display_width(word)
+            sep = " " if current_line != prefix else ""
+            sep_width = 1 if sep else 0
+            if current_width + sep_width + word_width <= width - 2:
+                current_line += sep + word
+                current_width += sep_width + word_width
             else:
                 if current_line != prefix:
                     lines.append(current_line)
                 current_line = prefix + word
+                current_width = prefix_width + word_width
         if current_line != prefix:
             lines.append(current_line)
         return lines
 
     def add_wrapped(text: str, prefix: str = "│     ") -> None:
         for line in wrap_text(text, prefix, BOX_WIDTH):
-            lines.append(line.ljust(BOX_WIDTH) + "│")
+            lines.append(ansi_ljust(line, BOX_WIDTH) + "│")
 
     # Build sections from pattern
     sections = pattern.get("sections", "").split(" > ")
@@ -717,11 +803,11 @@ def format_ascii_box(design_system: dict) -> str:
     if any(dials.get(k) is not None for k in ("variance", "motion", "density")):
         lines.append(section_header("DESIGN DIALS", BOX_WIDTH))
         if dials.get("variance") is not None:
-            lines.append(f"│  Variance: {dials['variance']}/10 — {dials['variance_label']}".ljust(BOX_WIDTH) + "│")
+            lines.append(ansi_ljust(f"│  Variance: {dials['variance']}/10 — {dials['variance_label']}", BOX_WIDTH) + "│")
         if dials.get("motion") is not None:
-            lines.append(f"│  Motion:   {dials['motion']}/10 — {dials['motion_label']}".ljust(BOX_WIDTH) + "│")
+            lines.append(ansi_ljust(f"│  Motion:   {dials['motion']}/10 — {dials['motion_label']}", BOX_WIDTH) + "│")
         if dials.get("density") is not None:
-            lines.append(f"│  Density:  {dials['density']}/10 — {dials['density_label']}".ljust(BOX_WIDTH) + "│")
+            lines.append(ansi_ljust(f"│  Density:  {dials['density']}/10 — {dials['density_label']}", BOX_WIDTH) + "│")
 
     # Pattern section
     lines.append(section_header("PATTERN", BOX_WIDTH))
@@ -730,7 +816,7 @@ def format_ascii_box(design_system: dict) -> str:
         add_wrapped(f"Conversion: {pattern.get('conversion', '')}")
     if pattern.get('cta_placement'):
         add_wrapped(f"CTA: {pattern.get('cta_placement', '')}")
-    lines.append("│     Sections:".ljust(BOX_WIDTH) + "│")
+    lines.append(ansi_ljust("│     Sections:", BOX_WIDTH) + "│")
     for i, section in enumerate(sections, 1):
         add_wrapped(f"{i}. {section}", "│       ")
 
@@ -757,8 +843,7 @@ def format_ascii_box(design_system: dict) -> str:
         content = f"│     {swatch}{label + ':':18s} {hex_val:10s} ({css_var})"
         lines.append(ansi_ljust(content, BOX_WIDTH) + "│")
     if colors.get("notes"):
-        for line in wrap_text(f"Notes: {colors.get('notes', '')}", "│     ", BOX_WIDTH):
-            lines.append(line.ljust(BOX_WIDTH) + "│")
+        add_wrapped(f"Notes: {colors.get('notes', '')}")
 
     # Typography section
     lines.append(section_header("TYPOGRAPHY", BOX_WIDTH))
@@ -770,30 +855,26 @@ def format_ascii_box(design_system: dict) -> str:
     if typography.get("google_fonts_url"):
         add_wrapped(f"Google Fonts: {typography.get('google_fonts_url', '')}")
     if typography.get("css_import"):
-        lines.append(f"│     CSS Import: {typography.get('css_import', '')[:67]}...".ljust(BOX_WIDTH) + "│")
+        lines.append(ansi_ljust(f"│     CSS Import: {typography.get('css_import', '')[:67]}...", BOX_WIDTH) + "│")
 
     # Key Effects section
     if effects:
         lines.append(section_header("KEY EFFECTS", BOX_WIDTH))
-        for line in wrap_text(effects, "│     ", BOX_WIDTH):
-            lines.append(line.ljust(BOX_WIDTH) + "│")
+        add_wrapped(effects)
 
     # Motion section (GSAP skeleton, only if --motion dial was set)
     if motion_snippet:
         lines.append(section_header("MOTION", BOX_WIDTH))
         add_wrapped(f"{motion_snippet.get('Category', '')} ({motion_snippet.get('Intensity Tier', '')})", "│  ")
         add_wrapped(f"Trigger: {motion_snippet.get('Trigger', '')} | Duration: {motion_snippet.get('Duration', '')} | Easing: {motion_snippet.get('Easing', '')}")
-        for line in wrap_text(f"GSAP: {motion_snippet.get('GSAP Snippet', '')}", "│     ", BOX_WIDTH):
-            lines.append(line.ljust(BOX_WIDTH) + "│")
+        add_wrapped(f"GSAP: {motion_snippet.get('GSAP Snippet', '')}")
         if motion_snippet.get("Framework Notes"):
-            for line in wrap_text(f"Framework: {motion_snippet.get('Framework Notes', '')}", "│     ", BOX_WIDTH):
-                lines.append(line.ljust(BOX_WIDTH) + "│")
+            add_wrapped(f"Framework: {motion_snippet.get('Framework Notes', '')}")
 
     # Anti-patterns section
     if anti_patterns:
         lines.append(section_header("AVOID", BOX_WIDTH))
-        for line in wrap_text(anti_patterns, "│     ", BOX_WIDTH):
-            lines.append(line.ljust(BOX_WIDTH) + "│")
+        add_wrapped(anti_patterns)
 
     # Pre-Delivery Checklist section
     lines.append(section_header("PRE-DELIVERY CHECKLIST", BOX_WIDTH))
@@ -807,7 +888,7 @@ def format_ascii_box(design_system: dict) -> str:
         "[ ] Responsive: 375px, 768px, 1024px, 1440px"
     ]
     for item in checklist_items:
-        lines.append(f"│     {item}".ljust(BOX_WIDTH) + "│")
+        lines.append(ansi_ljust(f"│     {item}", BOX_WIDTH) + "│")
 
     lines.append("└" + "─" * w + "┘")
 
@@ -940,11 +1021,173 @@ def format_markdown(design_system: dict) -> str:
     return "\n".join(lines)
 
 
+# ============ DESIGN TOKENS (DTCG / CSS) ============
+# Token names follow SEMANTIC_COLOR_ENTRIES CSS variables so --tokens css
+# and cli/assets/skills/design-system/scripts/generate-tokens.cjs agree:
+# semantic.color.primary -> --color-primary.
+TOKEN_SCHEMA = "https://design-tokens.org/schema.json"
+_HEX6 = re.compile(r"^#[0-9A-Fa-f]{6}$")
+_TW_FONT_PAIR = re.compile(r"\['([^']+)',\s*'([^']+)'\]")
+
+
+def _css_font_family(font_name: str, tailwind_config: str = "") -> str:
+    """CSS font-family stack using the pairing's Tailwind Config fallback when present."""
+    name = (font_name or "").strip()
+    if not name:
+        return ""
+    generic = "sans-serif"
+    for listed_name, fallback in _TW_FONT_PAIR.findall(tailwind_config or ""):
+        if listed_name == name and fallback:
+            generic = fallback
+            break
+    quoted = f'"{name}"' if (" " in name or "," in name) else name
+    return f"{quoted}, {generic}"
+
+
+def _token_color_entries(colors: dict):
+    """Yield (kebab-name, hex) for 6-digit palette roles the design system actually has."""
+    for _label, key, _css_var in SEMANTIC_COLOR_ENTRIES:
+        hex_val = (colors or {}).get(key, "")
+        if not hex_val:
+            continue
+        value = str(hex_val).strip()
+        if _HEX6.match(value):
+            yield key.replace("_", "-"), value
+
+
+def _resolve_token_reference(value, tokens):
+    """Resolve DTCG `{group.token}` references the same way generate-tokens.cjs does."""
+    if not isinstance(value, str) or not value.startswith("{") or not value.endswith("}"):
+        return value
+    node = tokens
+    for key in value[1:-1].split("."):
+        if not isinstance(node, dict):
+            return value
+        node = node.get(key)
+    if isinstance(node, dict) and "$value" in node:
+        return _resolve_token_reference(node["$value"], tokens)
+    return value if node is None else node
+
+
+def _flatten_tokens(obj, tokens, prefix=None, result=None):
+    """Flatten a DTCG group into CSS custom properties (generate-tokens.cjs flattenTokens)."""
+    prefix = prefix or []
+    result = {} if result is None else result
+    if not isinstance(obj, dict):
+        return result
+    for key, value in obj.items():
+        if not isinstance(value, dict):
+            continue
+        current = prefix + [key]
+        if "$value" in value:
+            css_var = "--" + "-".join(current).replace(".", "-")
+            result[css_var] = _resolve_token_reference(value["$value"], tokens)
+        else:
+            _flatten_tokens(value, tokens, current, result)
+    return result
+
+
+def _root_block(mapping: dict) -> str:
+    body = "\n".join(f"  {name}: {value};" for name, value in mapping.items())
+    return f":root {{\n{body}\n}}"
+
+
+def build_design_tokens(design_system: dict) -> dict:
+    """W3C DTCG document for a generated design system. Invents nothing beyond CSS generic fallbacks."""
+    colors = design_system.get("colors") or {}
+    typography = design_system.get("typography") or {}
+    mode = design_system.get("color_mode") or "light"
+    derivation = (design_system.get("source_derivations") or {}).get("color_mode")
+    project = design_system.get("project_name") or "PROJECT"
+    description = f"Design tokens for {project} ({mode} mode)."
+    if derivation == "derived-dark":
+        description += " Surface colors were derived for dark mode from the product palette."
+
+    color_group = {}
+    semantic_color = {}
+    for name, hex_val in _token_color_entries(colors):
+        color_group[name] = {"$value": hex_val, "$type": "color"}
+        semantic_color[name] = {"$value": f"{{color.{name}}}", "$type": "color"}
+
+    tailwind_config = typography.get("tailwind_config", "")
+    font_group = {}
+    semantic_font = {}
+    for role in ("heading", "body"):
+        stack = _css_font_family(typography.get(role, ""), tailwind_config)
+        if not stack:
+            continue
+        font_group[role] = {"$value": stack, "$type": "fontFamily"}
+        semantic_font[role] = {"$value": f"{{font.{role}}}", "$type": "fontFamily"}
+
+    tokens = {
+        "$schema": TOKEN_SCHEMA,
+        "$description": description,
+        "color": color_group,
+        "font": font_group,
+        "semantic": {},
+    }
+    if semantic_color:
+        tokens["semantic"]["color"] = semantic_color
+    if semantic_font:
+        tokens["semantic"]["font"] = semantic_font
+
+    spacing_scale = design_system.get("spacing_scale")
+    if spacing_scale:
+        space_group = {}
+        semantic_space = {}
+        for token, px_value in spacing_scale.items():
+            if not px_value:
+                continue
+            space_group[token] = {"$value": px_value, "$type": "dimension"}
+            semantic_space[token] = {"$value": f"{{space.{token}}}", "$type": "dimension"}
+        if space_group:
+            tokens["space"] = space_group
+            tokens["semantic"]["space"] = semantic_space
+
+    return tokens
+
+
+def format_tokens_dtcg(tokens: dict) -> str:
+    """Pretty-print a DTCG document as JSON."""
+    return json.dumps(tokens, indent=2, ensure_ascii=False) + "\n"
+
+
+def format_tokens_css(tokens: dict) -> str:
+    """CSS custom properties matching generate-tokens.cjs generateCSS()."""
+    primitive = _flatten_tokens(tokens.get("primitive") or {}, tokens, ["primitive"])
+    semantic = _flatten_tokens(tokens.get("semantic") or {}, tokens, [])
+    component = _flatten_tokens(tokens.get("component") or {}, tokens, [])
+    dark_semantic = _flatten_tokens(
+        (tokens.get("dark") or {}).get("semantic") or {}, tokens, []
+    )
+    css = (
+        "/* Design Tokens - Auto-generated */\n"
+        "/* Do not edit directly - modify tokens.json instead */\n"
+        "\n"
+        "/* === PRIMITIVES === */\n"
+        f"{_root_block(primitive)}\n"
+        "\n"
+        "/* === SEMANTIC === */\n"
+        f"{_root_block(semantic)}\n"
+        "\n"
+        "/* === COMPONENTS === */\n"
+        f"{_root_block(component)}\n"
+    )
+    if dark_semantic:
+        dark_body = "\n".join(
+            f"  {name}: {value};" for name, value in dark_semantic.items()
+        )
+        css += f"\n/* === DARK MODE === */\n.dark {{\n{dark_body}\n}}\n"
+    return css
+
+
 # ============ MAIN ENTRY POINT ============
 def generate_design_system(query: str, project_name: str = None, output_format: str = "ascii",
                            persist: bool = False, page: str = None, output_dir: str = None,
                            variance: int = None, motion: int = None, density: int = None,
-                           force: bool = False) -> dict:
+                           force: bool = False, preview: bool = False,
+                           token_format: str = None, lang: str = None,
+                           direction: str = None) -> dict:
     """
     Main entry point for design system generation.
 
@@ -960,25 +1203,58 @@ def generate_design_system(query: str, project_name: str = None, output_format: 
         density: Optional 1-10 VISUAL_DENSITY dial, overrides the spacing scale (1=spacious, 10=dense)
         force: If True, overwrite an existing MASTER.md; otherwise persistence
                is skipped (with a status message) when one already exists
+        preview: If True, write a self-contained preview.html of this system
+        lang: Optional preview language tag (for example, "ar" or "he")
+        direction: Optional preview text direction ("ltr" or "rtl")
+        token_format: Optional "dtcg" or "css". When set, "text" is the token
+               document and persist writes tokens.json (and tokens.css for css)
+               next to MASTER.md. Tokens are master-level only; --page does not
+               emit page-specific token files.
 
     Returns:
-        dict with keys: "text" (formatted design system string), "design_system"
-        (raw dict, useful for --json callers), and "persistence" (result of
-        persist_design_system(), or None if persist=False)
+        dict with keys: "text" (formatted design system or token string),
+        "design_system" (raw dict, useful for --json callers), "tokens"
+        (DTCG dict when token_format is set), "persistence" (result of
+        persist_design_system(), or None if persist=False), and "preview"
+        (result of write_preview_html(), or None if preview=False)
     """
     generator = DesignSystemGenerator()
-    design_system = generator.generate(query, project_name, variance=variance, motion=motion, density=density)
+    design_system = generator.generate(
+        query, project_name, variance=variance, motion=motion, density=density,
+        lang=lang, direction=direction,
+    )
+
+    tokens = build_design_tokens(design_system) if token_format else None
 
     persistence_result = None
     if persist:
-        persistence_result = persist_design_system(design_system, page, output_dir, query, force=force)
+        persistence_result = persist_design_system(
+            design_system, page, output_dir, query, force=force,
+            token_format=token_format, tokens=tokens,
+        )
 
-    text = format_markdown(design_system) if output_format == "markdown" else format_ascii_box(design_system)
+    preview_result = None
+    if preview:
+        from preview import write_preview_html
+        preview_result = write_preview_html(
+            design_system, persist=persist, output_dir=output_dir, force=force
+        )
+
+    if token_format == "css":
+        text = format_tokens_css(tokens)
+    elif token_format == "dtcg":
+        text = format_tokens_dtcg(tokens)
+    elif output_format == "markdown":
+        text = format_markdown(design_system)
+    else:
+        text = format_ascii_box(design_system)
 
     return {
         "text": text,
         "design_system": design_system,
         "persistence": persistence_result,
+        "preview": preview_result,
+        "tokens": tokens,
     }
 
 
@@ -1018,7 +1294,8 @@ def _write_persisted_file(path: Path, content: str, force: bool) -> None:
 
 
 def persist_design_system(design_system: dict, page: str = None, output_dir: str = None,
-                           page_query: str = None, force: bool = False) -> dict:
+                           page_query: str = None, force: bool = False,
+                           token_format: str = None, tokens: dict = None) -> dict:
     """
     Persist design system to design-system/<project>/ folder using Master + Overrides pattern.
 
@@ -1030,10 +1307,14 @@ def persist_design_system(design_system: dict, page: str = None, output_dir: str
         force: If True, overwrite an existing MASTER.md. If False (default) and
                MASTER.md already exists, persistence is skipped so prior design
                decisions aren't silently discarded.
+        token_format: Optional "dtcg" or "css". When set, also write tokens.json
+               next to MASTER.md (and tokens.css when css). Token files are
+               master-level only; --page does not emit page-specific tokens.
+        tokens: Optional pre-built DTCG dict; built from design_system when omitted.
 
     Returns:
         dict with created file paths and status. status is "skipped_exists" if
-        MASTER.md already existed and force was not set.
+        no files were written because they already existed and force was not set.
     """
     base_dir = Path(output_dir) if output_dir else Path.cwd()
 
@@ -1055,23 +1336,28 @@ def persist_design_system(design_system: dict, page: str = None, output_dir: str
 
     # Exclusive creation makes the default no-overwrite contract safe when
     # multiple agents persist the same project concurrently.
-    master_content = format_master_md(design_system)
+    master_content = format_master_md(design_system, token_format=token_format)
     try:
         _write_persisted_file(master_file, master_content, force)
         created_files.append(str(master_file))
     except FileExistsError:
-        if not page:
-            return {
-                "status": "skipped_exists",
-                "design_system_dir": str(design_system_dir),
-                "master_file": str(master_file),
-                "created_files": [],
-                "message": (
-                    f"{master_file} already exists and was not modified. "
-                    "Read it first to check for prior design decisions, then "
-                    "re-run with force=True / --force to overwrite."
-                ),
-            }
+        pass
+
+    if token_format:
+        token_doc = tokens if tokens is not None else build_design_tokens(design_system)
+        json_path = design_system_dir / "tokens.json"
+        try:
+            _write_persisted_file(json_path, format_tokens_dtcg(token_doc), force)
+            created_files.append(str(json_path))
+        except FileExistsError:
+            pass
+        if token_format == "css":
+            css_path = design_system_dir / "tokens.css"
+            try:
+                _write_persisted_file(css_path, format_tokens_css(token_doc), force)
+                created_files.append(str(css_path))
+            except FileExistsError:
+                pass
 
     # If page is specified, create page override file with intelligent content
     if page:
@@ -1081,14 +1367,21 @@ def persist_design_system(design_system: dict, page: str = None, output_dir: str
             _write_persisted_file(page_file, page_content, force)
             created_files.append(str(page_file))
         except FileExistsError:
-            if not created_files:
-                return {
-                    "status": "skipped_exists",
-                    "design_system_dir": str(design_system_dir),
-                    "master_file": str(master_file),
-                    "created_files": [],
-                    "message": f"{page_file} already exists and was not modified.",
-                }
+            pass
+
+    if not created_files:
+        existing = master_file if master_file.exists() else design_system_dir
+        return {
+            "status": "skipped_exists",
+            "design_system_dir": str(design_system_dir),
+            "master_file": str(master_file),
+            "created_files": [],
+            "message": (
+                f"{existing} already exists and was not modified. "
+                "Read it first to check for prior design decisions, then "
+                "re-run with force=True / --force to overwrite."
+            ),
+        }
 
     return {
         "status": "success",
@@ -1098,7 +1391,7 @@ def persist_design_system(design_system: dict, page: str = None, output_dir: str
     }
 
 
-def format_master_md(design_system: dict) -> str:
+def format_master_md(design_system: dict, token_format: str = None) -> str:
     """Format design system as MASTER.md with hierarchical override logic."""
     project = design_system.get("project_name", "PROJECT")
     pattern = design_system.get("pattern", {})
@@ -1127,6 +1420,11 @@ def format_master_md(design_system: dict) -> str:
     lines.append(f"**Project:** {project}")
     lines.append(f"**Generated:** {timestamp}")
     lines.append(f"**Category:** {design_system.get('category', 'General')}")
+    if token_format:
+        lines.append("**Token files:** `tokens.json` (W3C Design Tokens Community Group JSON).")
+        if token_format == "css":
+            lines.append("**CSS variables:** `tokens.css` (`:root` custom properties).")
+        lines.append("Token files are master-level only; `--page` overrides do not emit tokens.")
     if any(dials.get(k) is not None for k in ("variance", "motion", "density")):
         dial_parts = []
         if dials.get("variance") is not None:
@@ -1637,7 +1935,8 @@ def _detect_page_type(context: str, style_results: list) -> str:
     ]
     
     for keywords, page_type in page_patterns:
-        if any(kw in context_lower for kw in keywords):
+        if any(re.search(r"(?<!\w)" + re.escape(kw) + r"s?(?!\w)", context_lower)
+               for kw in keywords):
             return page_type
     
     # Fallback: try to infer from style results

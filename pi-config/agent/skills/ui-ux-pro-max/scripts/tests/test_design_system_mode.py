@@ -16,10 +16,12 @@ or directly:
     python scripts/tests/test_design_system_mode.py
 """
 
+import os
 import re
 import sys
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
 SCRIPTS_DIR = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(SCRIPTS_DIR))
@@ -39,6 +41,7 @@ from design_system import (  # noqa: E402
     format_ascii_box,
     format_markdown,
     format_master_md,
+    hex_to_ansi,
 )  # noqa: I001 - private helpers first, public class last
 
 LIGHT_PALETTE = {"Product Type": "SaaS", "Background": "#F8FAFC", "Foreground": "#020617"}
@@ -90,6 +93,14 @@ class TestModeResolution(unittest.TestCase):
         self.assertTrue(_query_wants_dark("gaming app OLED"))
         self.assertFalse(_query_wants_dark("healthcare clinic booking app"))
         self.assertFalse(_query_wants_dark(""))
+
+    def test_query_keywords_match_at_word_starts(self):
+        self.assertFalse(_query_wants_dark("homeschooled learning app for kids"))
+        self.assertFalse(_query_wants_dark("water-cooled gaming PC builder"))
+        self.assertFalse(_query_wants_dark("pooled savings app"))
+        self.assertTrue(_query_wants_dark("OLED-friendly gaming app"))
+        self.assertTrue(_query_wants_dark("AMOLED black banking dashboard"))
+        self.assertTrue(_query_wants_dark("saas with dark themes"))
 
     def test_either_signal_resolves_dark(self):
         self.assertEqual(_resolve_color_mode("saas dark mode", DUAL_MODE_STYLE), "dark")
@@ -227,6 +238,18 @@ class TestLightResultOutputCoherence(unittest.TestCase):
         secondary = re.search(r"\.btn-secondary \{\n  background: transparent;\n  color: (#\w+);", master)
         self.assertGreaterEqual(_contrast_ratio(primary.group(2), primary.group(1)), 4.5)
         self.assertGreaterEqual(_contrast_ratio(secondary.group(1), colors["background"]), 4.5)
+
+
+class TestHexToAnsi(unittest.TestCase):
+    def test_unparseable_color_returns_empty_without_raising(self):
+        with patch.dict(os.environ, {"COLORTERM": "truecolor"}):
+            for value in ("#GGGGGG", "#12G4FF", "#FFFFFG", "#ZZZZZZ"):
+                with self.subTest(value=value):
+                    self.assertEqual(hex_to_ansi(value), "")
+
+    def test_valid_color_still_renders_swatch(self):
+        with patch.dict(os.environ, {"COLORTERM": "truecolor"}):
+            self.assertIn("\u2588\u2588", hex_to_ansi("#FFFFFF"))
 
 
 if __name__ == "__main__":

@@ -69,8 +69,8 @@ everything else is done; or the user asked only a question.
 # UI and design work
 
 For UI design, changes, or review, follow the global AGENTS.md "UI design skill
-routing" section. Read `anti-ui-slop` before the work, apply the relevant design
-skills and finish checks, and preserve the project's design and any supplied
+routing" section. Read `designer-me` before the work, load a specialist only when
+its table says so, run its finish check, and preserve the project's design and any supplied
 reference. Project browser and acceptance rules still apply.
 
 Speed rules: no progress narration between tool calls; do not re-read a file you
