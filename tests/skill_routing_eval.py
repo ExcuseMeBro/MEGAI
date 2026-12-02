@@ -122,14 +122,23 @@ class Cases(unittest.TestCase):
             for glob in ("designer-me", "expo-*", "eas-*", "hallmark"):
                 self.assertIn(glob, cases[case]["never"], case)
             # A near-miss sibling is forbidden, so an agent that loads every skill fails.
-            self.assertTrue(vendor & set(cases[case]["never"]) - {skill}, case)
+            self.assertTrue(vendor & set(cases[case]["never"]), case)
+        # Skills from the same pack must not stand in for each other.
+        for case, sibling in (("csharp-specialist", "dotnet-run-tests"),
+                              ("agp-upgrade", "android-permissions-security"),
+                              ("android-exported", "r8-analyzer"), ("fp-verify", "variant-analysis"),
+                              ("variant-hunt", "fp-check")):
+            self.assertIn(sibling, cases[case]["never"], case)
         # Explanation requests must not turn into a tutoring session.
         for case in ("sql-slow", "security-question"):
             self.assertIn("socratic-tutor", cases[case]["never"], case)
-        if PI_SETTINGS.is_file():
-            enabled = {e.split("/")[1] for e in json.loads(PI_SETTINGS.read_text())["skills"]
-                       if e.startswith("+skills/")}
-            self.assertLessEqual(vendor, enabled, sorted(vendor - enabled))
+        # The Pi snapshot ships with the repository; every vendor skill must be enabled and present.
+        self.assertTrue(PI_SETTINGS.is_file(), PI_SETTINGS)
+        enabled = {e.split("/")[1] for e in json.loads(PI_SETTINGS.read_text())["skills"]
+                   if e.startswith("+skills/")}
+        self.assertLessEqual(vendor, enabled, sorted(vendor - enabled))
+        for skill in vendor:
+            self.assertTrue((PI_SETTINGS.parent / "skills" / skill / "SKILL.md").is_file(), skill)
         # Plain questions must stay skill-free, so the tutor cannot take over "what is X".
         self.assertEqual(cases["plain-question"]["never"], ["*"])
 
