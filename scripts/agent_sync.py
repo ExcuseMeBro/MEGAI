@@ -14,8 +14,9 @@ What it syncs:
     ~/.claude/skills and ~/.codex/skills (live, no copies)
   - prompts: Pi prompts become Claude commands and Codex skills (/mdev etc.)
   - MCP: Pi mcp.json servers missing in Claude/Codex are added
-  - hooks: megai-test-guard (PreToolUse) for both, trusted in Codex; Codex keep-going Stop hook
-    gets Pi's current keep-going-core.mjs
+  - hooks: megai-test-guard and megai-action-boundary (PreToolUse) for both, trusted in
+    Codex; Codex keep-going Stop hook gets Pi's current keep-going-core.mjs
+  - Claude permissions: SSH private keys are denied to the Read tool
 Before writing, the previous files are saved in a receipt under
 ~/.pi/agent/local-change-receipts/agent-sync-<timestamp>/.
 
@@ -331,8 +332,15 @@ def hook_cmd(script: str) -> str:
     return f'{HOOK_PATH} node "$HOME/.local/share/megai-agent-hooks/{script}"'
 
 
+# Pi's action boundary as a PreToolUse hook. Claude gets "ask" for approval-level calls;
+# Codex has no "ask", so the same calls are denied there with a reason.
+CLAUDE_BOUNDARY_MATCHER = "Bash|mcp__brokan__delete_task|mcp__brokan__delete_project"
+CODEX_BOUNDARY_CMD = hook_cmd("action-boundary.mjs") + " --agent codex"
+# Read-tool rules only: a private key read would go to the model provider.
+CLAUDE_DENY = ("Read(~/.ssh/id_*)",)
+
 # Codex hooks this script may trust: exact commands only, never a substring match.
-MANAGED_CODEX_HOOKS = {hook_cmd("test-guard.mjs"), CODEX_KEEP_GOING_CMD}
+MANAGED_CODEX_HOOKS = {hook_cmd("test-guard.mjs"), CODEX_BOUNDARY_CMD, CODEX_KEEP_GOING_CMD}
 
 
 def ensure_hook(hooks: dict, event: str, matcher: str | None, command: str, timeout: int):
@@ -359,6 +367,9 @@ def sync_claude_settings(receipt: Receipt):
     hooks = data.setdefault("hooks", {})
     # Pi's keep-going applies to GPT models only by default, so Claude gets no Stop hook.
     ensure_hook(hooks, "PreToolUse", "Bash", hook_cmd("test-guard.mjs"), 30)
+    ensure_hook(hooks, "PreToolUse", CLAUDE_BOUNDARY_MATCHER, hook_cmd("action-boundary.mjs"), 10)
+    deny = data.setdefault("permissions", {}).setdefault("deny", [])
+    deny += [rule for rule in CLAUDE_DENY if rule not in deny]
     write(path, json.dumps(data, indent=2) + "\n", receipt)
 
 
@@ -430,9 +441,10 @@ def trust_codex_hooks(receipt: Receipt):
 def sync_codex_hooks(receipt: Receipt):
     path = CODEX / "hooks.json"
     data = read_json(path, {"hooks": {}})
-    data["description"] = "MEGAI (synced from Pi): keep-going Stop hook and test-weakening push guard."
+    data["description"] = "MEGAI (synced from Pi): keep-going Stop hook, test-weakening push guard and action boundary."
     hooks = data.setdefault("hooks", {})
     ensure_hook(hooks, "PreToolUse", None, hook_cmd("test-guard.mjs"), 30)
+    ensure_hook(hooks, "PreToolUse", None, CODEX_BOUNDARY_CMD, 10)
     write(path, json.dumps(data, indent=2) + "\n", receipt)
     # In --check mode hooks.json may not be written yet, so trust is read from the current file.
     trust_codex_hooks(receipt)
@@ -448,7 +460,8 @@ def main(argv=None):
     ap.add_argument("--check", action="store_true", help="show changes, write nothing")
     args = ap.parse_args(argv)
     names: list[str] = []
-    for need in (PI / "AGENTS.md", PI / "APPEND_SYSTEM.md", PI / "settings.json", HOOKS_SRC / "test-guard.mjs"):
+    for need in (PI / "AGENTS.md", PI / "APPEND_SYSTEM.md", PI / "settings.json", HOOKS_SRC / "test-guard.mjs",
+                 HOOKS_SRC / "action-boundary.mjs"):
         if not need.exists():
             sys.exit(f"missing {need}")
     receipt = Receipt(args.check)
