@@ -1,7 +1,7 @@
 // Pure helpers for the independent change review. No I/O: unit-tested directly.
 
 export const READ_ONLY_TOOLS = 'read,grep,find,ls';
-export const DEFAULT_MODEL = 'openai/gpt-6.2-sol:high';
+export const DEFAULT_MODEL = 'opencode-go/deepseek-v4.1-flash:high';
 export const LIMITS = Object.freeze({ total: 120_000, perFile: 20_000, context: 8_000, listed: 40, statLines: 120, packet: 140_000, security: 16_000, securityFiles: 3, checks: 8_000 });
 
 export const LAYERS = [

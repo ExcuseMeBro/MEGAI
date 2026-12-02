@@ -44,6 +44,8 @@
     "+skills/designer-me/SKILL.md",
     "+skills/tdd/SKILL.md",
     "+skills/diagnosing-bugs/SKILL.md",
+    "+skills/open-code-review/SKILL.md",
+    "+skills/open-code-review-delegate/SKILL.md",
     "+skills/agp-9-upgrade/SKILL.md",
     "+skills/android-intent-security/SKILL.md",
     "+skills/android-permissions-security/SKILL.md",
@@ -57,7 +59,10 @@
     "+skills/sharp-edges/SKILL.md",
     "+skills/socratic-tutor/SKILL.md",
     "+skills/supply-chain-risk-auditor/SKILL.md",
-    "+skills/variant-analysis/SKILL.md"
+    "+skills/variant-analysis/SKILL.md",
+    "+skills/crit/SKILL.md",
+    "+skills/crit-cli/SKILL.md",
+    "+skills/crit-story/SKILL.md"
   ],
   "packages": [
     {

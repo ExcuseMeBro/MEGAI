@@ -306,9 +306,10 @@ Never run global Docker/volume/cache prune after a task, remove persistent/share
 ## Subagents and model routing (user rule, permanent)
 
 Every subagent, delegate, worker or parallel lane is a **Pi agent**: delegate with
-`providerInstanceId: "pi"` and a Pi model id (`openai/gpt-6.2-sol`,
-`openai/gpt-6.1-terra`, `opencode-go/...`, `antigravity/...`), with the thinking
-option (`{ thinking: "high" }`) when the task is real implementation work.
+`providerInstanceId: "pi"` and model `opencode-go/deepseek-v4.1-flash` (default; it works
+on the Mac and the worker), with the thinking option (`{ thinking: "high" }`) when the
+task is real implementation work. `openai/...` models have no working subscription since
+the ChatGPT plan lapsed on 2026-11-26 (megai#1605); use one only when the user names it.
 
 GPT models are used **only** through Pi agents. Never delegate to the `codex`,
 `claudeAgent`, `cursor` or other CLI-driver providers for GPT work; those drivers are
