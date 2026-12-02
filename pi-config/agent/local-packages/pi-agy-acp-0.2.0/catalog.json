@@ -1,0 +1,35 @@
+{
+  "models": [
+    {
+      "id": "gemini-3.8-flash",
+      "name": "Gemini 3.8 Flash"
+    },
+    {
+      "id": "claude-sonnet-4-6",
+      "name": "Claude Sonnet 4.6 (Thinking)"
+    },
+    {
+      "id": "claude-opus-4-6-thinking",
+      "name": "Claude Opus 4.6 (Thinking)"
+    },
+    {
+      "id": "gpt-oss-120b-medium",
+      "name": "GPT-OSS 120B (Medium)"
+    }
+  ],
+  "efforts": [
+    "low",
+    "medium",
+    "high"
+  ],
+  "byModel": {
+    "gemini-3.8-flash": [
+      "low",
+      "medium",
+      "high"
+    ]
+  },
+  "contextWindows": {
+    "gemini-3.8-flash": 256000
+  }
+}

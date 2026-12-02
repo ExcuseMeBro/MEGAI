@@ -1,0 +1,57 @@
+{
+  "description": "MEGAI (synced from Pi): keep-going Stop hook and test-weakening push guard.",
+  "hooks": {
+    "PreToolUse": [
+      {
+        "hooks": [
+          {
+            "command": "PATH=\"/opt/homebrew/bin:/usr/local/bin:$PATH\" node \"$HOME/.local/share/megai-agent-hooks/test-guard.mjs\"",
+            "timeout": 30,
+            "type": "command"
+          }
+        ]
+      }
+    ],
+    "SessionStart": [
+      {
+        "hooks": [
+          {
+            "command": "'/Users/user/.local/bin/jcode' setup-hotkey --notify-cli-launch codex",
+            "timeout": 5,
+            "type": "command"
+          }
+        ],
+        "matcher": "startup|resume"
+      },
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "'/Users/user/.beacon/endpoint/hooks/beacon-hooks' --platform codex --log '/Users/user/.beacon/endpoint/logs/runtime.jsonl' --config '/Users/user/.beacon/endpoint/config.json' codex-session-context",
+            "timeout": 10
+          }
+        ]
+      }
+    ],
+    "Stop": [
+      {
+        "hooks": [
+          {
+            "command": "PATH=\"/opt/homebrew/bin:/usr/local/bin:$PATH\" node \"$HOME/.codex/hooks/megai-keep-going.mjs\"",
+            "timeout": 10,
+            "type": "command"
+          }
+        ]
+      },
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "'/Users/user/.beacon/endpoint/hooks/beacon-hooks' --platform codex --log '/Users/user/.beacon/endpoint/logs/runtime.jsonl' --config '/Users/user/.beacon/endpoint/config.json' codex-assistant-response",
+            "timeout": 10
+          }
+        ]
+      }
+    ]
+  }
+}
