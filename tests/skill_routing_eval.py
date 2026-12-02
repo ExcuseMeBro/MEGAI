@@ -7,6 +7,8 @@ from pathlib import Path
 from unittest import mock
 
 ROOT = Path(__file__).resolve().parents[1] / "benchmark/skill-routing"
+# The Pi config snapshot (pi branch, merged as pi-config/) lists the skills Pi enables.
+PI_SETTINGS = Path(__file__).resolve().parents[1] / "pi-config/agent/settings.json"
 spec = importlib.util.spec_from_file_location("skill_routing", ROOT / "run.py")
 routing = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(routing)
@@ -114,10 +116,20 @@ class Cases(unittest.TestCase):
         }
         # Every vendored pack skill (megai#1607) has its own case that requires it alone.
         self.assertEqual(len(set(expected.values())), 14)
+        vendor = set(expected.values())
         for case, skill in expected.items():
             self.assertEqual(cases[case]["all"], [[skill]], case)
             for glob in ("designer-me", "expo-*", "eas-*", "hallmark"):
                 self.assertIn(glob, cases[case]["never"], case)
+            # A near-miss sibling is forbidden, so an agent that loads every skill fails.
+            self.assertTrue(vendor & set(cases[case]["never"]) - {skill}, case)
+        # Explanation requests must not turn into a tutoring session.
+        for case in ("sql-slow", "security-question"):
+            self.assertIn("socratic-tutor", cases[case]["never"], case)
+        if PI_SETTINGS.is_file():
+            enabled = {e.split("/")[1] for e in json.loads(PI_SETTINGS.read_text())["skills"]
+                       if e.startswith("+skills/")}
+            self.assertLessEqual(vendor, enabled, sorted(vendor - enabled))
         # Plain questions must stay skill-free, so the tutor cannot take over "what is X".
         self.assertEqual(cases["plain-question"]["never"], ["*"])
 
