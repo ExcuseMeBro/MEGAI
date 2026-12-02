@@ -27,6 +27,7 @@ node ~/.pi/agent/skills/megai-change-review/review.mjs --base <remote>/dev --goa
 - `--model`: default `opencode-go/deepseek-v4.1-flash:high`. Name another model explicitly if you need one, for example a second
   reviewer from a different model family for a **High** risk change. Never substitute silently.
 - `--packet-only`: build the packet and stop (to inspect what the reviewer will see).
+- `--impact auto|off`: the Go call-graph Impact section (default `auto`; see below).
 
 The packet orders files into a change stack (contracts → core logic → wiring/I/O → UI → tests → docs), drops lockfiles
 and generated files, cuts large diffs (20k chars per file, 120k diff, 140k packet; the reviewer reads the rest itself)
@@ -56,6 +57,18 @@ unknown or evidence-less answer makes the report malformed (exit `2`), and so do
 With `--fail-on`, a FAIL exits `3`, and so does a change that removes or rewrites a check, judged against the merge
 base (so checks another task added to the base later do not count), unless a commit in the range carries
 `Checks-Change: <reason>` (at least 4 characters, the user's approval).
+
+Impact (Go only): when the head has a root `go.mod` and the change touches non-test `.go` files, `blast/` (`megai-blast`,
+SSA + VTA call graph from `golang.org/x/tools`) maps each changed function to the entry points that reach it: `main`,
+package inits and `Handle`/`HandleFunc`/`Path` routes (helper closures are expanded per call; `tools/` and generated
+files are left out), with up to 10 shortest paths each. The packet gets `## Impact (computed call graph; informational)`: data for the reviewer, never a gate
+(8k chars, redacted). It runs on the clean export, offline (`GOPROXY=off -mod=readonly GOWORK=off GOTOOLCHAIN=local
+CGO_ENABLED=0`, `GOMEMLIMIT=1GiB`, 90 s). Any failure (no toolchain, build or load error, changed packages that do not
+type-check, timeout) becomes one line `Impact: unavailable (<reason>)` and the review continues. The binary is cached as
+`~/.cache/megai/megai-blast-<source hash>` and built on first use from the local module cache; the MEGAI `pi` install
+step prebuilds it. `--impact off` skips it. Tests: `node --test review-core.test.mjs`, `(cd blast && go test ./...)`, `bash test-impact.sh`. Known limits: reflection and calls the call graph cannot see are missed;
+callbacks passed through one shared function are filtered per argument, but an interface call such as `err.Error()`
+still links to every implementation, so a path can be infeasible (1 of 10 sampled on backend-v2).
 
 Exit codes: `0` report written; `3` with `--fail-on`: a finding at or above it, a FAIL check or a check removed without
 `Checks-Change:`; `2` setup error, malformed report or cut/unreadable `CHECKS.md` (rerun once; if it fails again,

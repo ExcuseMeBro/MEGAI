@@ -18,7 +18,16 @@
 | 🧩 Contents | 12 extensions · 118 skills · 4 prompts (3 enabled: mdev, prdev, grill) · 5 MCP servers · 0 custom providers · 1 local package |
 | 🌱 History | one commit per snapshot on `pi` |
 
-## 🆕 What changed (snapshot 2026-12-03, review tools and model routing)
+## 🆕 What changed (snapshot 2026-12-03, Go impact for review)
+
+| | Change |
+|---|---|
+| 🕸️ | **`megai-change-review` Impact (Go)**: `blast/` (`megai-blast`, SSA + VTA call graph from `golang.org/x/tools` v0.52.0) maps every changed Go function (generic code through its instances) to the routes, `main`s and package inits that reach it, up to 10 shortest paths each; `tools/` and generated files are left out. The packet gets `## Impact (computed call graph; informational)`: data for the reviewer, never a gate (8k chars, redacted). Repos without a root `go.mod`, or changes without non-test `.go` files, are untouched; `--impact off` skips it |
+| 🔒 | Runs offline on the clean export: `GOPROXY=off`, `-mod=readonly`, `GOWORK=off`, `GOTOOLCHAIN=local`, `CGO_ENABLED=0`, `GOMEMLIMIT=1GiB`, only Go's own variables in its environment, a 90 s limit and an internal `go list` deadline. No toolchain, a build or load error, packages that do not type-check or a timeout give one line `Impact: unavailable (<reason>)` and the review goes on |
+| 🧰 | `install.sh` step `skillruntime` now also downloads `golang.org/x/tools` once and prebuilds `~/.cache/megai/megai-blast-<hash>` (needs Go 1.26+; without Go the review says `Impact: unavailable`) |
+| 🧪 | Pilot on ADAM backend-v2 (109 packages, megai#1608): 15/15 recent commits analysed in 0.8–1.4 s warm (≤ 24 s cold) at ≤ 463 MiB RSS; sampled function → entry-point paths confirmed in code 10/10 and, on the final build, 9/10 (the miss: an `err.Error()` interface call linked to every error type); 280 routes found outside `tools/`, 279 (99.6%) with a literal pattern. With and without Impact on 3 commits (same model and goal): on one, only the Impact run found a high (a payment callback during a charge can apply a collection twice, now adam#1612); on one, both found the same high and the Impact run added a caller-side issue; on one, the run without Impact found more. Tests: `node --test review-core.test.mjs`, `(cd blast && go test ./...)`, `bash test-impact.sh` |
+
+## Earlier: snapshot 2026-12-03, review tools and model routing
 
 | | Change |
 |---|---|
@@ -27,7 +36,7 @@
 | 🧑‍⚖️ | `megai-change-review` default reviewer is now `opencode-go/deepseek-v4.1-flash:high` (was `openai/gpt-6.2-sol:high`, which has no subscription) |
 | 🧭 | `AGENTS.md`: every subagent/delegate is a Pi agent on `opencode-go/deepseek-v4.1-flash`; `openai/...` only when the user names one (ChatGPT plan lapsed 2026-11-26, megai#1605) |
 | 🤖 | Codex CLI: `gpt-5.6-terra` at `xhigh`, auto-compact at 217k of its 272k window |
-| ⏸️ | Kept out: `megai-change-review/blast` (a Go call-graph tool still being written, not wired into the review yet) |
+| ⏸️ | Kept out: `megai-change-review/blast` (a Go call-graph tool still being written, not wired into the review yet; shipped in the next snapshot) |
 
 ## Earlier: snapshot 2026-12-03, honest reports
 

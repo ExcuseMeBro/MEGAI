@@ -291,6 +291,32 @@ if ! skip skillruntime && [ -f "$FLS/package-lock.json" ]; then
 	command -v ffmpeg >/dev/null || warn "fix-layout-shift compare needs a system ffmpeg on PATH: brew install ffmpeg"
 fi
 
+# ---------------------------------------------------------------- megai-blast (Go call graph for megai-change-review)
+# review.mjs runs it offline and builds it on first use only from the local module cache, so fetch
+# golang.org/x/tools once here and prebuild ~/.cache/megai/megai-blast-<hash> (hash as in review.mjs).
+BLAST="$A/skills/megai-change-review/blast"
+if ! skip skillruntime && [ -f "$BLAST/go.mod" ]; then
+	step "megai-blast (Impact section of megai-change-review)"
+	# Every failure here warns and moves on: the restore never stops for an optional review aid.
+	hash=""
+	if ! command -v go >/dev/null; then
+		warn "megai-blast needs Go 1.26+ (brew install go); without it reviews say 'Impact: unavailable'"
+	elif ! hash=$( (printf 'main.go\0' && cat "$BLAST/main.go" && printf 'go.mod\0' && cat "$BLAST/go.mod" &&
+		printf 'go.sum\0' && cat "$BLAST/go.sum") | shasum -a 256 | cut -c1-16) || [ ${#hash} -ne 16 ]; then
+		warn "megai-blast source incomplete in $BLAST; reviews say 'Impact: unavailable'"
+	elif ! { mkdir -p "$HOME/.cache/megai" && chmod 700 "$HOME/.cache/megai"; } 2>>"$LOG"; then
+		warn "cannot prepare ~/.cache/megai (owner or permissions); reviews say 'Impact: unavailable'"
+	elif [ -x "$HOME/.cache/megai/megai-blast-$hash" ]; then
+		note "already built"
+	elif (cd "$BLAST" && GOFLAGS=-mod=readonly GOWORK=off GOTOOLCHAIN=local go mod download >>"$LOG" 2>&1 &&
+		GOFLAGS=-mod=readonly GOWORK=off GOTOOLCHAIN=local go build -trimpath -o "$HOME/.cache/megai/megai-blast-$hash" . >>"$LOG" 2>&1 &&
+		chmod 755 "$HOME/.cache/megai/megai-blast-$hash"); then
+		note "built ~/.cache/megai/megai-blast-$hash"
+	else
+		warn "megai-blast did not build (Go 1.26+ needed; see log); reviews say 'Impact: unavailable'"
+	fi
+fi
+
 # ---------------------------------------------------------------- megai-task-resources
 if ! skip megai; then
 	step "megai-task-resources (from MEGAI dev)"

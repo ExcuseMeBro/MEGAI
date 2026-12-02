@@ -2,19 +2,21 @@
 // Independent change review: builds a bounded packet from `git diff <base>...HEAD` and runs
 // a fresh, read-only Pi reviewer on it. Usage (from the task worktree root):
 //   node review.mjs [--base REF] [--model provider/id[:thinking]] [--goal-file PATH]
-//                   [--fail-on low|medium|high|critical] [--packet-only] [--timeout-min N]
+//                   [--fail-on low|medium|high|critical] [--packet-only] [--timeout-min N] [--impact auto|off]
 // Exit codes: 0 report written, 2 usage/setup error, malformed report or cut/unreadable CHECKS.md,
 // 3 with --fail-on: a finding at that level, a FAIL project check or a check removed from CHECKS.md.
-import { execFileSync, spawn } from 'node:child_process';
+import { execFileSync, spawn, spawnSync } from 'node:child_process';
+import { createHash } from 'node:crypto';
 import { rmSync } from 'node:fs';
-import { existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
-import { tmpdir } from 'node:os';
-import { join } from 'node:path';
-import { DEFAULT_MODEL, LIMITS, READ_ONLY_TOOLS, REVIEWER_SYSTEM, atLeast, buildPacket, modelListed, parseReport, redact, securityContextsFor, validModel, validRef } from './review-core.mjs';
+import { chmodSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
+import { homedir, tmpdir } from 'node:os';
+import { dirname, join } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { DEFAULT_MODEL, LIMITS, READ_ONLY_TOOLS, REVIEWER_SYSTEM, atLeast, buildPacket, goChanges, modelListed, parseReport, redact, securityContextsFor, validModel, validRef } from './review-core.mjs';
 
 const fail = msg => { console.error(`review: ${msg}`); process.exit(2); };
 const args = process.argv.slice(2);
-const opt = { base: null, model: DEFAULT_MODEL, goalFile: null, failOn: null, packetOnly: false, timeoutMin: 15 };
+const opt = { base: null, model: DEFAULT_MODEL, goalFile: null, failOn: null, packetOnly: false, timeoutMin: 15, impact: 'auto' };
 for (let i = 0; i < args.length; i++) {
   const a = args[i], v = () => args[++i] ?? fail(`${a} needs a value`);
   if (a === '--base') opt.base = v();
@@ -23,11 +25,13 @@ for (let i = 0; i < args.length; i++) {
   else if (a === '--fail-on') opt.failOn = v();
   else if (a === '--packet-only') opt.packetOnly = true;
   else if (a === '--timeout-min') opt.timeoutMin = Number(v());
+  else if (a === '--impact') opt.impact = v();
   else fail(`unknown argument ${a}`);
 }
 if (!validModel(opt.model)) fail('invalid --model (use provider/id or provider/id:thinking)');
 if (opt.failOn && !['low', 'medium', 'high', 'critical'].includes(opt.failOn)) fail('invalid --fail-on');
 if (!(opt.timeoutMin >= 1 && opt.timeoutMin <= 60)) fail('--timeout-min must be 1..60');
+if (!['auto', 'off'].includes(opt.impact)) fail('--impact must be auto or off');
 
 const env = { ...process.env };
 for (const k of ['GIT_DIR', 'GIT_WORK_TREE', 'GIT_INDEX_FILE', 'GIT_COMMON_DIR']) delete env[k];
@@ -88,21 +92,25 @@ const cb = blob(baseSha, baseTree, 'CHECKS.md'), cf = blob(mergeBase, forkTree, 
 const CHECKS_TRAILER = /^Checks-Change:\s*\S.{3,}$/im;
 const checks = { base: cb.text ?? null, fork: cf.text ?? null, head: ch.text ?? null, baseError: Boolean(cb.error),
   forkError: Boolean(cf.error), headError: Boolean(ch.error), approved: CHECKS_TRAILER.test(git('log', '--format=%B', `${mergeBase}..${head}`)) };
-const packet = buildPacket({ security, securityOmitted: policy.omitted, checks,
+const dir = mkdtempSync(join(tmpdir(), 'megai-review-'));
+// The reviewer (and megai-blast) see a clean export of the pinned commit, not the live worktree (no untracked or ignored files).
+const tree = join(dir, 'tree');
+execFileSync('/bin/sh', ['-c', 'mkdir -p "$1" && git -c core.fsmonitor=false archive --format=tar "$2" | tar -x -C "$1"', 'sh', tree, head], { cwd: root, env, stdio: ['ignore', 'ignore', 'pipe'] });
+// Informational only: an unexpected error (disk full, permissions) becomes "unavailable", never a failed review.
+let impact;
+try { impact = computeImpact(); } catch (e) { impact = { unavailable: `impact failed: ${String(e?.message ?? e).split('\n')[0].slice(0, 160)}` }; }
+const packet = buildPacket({ security, securityOmitted: policy.omitted, checks, impact,
   base: `${base} (${baseSha.slice(0, 12)})`, head, goal, files,
   stat: git('diff', ...NOHELPERS, '--stat', range),
   diff: git('diff', ...NOHELPERS, '-U3', '--no-color', range),
 });
-const dir = mkdtempSync(join(tmpdir(), 'megai-review-'));
 const packetPath = join(dir, 'packet.md');
 writeFileSync(packetPath, packet.text, { mode: 0o600 });
 console.log(`packet: ${packetPath} (${packet.text.length} chars, ${files.length} files, ${packet.redacted} redacted lines, ${packet.skipped.length} not shown${packet.securityCount ? `, security context files: ${packet.securityCount}${packet.securityMissing ? ` (${packet.securityMissing} not included, see packet)` : ''}` : ''}${packet.checksPresent ? ', CHECKS.md included' : ''})`);
-if (opt.packetOnly) process.exit(0);
+console.log(`impact: ${impact == null ? (opt.impact === 'off' ? 'off' : 'not a Go change') : impact.text ? `included (${impact.text.length} chars, ${impact.seconds.toFixed(1)}s)` : `unavailable (${redact(impact.unavailable).text.slice(0, 200)})`}`);
+if (opt.packetOnly) { try { rmSync(tree, { recursive: true, force: true }); } catch { /* temp */ } process.exit(0); }
 
 const pi = process.env.MEGAI_REVIEW_PI || 'pi';
-// The reviewer sees a clean export of the pinned commit, not the live worktree (no untracked or ignored files).
-const tree = join(dir, 'tree');
-execFileSync('/bin/sh', ['-c', 'mkdir -p "$1" && git -c core.fsmonitor=false archive --format=tar "$2" | tar -x -C "$1"', 'sh', tree, head], { cwd: root, env, stdio: ['ignore', 'ignore', 'pipe'] });
 // Project-local .pi from the commit is kept readable but inert; our own .pi/APPEND_SYSTEM.md replaces the
 // author's global one (Pi uses the trusted project file instead of the agent-dir file), so no author rules leak in.
 if (existsSync(join(tree, '.pi'))) renameSync(join(tree, '.pi'), join(tree, '_pi_from_commit'));
@@ -147,3 +155,63 @@ child.on('close', code => {
   if (opt.failOn && packet.securityIncomplete) { console.error('review: an approved SECURITY_CONTEXT.md was omitted, cut or unreadable; the policy check is unverified.'); process.exit(2); }
   process.exit(0);
 });
+
+// Impact: megai-blast (blast/, Go + golang.org/x/tools) maps changed Go functions to the routes, mains and
+// package inits that reach them, as data for the reviewer. Informational: any failure becomes a one-line
+// "unavailable" note and never fails the review. Offline only: no module or toolchain downloads, no cgo.
+function computeImpact() {
+  if (opt.impact === 'off' || !headTree.has('go.mod')) return null;
+  const goFiles = files.filter(f => f.endsWith('.go') && !f.endsWith('_test.go') && headTree.has(f));
+  if (!goFiles.length) return null;
+  // Only what Go needs: provider keys and other secrets in this process's environment never reach go or the
+  // compiler, and no GOFLAGS/-toolexec or proxy settings from the caller apply.
+  const keep = ['PATH', 'HOME', 'USER', 'LOGNAME', 'TMPDIR', 'LANG', 'LC_ALL', 'GOROOT', 'GOPATH', 'GOMODCACHE', 'GOCACHE', 'GOENV'];
+  const offline = Object.fromEntries(keep.filter(k => env[k] !== undefined).map(k => [k, env[k]]));
+  Object.assign(offline, { GOPROXY: 'off', GOFLAGS: '-mod=readonly', GOWORK: 'off', GOTOOLCHAIN: 'local', CGO_ENABLED: '0', GOMEMLIMIT: '1GiB' });
+  const bin = blastBinary(offline);
+  if (bin.error) return { unavailable: bin.error };
+  // Fixed prefixes: a repo's diff.noprefix or mnemonicPrefix must not hide the "+++ b/" file lines.
+  const changes = goChanges(git('-c', 'core.quotePath=false', 'diff', ...NOHELPERS, '--no-renames', '--src-prefix=a/', '--dst-prefix=b/', '-U0', '--no-color', range));
+  const changesPath = join(dir, 'changes.json');
+  writeFileSync(changesPath, JSON.stringify(changes), { mode: 0o600 });
+  const started = Date.now();
+  const timeout = Number(process.env.MEGAI_BLAST_TIMEOUT_MS) || 90_000;
+  const r = spawnSync(bin.path, ['--dir', tree, '--changes', changesPath, '--max-chars', String(LIMITS.impact), '--load-timeout', `${Math.max(1, Math.floor(timeout * 0.85))}ms`],
+    { cwd: tree, env: offline, encoding: 'utf8', timeout, killSignal: 'SIGKILL', maxBuffer: 4 * 1024 * 1024, stdio: ['ignore', 'pipe', 'pipe'] });
+  const seconds = (Date.now() - started) / 1000;
+  if (r.error?.code === 'ETIMEDOUT' || r.signal) return { unavailable: `megai-blast stopped after ${timeout / 1000}s` };
+  if (r.status === 4) return { unavailable: String(r.stderr || '').trim().split('\n')[0].replace(/^megai-blast: /, '').slice(0, 200) };
+  if (r.status !== 0 || !r.stdout.trim()) return { unavailable: `megai-blast exited ${r.status}: ${String(r.stderr || '').trim().split('\n')[0].slice(0, 160)}` };
+  return { text: r.stdout, seconds };
+}
+
+// The binary is cached per source hash; a missing one is built once with the local toolchain and module cache.
+function blastBinary(offline) {
+  const src = join(dirname(fileURLToPath(import.meta.url)), 'blast');
+  let hash;
+  try {
+    const h = createHash('sha256');
+    for (const f of ['main.go', 'go.mod', 'go.sum']) h.update(f + '\0').update(readFileSync(join(src, f)));
+    hash = h.digest('hex').slice(0, 16);
+  } catch { return { error: 'blast source missing' }; }
+  const cache = process.env.MEGAI_CACHE_DIR || join(homedir(), '.cache', 'megai');
+  const path = join(cache, `megai-blast-${hash}`);
+  // Execute only a binary in a folder this user owns that nobody else can write to.
+  const safe = p => { try { const st = lstatSync(p); return st.uid === process.getuid() && (st.mode & 0o022) === 0; } catch { return false; } };
+  if (existsSync(cache) && !safe(cache)) return { error: `${cache} is not owned by this user or is group/world-writable` };
+  if (existsSync(path)) {
+    const st = lstatSync(path);
+    if (!st.isFile() || st.uid !== process.getuid()) return { error: `${path} is not a file owned by this user` };
+    // Our own file built under a loose umask (0775): tighten it instead of refusing it forever.
+    if (st.mode & 0o022) { try { chmodSync(path, 0o755); } catch { return { error: `${path} is group/world-writable (mode ${(st.mode & 0o777).toString(8)})` }; } }
+    return { path };
+  }
+  const go = spawnSync('go', ['version'], { env: offline, encoding: 'utf8', timeout: 10_000, stdio: ['ignore', 'pipe', 'ignore'] });
+  if (go.status !== 0) return { error: 'no Go toolchain on PATH' };
+  try { mkdirSync(cache, { recursive: true, mode: 0o700 }); } catch { return { error: `cannot create ${cache}` }; }
+  const tmp = `${path}.tmp-${process.pid}`;
+  const b = spawnSync('go', ['build', '-trimpath', '-o', tmp, '.'], { cwd: src, env: offline, encoding: 'utf8', timeout: 180_000, stdio: ['ignore', 'ignore', 'pipe'] });
+  if (b.status !== 0) { try { rmSync(tmp, { force: true }); } catch { /* temp */ } return { error: `build failed offline (run the snapshot install step once): ${String(b.stderr || '').trim().split('\n')[0].slice(0, 120)}` }; }
+  try { chmodSync(tmp, 0o755); renameSync(tmp, path); } catch (e) { return { error: `cannot store the build: ${e.code ?? e.message}` }; }
+  return { path };
+}
