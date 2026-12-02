@@ -496,6 +496,11 @@ SERVER_PS = (
 )
 
 class MemoryTests(unittest.TestCase):
+    def setUp(self):
+        darwin = patch.object(m, "memory_platform", return_value="darwin")
+        darwin.start()
+        self.addCleanup(darwin.stop)
+
     def test_report_flags_pressure_and_heavy_processes(self):
         with patch.object(m, "run", new=FakeSystem(SERVER_PS)):
             report = m.memory_report(3)
@@ -582,6 +587,62 @@ class MemoryTests(unittest.TestCase):
                 patch("sys.stdout", new=out):
             self.assertEqual(m.main(["mem", "--top", "2"]), 0)
         self.assertEqual(json.loads(out.getvalue())["kind"], "memory")
+
+
+LINUX_MEMINFO = (
+    "MemTotal:       32623824 kB\n"
+    "MemAvailable:   22548480 kB\n"
+    "Unevictable:        1024 kB\n"
+    "SwapTotal:      65253172 kB\n"
+    "SwapFree:       64219968 kB\n"
+    "Zswap:                 0 kB\n"
+    "Zswapped:              0 kB\n"
+)
+
+
+class LinuxMemoryTests(unittest.TestCase):
+    def report(self, meminfo, zram=None, ps=SERVER_PS):
+        with tempfile.TemporaryDirectory() as tmp:
+            info = Path(tmp) / "meminfo"
+            info.write_text(meminfo)
+            block = Path(tmp) / "block"
+            for name, mm_stat in (zram or {}).items():
+                (block / name).mkdir(parents=True)
+                (block / name / "mm_stat").write_text(mm_stat)
+            system = FakeSystem(ps)
+            with patch.object(m, "memory_platform", return_value="linux"), \
+                    patch.object(m, "MEMINFO", info), patch.object(m, "SYS_BLOCK", block), \
+                    patch.object(m, "run", new=system):
+                return m.memory_report(2)
+
+    def test_reads_proc_meminfo_and_zram(self):
+        report = self.report(LINUX_MEMINFO, {"zram0": "1058013184 262144000 270000000 0 300000000 0 0 0 0\n"})
+        self.assertEqual(report["platform"], "linux")
+        self.assertEqual(report["total_bytes"], 32623824 * 1024)
+        self.assertEqual(report["available_bytes"], 22548480 * 1024)
+        self.assertEqual(report["swap"]["total_bytes"], 65253172 * 1024)
+        self.assertEqual(report["swap"]["used_bytes"], (65253172 - 64219968) * 1024)
+        self.assertEqual(report["compressor_bytes"], 1058013184)
+        self.assertEqual(report["compressor_occupied_bytes"], 270000000)
+        self.assertEqual(report["wired_bytes"], 1024 * 1024)
+        self.assertFalse(report["footprint_available"])
+        reasons = {item["reason"] for item in report["warnings"]}
+        self.assertNotIn("swap-pressure", reasons)
+        self.assertNotIn("compressor-pressure", reasons)
+
+    def test_linux_pressure_thresholds(self):
+        meminfo = ("MemTotal: 8388608 kB\nMemAvailable: 1048576 kB\n"
+                   "SwapTotal: 4194304 kB\nSwapFree: 1048576 kB\n")
+        report = self.report(meminfo, {"zram0": "2147483648 500000000 600000000 0 0 0 0 0 0\n"})
+        reasons = {item["reason"] for item in report["warnings"]}
+        self.assertIn("swap-pressure", reasons)
+        self.assertIn("compressor-pressure", reasons)
+
+    def test_no_zram_and_no_swap(self):
+        report = self.report("MemTotal: 8388608 kB\nMemAvailable: 4194304 kB\n")
+        self.assertEqual(report["compressor_bytes"], 0)
+        self.assertEqual(report["swap"], {"total_bytes": 0, "used_bytes": 0, "free_bytes": 0})
+        self.assertNotIn("swap-pressure", {item["reason"] for item in report["warnings"]})
 
 
 if __name__ == "__main__":

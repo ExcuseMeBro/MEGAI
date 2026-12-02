@@ -206,6 +206,10 @@ Reading the report:
 - `oversized-jvm-heap` warns about any `-Xmx` at or above 6 GiB; `heavy-emulator`
   warns about a software-GPU emulator holding 4 GiB or more; `swap-pressure` and
   `compressor-pressure` are host-level.
+- On Linux hosts such as the worker PC (`platform: "linux"`), memory, swap and
+  `available_bytes` come from `/proc/meminfo`; `compressor_bytes` is the
+  uncompressed data held in zram devices plus zswap, so the same thresholds apply.
+  zram counts as swap there. `footprint` is always unavailable on Linux.
 - `idle_servers` lists of age-gate dev servers (`craco`, `next dev`, `vite`,
   `webpack serve`, `react-scripts`) with zero established TCP clients.
   `sweep --idle-servers --apply` sends `SIGTERM` to the process and its

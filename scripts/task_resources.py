@@ -25,6 +25,8 @@ GRADLE_VERSION = re.compile(r"\d+\.\d+(?:\.\d+)*")
 GRADLE_DISTRIBUTION = re.compile(r"gradle-(\d+\.\d+(?:\.\d+)*)-(?:bin|all)\.zip")
 GRADLE_DIST_DIR = re.compile(r"gradle-(\d+\.\d+(?:\.\d+)*)-(?:bin|all)")
 STATE = Path.home() / ".local/state/megai-task-resources/registry.json"
+MEMINFO = Path("/proc/meminfo")
+SYS_BLOCK = Path("/sys/block")
 
 
 class Refused(RuntimeError):
@@ -519,6 +521,59 @@ def vm_stat():
     return values
 
 
+def memory_platform():
+    return "linux" if sys.platform.startswith("linux") else "darwin"
+
+
+def meminfo():
+    """/proc/meminfo in bytes; values are reported in kB."""
+    values = {}
+    for line in MEMINFO.read_text().splitlines():
+        key, _, rest = line.partition(":")
+        digits = re.findall(r"\d+", rest)
+        if key.strip() and digits:
+            values[key.strip()] = int(digits[0]) * (1024 if "kB" in rest else 1)
+    return values
+
+
+def zram_usage():
+    """Linux analogue of the macOS compressor: data held in zram devices."""
+    stored = occupied = 0
+    for stat_file in sorted(SYS_BLOCK.glob("zram*/mm_stat")):
+        fields = stat_file.read_text().split()
+        if len(fields) >= 3 and all(field.isdigit() for field in fields[:3]):
+            stored += int(fields[0])
+            occupied += int(fields[2])
+    return stored, occupied
+
+
+def linux_memory():
+    info = meminfo()
+    stored, occupied = zram_usage()
+    swap_total = info.get("SwapTotal", 0)
+    swap_free = info.get("SwapFree", 0)
+    return {
+        "total_bytes": info.get("MemTotal", 0),
+        "available_bytes": info.get("MemAvailable", 0),
+        "swap": {"total_bytes": swap_total, "used_bytes": max(swap_total - swap_free, 0),
+                 "free_bytes": swap_free},
+        "compressor_bytes": stored + info.get("Zswapped", 0),
+        "compressor_occupied_bytes": occupied + info.get("Zswap", 0),
+        "wired_bytes": info.get("Unevictable", 0),
+    }
+
+
+def darwin_memory():
+    stats = vm_stat()
+    return {
+        "total_bytes": int(system_value("hw.memsize") or 0),
+        "swap": swap_usage(),
+        "compressor_bytes": stats.get("Pages stored in compressor", 0),
+        "compressor_occupied_bytes": stats.get("Pages occupied by compressor", 0),
+        "wired_bytes": stats.get("Pages wired down", 0),
+    }
+
+
 def heavy_processes(rows):
     """Processes whose footprint is worth reporting before heavy work."""
     heavy = []
@@ -545,6 +600,8 @@ def heap_bytes(command):
 
 def footprint_table(limit=32):
     """Best-effort per-process footprint: RSS alone hides compressed pages."""
+    if memory_platform() != "darwin":
+        return {}
     try:
         text = run(["top", "-l", "2", "-stats", "pid,mem,cmprs,command", "-o", "mem",
                     "-n", str(limit)])
@@ -562,7 +619,7 @@ def footprint_table(limit=32):
 def memory_report(top=10):
     """Read-only memory breakdown; no process is signalled."""
     rows = processes()
-    stats = vm_stat()
+    system = linux_memory() if memory_platform() == "linux" else darwin_memory()
     footprint = footprint_table(max(top, 24))
 
     def describe(row):
@@ -574,11 +631,8 @@ def memory_report(top=10):
     report = {
         "action": "inspect",
         "kind": "memory",
-        "total_bytes": int(system_value("hw.memsize") or 0),
-        "swap": swap_usage(),
-        "compressor_bytes": stats.get("Pages stored in compressor", 0),
-        "compressor_occupied_bytes": stats.get("Pages occupied by compressor", 0),
-        "wired_bytes": stats.get("Pages wired down", 0),
+        "platform": memory_platform(),
+        **system,
         "process_count": len(rows),
         "process_rss_bytes": sum(row["rss"] for row in rows),
         "footprint_available": bool(footprint),
