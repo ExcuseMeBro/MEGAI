@@ -18,6 +18,7 @@ export const DEFAULT_CONFIG = {
   longPromptChars: 1500,
 };
 
+const HEAD_CHARS = 1200;
 const W = String.raw`(?<![\p{L}\p{N}_])`; // start of a word (Unicode-aware)
 const rx = (body) => new RegExp(`${W}(?:${body})`, 'iu');
 
@@ -30,6 +31,7 @@ const CRITICAL = [
 ];
 const PLANNING = rx(String.raw`plan(?:la|ini|ni)?\b|reja\w*|architect\w*|arxitektura\w*|spec(?:ification)?\b|strateg\w*|trade-?offs?|solishtir\w*|compare approaches|ideal|smart|eng yaxshi yechim|best (?:approach|way|solution)|qanday qilsak|qanday qilish kerak|how should (?:we|i)|loyihala\w*|design doc|/grill\b|/skill:grill\b`);
 const BUILD = rx(String.raw`implement\w*|build\w*|creat\w*|add (?:a |an |the )?(?:new )?(?:feature|endpoint|screen|page|api|support|module|service|command)|new feature|from scratch|yangi\b|qo'sh\w*|yarat\w*|qur\b|qurib|ishlab chiq\w*|noldan|integrat\w*|ula\b|ulab|ulash\w*|connect\w*|сделай|добавь|создай|реализуй`);
+const FEATURE = rx(String.raw`implement\w*|new (?:feature|command|endpoint|screen|page|api|module|service)|add (?:a |an |the )?(?:new )?(?:feature|endpoint|screen|page|api|support|module|service|command)|from scratch|yangi\b|yarat\w*|noldan|ishlab chiq\w*|сделай|создай|реализуй`);
 const ACTION = rx(String.raw`fix\w*|chang\w*|updat\w*|refactor\w*|migrat\w*|deploy\w*|remov\w*|delet\w*|rewrit\w*|writ\w*|mak(?:e|ing)\b|tuzat\w*|o'zgartir\w*|yangila\w*|o'chir\w*|ko'chir\w*|sozla\w*|hal qil\w*|qil\b|qilib|qiling|bajar\w*|yoz\b|yozib|исправь|напиши|перепиши|обнови`);
 const RISK = rx(String.raw`auth\w*|login|oauth|tokens?\b|permission\w*|roles?\b|ruxsat\w*|payment\w*|to'lov\w*|billing|invoice\w*|pul\b|money|wallet|nasiya|kredit\w*|credit\w*|secur\w*|xavfsiz\w*|vulnerab\w*|secrets?\b|crypt\w*|encrypt\w*|migration\w*|migratsiya\w*|schema\w*|database|ma'lumotlar bazasi|production|prod\b|release\w*|personal data|shaxsiy ma'lumot\w*|gdpr`);
 const UI = rx(String.raw`ui\b|ux\b|dizayn\w*|design\w*|ekran\w*|screens?\b|sahifa\w*|layout\w*|component\w*|figma|css\b|animat\w*|landing|interfeys\w*|interface\w*|/skill:designer-me`);
@@ -60,11 +62,14 @@ export function classify(text, config = DEFAULT_CONFIG) {
   if (!t) return out(null, ['empty']);
   if (FOLLOW_UP.test(t)) return out(null, ['follow-up'], false, true);
 
-  const critical = CRITICAL.filter(([, re]) => re.test(t)).map(([id]) => id);
+  // Keywords are read from the head of the request: an unfenced paste after it (Pi expands
+  // paste markers before extensions see the text) should not pick the tier.
+  const head = t.slice(0, HEAD_CHARS);
+  const critical = CRITICAL.filter(([, re]) => re.test(head)).map(([id]) => id);
   if (critical.length) return out('critical', critical);
 
-  const has = { plan: PLANNING.test(t), build: BUILD.test(t), action: ACTION.test(t), risk: RISK.test(t),
-    ui: UI.test(t), question: QUESTION.test(t) || /\?\s*$/.test(t), light: LIGHT.test(t), bug: BUGFIX.test(t) };
+  const has = { plan: PLANNING.test(head), build: BUILD.test(head), action: ACTION.test(head), risk: RISK.test(head),
+    ui: UI.test(head), feature: FEATURE.test(head), question: QUESTION.test(head) || /\?\s*$/.test(head), light: LIGHT.test(head), bug: BUGFIX.test(head) };
   const acting = has.build || has.action || has.bug;
   const deep = [];
   if (has.plan) deep.push('planning');
@@ -73,10 +78,11 @@ export function classify(text, config = DEFAULT_CONFIG) {
   if (has.ui && acting) deep.push('ui');
   if (acting && t.length >= (config.longPromptChars ?? DEFAULT_CONFIG.longPromptChars)) deep.push('long-spec');
   // A plain bugfix outside risky/UI code is bounded work: the fast tier handles it (benchmark/pi-routing).
-  if (deep.length && !(deep.length === 1 && deep[0] === 'build' && has.bug && !has.risk && !has.ui && !has.plan)) {
+  if (deep.length && !(deep.length === 1 && deep[0] === 'build' && has.bug && !has.feature)) {
     return out('deep', deep);
   }
-  if (has.light) return out('fast', ['light-op'], !acting || !has.bug);
+  // Strongly light only when nothing else is asked: "update the README and rewrite the parser" is not.
+  if (has.light) return out('fast', ['light-op'], !acting);
   if (has.question && !acting) return out('fast', ['question'], true);
   if (has.bug || has.action) return out('fast', [has.bug ? 'bugfix' : 'edit']);
   return out(null, ['no-signal']);
@@ -87,8 +93,30 @@ const parse = (spec) => {
   return { provider: spec.slice(0, i), id: spec.slice(i + 1) };
 };
 
+/** Merge a user config over the defaults, keeping only valid entries. */
+export function validateConfig(user) {
+  const out = { ...DEFAULT_CONFIG, tiers: { ...DEFAULT_CONFIG.tiers }, fallback: { ...DEFAULT_CONFIG.fallback } };
+  if (!user || typeof user !== 'object') return out;
+  const LEVELS = ['off', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max'];
+  for (const name of Object.keys(DEFAULT_CONFIG.tiers)) {
+    const t = Object.hasOwn(user.tiers ?? {}, name) ? user.tiers[name] : undefined;
+    if (t && typeof t.model === 'string' && /^[^/\s]+\/\S+$/.test(t.model) && (t.thinking === undefined || LEVELS.includes(t.thinking))) {
+      out.tiers[name] = { model: t.model, thinking: t.thinking };
+    }
+  }
+  for (const name of Object.keys(DEFAULT_CONFIG.fallback)) {
+    const f = Object.hasOwn(user.fallback ?? {}, name) ? user.fallback[name] : undefined;
+    if (typeof f === 'string' && Object.hasOwn(out.tiers, f)) out.fallback[name] = f;
+  }
+  const num = (v, lo, hi, d) => (typeof v === 'number' && Number.isFinite(v) && v >= lo && v <= hi ? v : d);
+  out.unhealthyMinutes = num(user.unhealthyMinutes, 1, 120, DEFAULT_CONFIG.unhealthyMinutes);
+  out.contextHeadroom = num(user.contextHeadroom, 0.3, 1, DEFAULT_CONFIG.contextHeadroom);
+  out.longPromptChars = num(user.longPromptChars, 200, 100_000, DEFAULT_CONFIG.longPromptChars);
+  return out;
+}
+
 export function tierTarget(config, tier) {
-  const t = config.tiers?.[tier];
+  const t = tier && Object.hasOwn(config.tiers ?? {}, tier) ? config.tiers[tier] : undefined;
   return t ? { tier, ...parse(t.model), thinking: t.thinking } : null;
 }
 
@@ -102,46 +130,69 @@ export function currentTier(config, current) {
   return (exact.length ? exact : matches).sort((a, b) => RANK[a.tier] - RANK[b.tier])[0].tier;
 }
 
+/** Does the conversation (plus the incoming prompt) fit the model's window with headroom? */
+export function fitsWindow(config, model, tokens, windowOf) {
+  const w = windowOf?.(model.provider, model.id);
+  return !w || tokens <= w * (config.contextHeadroom ?? DEFAULT_CONFIG.contextHeadroom);
+}
+
+function biggestFitting(config, tokens, windowOf, healthy) {
+  return Object.keys(config.tiers).map((k) => tierTarget(config, k))
+    .filter((t) => healthy(t.provider) && fitsWindow(config, t, tokens, windowOf))
+    .sort((a, b) => (windowOf?.(b.provider, b.id) ?? 0) - (windowOf?.(a.provider, a.id) ?? 0) || RANK[b.tier] - RANK[a.tier])[0];
+}
+
+const same = (c, t) => c && c.provider === t.provider && c.id === t.id && (!t.thinking || c.thinking === t.thinking);
+
 /**
  * Decide the switch for a classification.
- * state: { current: {provider,id,thinking}, contextTokens?: number, windowOf(provider,id) -> number|undefined,
+ * state: { current: {provider,id,thinking}, contextTokens?, incomingTokens?, windowOf(provider,id) -> number|undefined,
  *          healthy(provider) -> boolean }
  * Returns { target, reason } or { target: null, reason }.
  */
 export function decide(cls, state, config = DEFAULT_CONFIG) {
-  if (!cls.tier) return { target: null, reason: cls.followUp ? 'follow-up keeps model' : 'no signal' };
+  const healthy = state.healthy ?? (() => true);
+  const tokens = (state.contextTokens ?? 0) + (state.incomingTokens ?? 0);
   const nowTier = currentTier(config, state.current);
-  if (cls.tier === 'fast' && nowTier && RANK[nowTier] > RANK.fast && !cls.strong) {
-    return { target: null, reason: `stay ${nowTier}: not clearly light` };
+  const keep = !cls.tier ? (cls.followUp ? 'follow-up keeps model' : 'no signal')
+    : nowTier && RANK[cls.tier] < RANK[nowTier] && !cls.strong ? `stay ${nowTier}: not clearly light` : null;
+  if (keep) {
+    // Keeping is overridden only when the current model no longer fits or its provider is in cooldown.
+    const c = state.current;
+    const fits = !c || fitsWindow(config, c, tokens, state.windowOf);
+    const ok = !c || healthy(c.provider);
+    if (fits && ok) return { target: null, reason: keep };
+    const own = nowTier && fallbackFor(config, tierTarget(config, nowTier), state);
+    const alt = !ok && own ? own : biggestFitting(config, tokens, state.windowOf, healthy);
+    if (!alt) return { target: null, reason: ok ? 'context too large for every tier' : `${c.provider} failing, no healthy fallback` };
+    if (same(c, alt)) return { target: null, reason: `already ${alt.tier}` };
+    return { target: alt, reason: `${keep}; ${ok ? `context ${tokens} tokens` : `${c.provider} in cooldown`} -> ${alt.tier}` };
   }
   let target = tierTarget(config, cls.tier);
   let reason = `${cls.tier}: ${cls.reasons.join(',')}`;
-  const healthy = state.healthy ?? (() => true);
   if (!healthy(target.provider)) {
     const alt = tierTarget(config, config.fallback?.[cls.tier]);
     if (!alt || !healthy(alt.provider)) return { target: null, reason: `${target.provider} failing, no healthy fallback` };
     target = alt;
     reason += `; ${cls.tier} provider failing -> ${alt.tier}`;
   }
-  // Keep the conversation inside the target's context window.
-  const tokens = state.contextTokens ?? 0;
-  const fits = (t) => {
-    const w = state.windowOf?.(t.provider, t.id);
-    return !w || tokens <= w * (config.contextHeadroom ?? DEFAULT_CONFIG.contextHeadroom);
-  };
-  if (!fits(target)) {
-    const bigger = Object.keys(config.tiers).map((k) => tierTarget(config, k))
-      .filter((t) => healthy(t.provider) && fits(t))
-      .sort((a, b) => (state.windowOf?.(b.provider, b.id) ?? 0) - (state.windowOf?.(a.provider, a.id) ?? 0))[0];
-    if (!bigger) return { target: null, reason: 'context too large for every tier' };
-    target = bigger;
-    reason += `; context ${tokens} tokens -> ${bigger.tier}`;
+  if (!fitsWindow(config, target, tokens, state.windowOf)) {
+    const big = biggestFitting(config, tokens, state.windowOf, healthy);
+    if (!big) return { target: null, reason: 'context too large for every tier' };
+    target = big;
+    reason += `; context ${tokens} tokens -> ${big.tier}`;
   }
-  const c = state.current;
-  if (c && c.provider === target.provider && c.id === target.id && (!target.thinking || c.thinking === target.thinking)) {
-    return { target: null, reason: `already ${target.tier}` };
-  }
+  if (same(state.current, target)) return { target: null, reason: `already ${target.tier}` };
   return { target, reason };
+}
+
+/** The fallback tier for a target that could not be selected, if it is healthy and fits. */
+export function fallbackFor(config, target, state) {
+  const alt = tierTarget(config, config.fallback?.[target.tier]);
+  const healthy = state.healthy ?? (() => true);
+  const tokens = (state.contextTokens ?? 0) + (state.incomingTokens ?? 0);
+  if (!alt || alt.provider === target.provider || !healthy(alt.provider) || !fitsWindow(config, alt, tokens, state.windowOf)) return null;
+  return alt;
 }
 
 /** Provider health from HTTP statuses: auth/quota/rate errors at once, 5xx after 3 within 2 minutes. */
@@ -151,8 +202,10 @@ export function createHealth(config = DEFAULT_CONFIG, now = () => Date.now()) {
   const minutes = config.unhealthyMinutes ?? DEFAULT_CONFIG.unhealthyMinutes;
   return {
     record(provider, status, retryAfterSec) {
-      if (!provider || !status || status < 400) {
-        if (status && status < 400) errors.delete(provider);
+      if (!provider || !status) return false;
+      if (status < 400) { // a confirmed answer ends any cooldown
+        errors.delete(provider);
+        until.delete(provider);
         return false;
       }
       const t = now();
@@ -169,17 +222,12 @@ export function createHealth(config = DEFAULT_CONFIG, now = () => Date.now()) {
       }
       return false;
     },
+    markDown(provider) {
+      if (provider) until.set(provider, now() + minutes * 60_000);
+    },
     healthy(provider) {
       const u = until.get(provider);
       return !u || u <= now();
     },
   };
-}
-
-/** Factory picks its reviewer from the other model family than the writer. */
-export function oppositeReviewer(writer, config = DEFAULT_CONFIG) {
-  const fast = tierTarget(config, 'fast');
-  const deep = tierTarget(config, 'deep');
-  if (writer?.provider === fast.provider) return `${deep.provider}/${deep.id}:medium`;
-  return `${fast.provider}/${fast.id}:${fast.thinking}`;
 }
