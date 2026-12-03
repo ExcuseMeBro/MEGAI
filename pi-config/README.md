@@ -12,13 +12,26 @@
 | 🐍 Main tool | `ipython`, Unharnessed's persistent Python REPL |
 | 🛡️ Safety | every ipython cell passes through `megai-action-boundary` (also a `PreToolUse` hook in Claude Code and Codex); `megai-test-guard` blocks weakening dev pushes |
 | ✅ Verification | "done" is a claim: pass/fail criteria first, a root `CHECKS.md` per project (one line per mistake caught once), an independent read-only checker that reads `CHECKS.md` and defaults to no, proof on every pass plus a `NOT CHECKED:` line, `KEY ASSUMPTIONS:` (money, personal data, user data, user-facing flows) listed first, 3 rounds max. Same rules in Pi, Codex and Claude Code |
-| 🏭 Factory | `/factory` runs Brokan todo/doing; `factory.json` gates every candidate through an independent read-only reviewer (`opencode-go/deepseek-v4.1-flash:high`) before dev |
+| 🏭 Factory | `/factory` runs Brokan todo/doing; `factory.json` gates every candidate through an independent read-only reviewer (`auto`: the other model family than the writer) before dev |
 | 🧠 Memory | **Engram** is the only durable memory (`mem_search` / `mem_save`); agentmemory is retired |
 | 📡 Session history | **Beacon**, local only: Pi, Claude Code and Codex sessions in one trace log, read through the `beacon` MCP |
-| 🧩 Contents | 12 extensions · 118 skills · 5 prompts (4 enabled: mdev, prdev, grill, stretch) · 5 MCP servers · 0 custom providers · 1 local package |
+| 🧭 Model routing | `megai-model-router` picks the model per prompt: DeepSeek Flash for fast work, GPT-6.2 Sol high for deep work, xhigh for critical work (`/route`) |
+| 🧩 Contents | 13 extensions · 118 skills · 5 prompts (4 enabled: mdev, prdev, grill, stretch) · 5 MCP servers · 0 custom providers · 1 local package |
 | 🌱 History | one commit per snapshot on `pi` |
 
-## 🆕 What changed (snapshot 2026-12-03, ChatGPT Pro is back)
+## 🆕 What changed (snapshot 2026-12-03, model per task)
+
+megai#1621. The model now follows the task, on the Mac and on the worker. Basis: `benchmark/pi-routing`. On bounded bugfix/refactor the DeepSeek worker was about 2x faster than GPT. GPT did better on new features, and a GPT review caught the DeepSeek feature defects.
+
+| | Change |
+|---|---|
+| 🧭 | **`megai-model-router` extension**: classifies each prompt using only the user's own words (code and pasted blocks are ignored) into `fast` (`opencode-go/deepseek-v4.1-flash` high), `deep` (`openai-codex/gpt-6.2-sol` high) or `critical` (GPT Sol xhigh). Fast: questions, summaries, git/test runs, docs, plain bugfixes. Deep: features, planning, UI, auth/money/security/data/production. Critical: `/stretch`, audits, formal acceptance. Follow-ups and prompts with no signal keep the model. It moves down only for a clearly light prompt, because a switch costs the prompt cache. It picks a larger window when the context no longer fits. On 401/402/403/429 or repeated 5xx it skips the provider for 10 minutes and moves the session to the fallback tier. It stays off for `--model`/`--provider` runs (Factory workers, reviewers, benchmarks, delegates), during Factory work, after a manual `/model`, and with `MEGAI_MODEL_ROUTER=0`. `/route` shows and changes it. Its log holds metadata only. Tests: `node --test router-core.test.mjs` (10) |
+| 🏭 | **Factory**: `review.model: "auto"` reviews with the other family than the writer (GPT Sol medium for DeepSeek, DeepSeek high for GPT). Factory exposes a busy flag, so the router never switches mid-run (a model change pauses parallel Factory) |
+| 📋 | **`AGENTS.md`** (synced to Claude Code, Codex and the worker): a task-to-model table for delegate lanes, a cross-family reviewer, and a rerun on the other family when a provider fails |
+| 🔒 | **Every non-Claude model only through Pi**: GPT/Codex, DeepSeek, Gemini/Antigravity and the rest run only as Pi agents or `pi` processes. The `codex`, `antigravity`, `cursor`, `opencode` and other CLI-driver providers, and the `codex` CLI itself, are not used for task work unless the user names them. Claude keeps its native subagents. Applies on the Mac and the worker |
+| 🖥️ | **Worker**: the router, the routing table and the Factory busy flag are installed. The worker's older Factory has no review gate yet. Checked live on both machines: `payment webhook qo'sh` → `openai-codex/gpt-6.2-sol:high`, a question stays on DeepSeek, and `--model` is never overridden |
+
+## Earlier: snapshot 2026-12-03, ChatGPT Pro is back
 
 megai#1620. The ChatGPT plan that lapsed on 2026-11-26 (megai#1605) is active again as Pro.
 
@@ -246,7 +259,7 @@ agent/                 → ~/.pi/agent
 ├── extensions/        🛡️ megai-action-boundary · 🔁 megai-keep-going · ✂️ megai-lean-prompt
 │                      📏 megai-project-size · 🔎 tgrep · 🐍 ipython · 🏭 megai-factory
 │                      🌊 megai-factory-flow · 🧪 megai-test-guard · 💰 megai-budget-guard
-│                      📡 beacon · 🎯 opencode-single-model
+│                      📡 beacon · 🎯 opencode-single-model · 🧭 megai-model-router
 ├── local-packages/    pi-agy-acp 0.2.0 (Antigravity ACP, MIT)
 ├── prompts/           mdev · prdev · rwbrowser · grill · stretch
 ├── rules/             trigger-loaded parts of AGENTS.md (worker, coworktree, ui-design, …)

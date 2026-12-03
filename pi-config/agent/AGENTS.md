@@ -306,15 +306,30 @@ Never run global Docker/volume/cache prune after a task, remove persistent/share
 ## Subagents and model routing (user rule, permanent)
 
 Every subagent, delegate, worker or parallel lane is a **Pi agent**: delegate with
-`providerInstanceId: "pi"`. Real implementation work uses `openai-codex/gpt-6.2-sol` with
-`{ thinking: "high" }` (ChatGPT Pro subscription, restored 2026-12-03, logged in on the
-Mac and the worker; megai#1620). Light lanes (search, summaries, mechanical edits) and any
-lane where `openai-codex` fails use `opencode-go/deepseek-v4.1-flash`. The model id is
-`openai-codex/...`; the old `openai/...` provider has no subscription.
+`providerInstanceId: "pi"` and pick the model by the lane's task (ChatGPT Pro is back since
+2026-12-03 on the Mac and the worker; megai#1620, megai#1621):
 
-GPT models are used **only** through Pi agents. Never delegate to the `codex`,
-`claudeAgent`, `cursor` or other CLI-driver providers for GPT work; those drivers are
-built on non-Pi runtimes and are reserved for an explicit user request naming them.
+- `openai-codex/gpt-6.2-sol`, `{ thinking: "high" }`: new features, planning and
+  architecture, UI, anything touching auth, money, security, data/schema/migrations or
+  production, ambiguous or multi-repo work.
+- `opencode-go/deepseek-v4.1-flash`, `{ thinking: "high" }`: search and scouting,
+  summaries, bounded bugfixes, refactors and tests outside those areas, mechanical edits,
+  git and delivery steps; also any lane whose context passes about 400K tokens.
+- `openai-codex/gpt-6.2-sol`, `{ thinking: "xhigh" }`: `/stretch`, security audits, formal
+  acceptance.
+- Reviewer (`megai-change-review --model`, Factory `review.model: "auto"`): the other
+  family than the writer (GPT Sol medium for DeepSeek work, DeepSeek high for GPT work).
+- A provider failing with quota, auth or outage errors: rerun the lane on the other family.
+
+Pi sessions do this per prompt through the `megai-model-router` extension (`/route`); an
+explicit model from the user always wins. The id is `openai-codex/...`; the old
+`openai/...` provider has no subscription.
+
+Every non-Claude model (GPT/Codex, DeepSeek, Gemini/Antigravity and any other) runs
+**only** through Pi: a Pi agent (`providerInstanceId: "pi"`) or a `pi` process. Never use
+the `codex`, `antigravity`, `cursor`, `opencode`, `kiro`, `muse` or other CLI-driver
+providers, or the `codex` CLI itself, for task work; they are reserved for an explicit user
+request naming them. Claude sessions may still use their native Claude subagents.
 Default parallel Pi lanes: 5, each in its own task worktree and its own database.
 
 <!-- workstreams:begin megai#1166 -->

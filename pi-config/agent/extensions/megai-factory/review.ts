@@ -56,7 +56,7 @@ export async function reviewConfig(agentDir: string, env: NodeJS.ProcessEnv = pr
         config.enabled = review.enabled;
       }
       if (review.model !== undefined) {
-        if (typeof review.model !== 'string' || !MODEL.test(review.model)) throw bad('model', 'must be provider/id or provider/id:thinking');
+        if (typeof review.model !== 'string' || (review.model !== 'auto' && !MODEL.test(review.model))) throw bad('model', 'must be "auto", provider/id or provider/id:thinking');
         config.model = review.model;
       }
       if (review.failOn !== undefined) {
@@ -77,9 +77,18 @@ export async function reviewConfig(agentDir: string, env: NodeJS.ProcessEnv = pr
   return config;
 }
 
-/** The reviewer model: configured, else the writer's own model in a fresh context. */
+// "auto": a reviewer from the other model family than the writer (a GPT reviewer for a
+// DeepSeek writer and the reverse); benchmark/pi-routing measured that cross-model review
+// catches defects the writer's own family misses.
+const GPT_REVIEWER = 'openai-codex/gpt-6.2-sol:medium';
+const DEEPSEEK_REVIEWER = 'opencode-go/deepseek-v4.1-flash:high';
+
+/** The reviewer model: configured ("auto" = other family), else the writer's own model in a fresh context. */
 export function reviewerModel(config: ReviewConfig, writer: { provider: string; id: string; thinking: string }) {
-  const model = config.model ?? `${writer.provider}/${writer.id}${writer.thinking && writer.thinking !== 'off' ? `:${writer.thinking}` : ''}`;
+  const own = `${writer.provider}/${writer.id}${writer.thinking && writer.thinking !== 'off' ? `:${writer.thinking}` : ''}`;
+  const model = config.model === 'auto'
+    ? (writer.provider === 'openai-codex' || writer.provider === 'openai' ? DEEPSEEK_REVIEWER : GPT_REVIEWER)
+    : config.model ?? own;
   if (!MODEL.test(model)) throw new FactoryError(`Reviewer model ${model} is not a valid provider/id; set review.model in ${CONFIG_FILE}.`);
   return model;
 }
