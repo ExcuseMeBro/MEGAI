@@ -22,17 +22,21 @@ Rules that keep it from getting in the way:
   an unfenced paste placed early in a prompt can still affect the tier.
 - If the conversation no longer fits the target model's window (85%), it picks the tier with
   the larger window (DeepSeek, 1M).
-- A provider answering 401/402/403/429 (or three 5xx in two minutes) is skipped for 10
+- A provider answering 401/402/403/429 (or three 5xx in two minutes), over HTTP or as a quota/auth/outage
+  error inside the stream (counted once per request), is skipped for 10
   minutes (429 honours `retry-after`). When the running session's provider fails, it moves
   to the fallback tier after the run settles and says so.
 - Hard off for the whole process when the model came from the command line
   (`--model`/`--provider`: Factory workers, reviewers, benchmarks, delegates), with
   `MEGAI_MODEL_ROUTER=0`, or in a Factory worker; `/route` cannot turn it on there.
-  Soft off for the rest of a session once you pick a model or thinking level yourself
-  (`/route auto` resumes). No switch happens while Factory is busy, from any path.
+  Soft off for the rest of a session once you pick a model or thinking level yourself, also
+  during a pending switch (your pick wins; `/route auto` resumes). One switch at a time. No switch
+  happens while Factory is busy, and Factory does not start while the router is switching.
 - A target that cannot be selected (no login, not in the registry, an error) is put in
   cooldown and the same prompt goes to the fallback tier.
-- Context fit is checked with the incoming prompt counted, and it overrides keeping the model.
+- Context fit is checked with the incoming prompt counted, and it overrides keeping the model. A prompt
+  template or skill command counts with its file (from `pi.getCommands()`, so only what Pi loaded; regular
+  files only) and one copy of the arguments per `$1`/`$@`/`$ARGUMENTS`/`${...}` substitution.
 - `/route` shows the state; `/route auto|off|fast|deep|critical` changes it.
 - Each decision is logged as metadata only (tier, rule ids, from/to; never prompt text) to
   `~/.pi/agent/logs/model-router.jsonl` (rotated at 1 MB).

@@ -2,7 +2,7 @@
 // Expected tiers are the routing table in README.md, written by hand per prompt.
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { DEFAULT_CONFIG, classify, createHealth, currentTier, decide, fallbackFor, validateConfig } from './router-core.mjs';
+import { DEFAULT_CONFIG, streamErrorStatus, classify, createHealth, currentTier, decide, fallbackFor, validateConfig } from './router-core.mjs';
 
 const TABLE = [
   // [prompt, expected tier (null = keep current model)]
@@ -29,6 +29,7 @@ const TABLE = [
   ['/grill checkout flow', 'deep'],
   ['/stretch scripts/sync.py: 10x faster', 'critical'],
   ['run a security audit of the api', 'critical'],
+  ['/skill:security-audit', 'critical'],
   ['find all implicit invariants and prove them', 'critical'],
   ['salom', null],
 ];
@@ -166,4 +167,17 @@ test('a follow-up on a failing provider does not stay there', () => {
   const unhealthyGpt = p => p !== 'openai-codex';
   const d = decide(classify('ha'), { current: GPT, windowOf, healthy: unhealthyGpt });
   assert.equal(d.target.provider, 'opencode-go');
+});
+
+test('stream failures map to the status they stand for; other errors do not count', () => {
+  assert.equal(streamErrorStatus('You have hit your ChatGPT usage limit'), 429);
+  assert.equal(streamErrorStatus('429 Too Many Requests'), 429);
+  assert.equal(streamErrorStatus('401 Unauthorized: token expired'), 401);
+  assert.equal(streamErrorStatus('503 Service Unavailable'), 503);
+  assert.equal(streamErrorStatus('Codex error: invalid_api_key'), 401);
+  assert.equal(streamErrorStatus('Codex error: server_error'), 503);
+  assert.equal(streamErrorStatus('Codex error: insufficient_quota'), 429);
+  assert.equal(streamErrorStatus('Codex error: usage_limit_reached'), 429, 'structured code, no prose match');
+  assert.equal(streamErrorStatus('context length exceeded'), 0);
+  assert.equal(streamErrorStatus(undefined), 0);
 });

@@ -25,7 +25,7 @@ const rx = (body) => new RegExp(`${W}(?:${body})`, 'iu');
 // Each rule: id (logged), pattern on normalized text.
 const CRITICAL = [
   ['stretch', /^\/stretch\b/],
-  ['audit', rx(String.raw`security audit|pen-?test|xavfsizlik audit|audit (?:qil|o'tkaz)|аудит безопасности`)],
+  ['audit', rx(String.raw`/skill:security-audit|security[- ]audit|pen-?test|xavfsizlik audit|audit (?:qil|o'tkaz)|аудит безопасности`)],
   ['acceptance', rx(String.raw`formal acceptance|megai-acceptance|/skill:megai-acceptance`)],
   ['prove', rx(String.raw`invariant\w*|formally prove|isbotla\w*|100x|production data|prod(?:uction)? ma'lumot`)],
 ];
@@ -230,4 +230,18 @@ export function createHealth(config = DEFAULT_CONFIG, now = () => Date.now()) {
       return !u || u <= now();
     },
   };
+}
+
+// A provider failure reported inside the stream (no HTTP error status): map it to the status it stands for.
+export function streamErrorStatus(message) {
+  const m = String(message ?? '');
+  // Structured codes first (Codex: "Codex error: invalid_api_key"), prose as the fallback.
+  if (/\b(?:rate_limit\w*|insufficient_quota|usage_limit\w*|quota_exceeded)\b/i.test(m)) return 429;
+  if (/\b(?:invalid_api_key|unauthorized|authentication_error|permission_denied|token_expired|account_deactivated)\b/i.test(m)) return 401;
+  if (/\b(?:server_error|overloaded\w*|service_unavailable|internal_error|api_error)\b/i.test(m)) return 503;
+  if (/\b429\b|rate.?limit|too many requests|quota|usage limit|insufficient.?(?:quota|credit|balance)/i.test(m)) return 429;
+  if (/\b402\b|payment required|billing|out of credits/i.test(m)) return 402;
+  if (/\b40[13]\b|unauthori[sz]ed|forbidden|invalid (?:api )?key|authenticat\w* (?:failed|error|required)|token (?:expired|revoked)|login (?:expired|required)/i.test(m)) return 401;
+  if (/\b5\d\d\b|overloaded|service unavailable|internal server error|bad gateway|upstream/i.test(m)) return 503;
+  return 0;
 }
