@@ -18,7 +18,19 @@
 | 🧩 Contents | 12 extensions · 118 skills · 5 prompts (4 enabled: mdev, prdev, grill, stretch) · 5 MCP servers · 0 custom providers · 1 local package |
 | 🌱 History | one commit per snapshot on `pi` |
 
-## 🆕 What changed (snapshot 2026-12-03, ChatGPT Pro is back)
+## 🆕 What changed (snapshot 2026-12-04, ECC everywhere)
+
+megai#1659. [affaan-m/ECC](https://github.com/affaan-m/ECC) **v2.2.3** (MIT, pinned at `4adeee6`) is installed the way its README says, with everything on, on the Mac and the worker.
+
+| | Change |
+|---|---|
+| 🤖 | **Claude Code**: native plugin `ecc@ecc` (72 agents as `ecc:<name>`, 331 skills, commands, MCP `chrome-devtools`, plugin hooks on with profile `standard`, incl. GateGuard, quality/format/typecheck at Stop, session memory, cost tracker). Every rule pack is copied to `~/.claude/rules/ecc/` (common is always loaded; language packs load by path). About 50k tokens of always-on context per session (`claude plugin details ecc@ecc`) |
+| 🧰 | **Codex**: native plugin `ecc@ecc` (skills, MCP, commands migrated to skills). Its SessionStart hook is trusted at its current hash by `ecc/trust_ecc_codex_hooks.py` (what `/hooks` records: `trusted_hash` plus `trusted_content_hash` for plugin hooks), after one read-only `codex exec` warm-up so Codex's command-to-skill migration has settled the hash |
+| 🥧 | **Pi**: `ecc-pi-core` (ECC's own Pi profile: 138 skills, 24 prompts) as a local package in `agent/local-packages/ecc-pi-core-2.2.3`, listed in `settings.json` `packages`. `megai-agent-sync` does not touch it or the plugins |
+| 🔧 | **`ecc/install-ecc.sh`** (new `install.sh` step `ecc`, skip with `PI_RESTORE_SKIP=ecc`): backs up the plugin configs, checks out the pinned source in `~/.cache/megai/ecc-src`, installs or keeps both plugins, sets the hook options, copies the rules, trusts the Codex hook (honours `CODEX_HOME`, fails closed when Codex reports no hash) and checks Pi. The plugin marketplaces follow ECC's default branch, so the script stops before trusting anything unless both plugins report version `2.2.3`; a failure is a restore warning, like `crit`. Re-running is safe. Tests: `python3 -m unittest discover -s ecc -p 'test_*.py'` (9) |
+| 🧪 | Checked on both hosts: headless `claude -p` sees 72 `ecc:` agents and 331 skills, the Edit flow passes GateGuard and all ECC hooks return success (one Stop hook shows `cancelled` when `-p` exits); `codex exec` sees ECC skills and quotes the ECC SessionStart `Project type:` context; Pi RPC `get_commands` lists 138 ECC skills and 24 prompts |
+
+## Earlier: snapshot 2026-12-03, ChatGPT Pro is back
 
 megai#1620. The ChatGPT plan that lapsed on 2026-11-26 (megai#1605) is active again as Pro.
 

@@ -75,7 +75,8 @@
     "npm:pi-web-access@0.48.0",
     "npm:billion-context@0.1.217",
     "npm:skill-diet@0.2.0",
-    "npm:pi-autoresearch@2.0.0"
+    "npm:pi-autoresearch@2.0.0",
+    "local-packages/ecc-pi-core-2.2.3"
   ],
   "extensionChangelogVersions": {
     "{\"source\":\"npm:pi-web-access@0.38.0\",\"scope\":\"user\"}": "0.38.0",
