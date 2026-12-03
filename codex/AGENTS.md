@@ -343,9 +343,11 @@ Pi sessions do this per prompt through the `megai-model-router` extension (`/rou
 explicit model from the user always wins. The id is `openai-codex/...`; the old
 `openai/...` provider has no subscription.
 
-GPT models are used **only** through Pi agents. Never delegate to the `codex`,
-`claudeAgent`, `cursor` or other CLI-driver providers for GPT work; those drivers are
-built on non-Pi runtimes and are reserved for an explicit user request naming them.
+Every non-Claude model (GPT/Codex, DeepSeek, Gemini/Antigravity and any other) runs
+**only** through Pi: a Pi agent (`providerInstanceId: "pi"`) or a `pi` process. Never use
+the `codex`, `antigravity`, `cursor`, `opencode`, `kiro`, `muse` or other CLI-driver
+providers, or the `codex` CLI itself, for task work; they are reserved for an explicit user
+request naming them. Claude sessions may still use their native Claude subagents.
 Default parallel Pi lanes: 5, each in its own task worktree and its own database.
 
 <!-- workstreams:begin megai#1166 -->
