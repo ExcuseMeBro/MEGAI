@@ -2,7 +2,7 @@
 
 export const READ_ONLY_TOOLS = 'read,grep,find,ls';
 export const DEFAULT_MODEL = 'opencode-go/deepseek-v4.1-flash:high';
-export const LIMITS = Object.freeze({ total: 120_000, perFile: 20_000, context: 8_000, listed: 40, statLines: 120, packet: 140_000, security: 16_000, securityFiles: 3, checks: 8_000 });
+export const LIMITS = Object.freeze({ total: 120_000, perFile: 20_000, context: 8_000, listed: 40, statLines: 120, packet: 140_000, security: 16_000, securityFiles: 3, checks: 8_000, impact: 8_000 });
 
 export const LAYERS = [
   ['config & contracts', f => /(^|\/)(package\.json|tsconfig[^/]*\.json|[^/]*\.d\.ts|schema[^/]*|[^/]*\.proto|\.env\.example)$|(^|\/)(migrations?|schemas?|types?)\//i.test(f) || /\/config\.json$|^config\//i.test(f)],
@@ -92,6 +92,9 @@ export const TEMPLATE = `You are an independent code reviewer. You did not write
 Work in this order:
 1. Read the change stack layer by layer (contracts → core logic → wiring → UI → tests → docs).
 2. Blast radius: for every NEW or CHANGED external input (HTTP field, CLI arg, env var, file content, tool or model output, message, config value), trace input → components → sink (shell, SQL, HTML, file path, network, money/state, secrets, logs). Note the control at each hop.
+   If an "Impact" section is present, it lists which entry points (routes, mains, package inits) reach each changed
+   function, computed from the call graph: use it as data to choose which callers to read. It can miss reflection
+   and dynamic calls and can include an infeasible path; it is not a finding by itself.
 3. Hunt for defects that passing tests would miss: wrong fallbacks, inverted or off-by-one conditions, missing authorization, unbounded input, race/concurrency, error paths that fail open or closed wrongly, data loss, secrets reaching logs or models, behavior that contradicts the goal.
    If a "Security context" section is present, check every change against its trust boundaries, blessed primitives
    and Stop-and-Flag rules: a change that breaks a Stop-and-Flag rule or bypasses a blessed primitive is at least
@@ -151,11 +154,21 @@ export function checkLines(text) {
 }
 
 /** Build the reviewer packet (markdown). */
-export function buildPacket({ base, head, goal, stat, files, diff, security = [], securityOmitted = [], checks = null }) {
+export function buildPacket({ base, head, goal, stat, files, diff, security = [], securityOmitted = [], checks = null, impact = null }) {
   const stack = changeStack(files);
-  const bounded = boundDiff(diff);
-  // Every externally sourced section is redacted, not only the diff body.
-  const red = redact(bounded.text);
+  // Impact (megai-blast): computed text, redacted and capped. Repo strings in it (route labels, names) cannot
+  // open or close a fence: backtick runs are neutralised. Otherwise a one-line reason it is missing.
+  const impactParts = [];
+  let impactCount = 0;
+  if (impact?.text) {
+    const r = redact(String(impact.text).trimEnd()); impactCount = r.count;
+    const cutAt = r.text.length > LIMITS.impact;
+    const body = r.text.slice(0, LIMITS.impact).replace(/`{3,}/g, m => "'".repeat(m.length));
+    impactParts.push('## Impact (computed call graph; informational)', '```text', body + (cutAt ? '\n[cut at its size limit]' : ''), '```');
+  } else if (impact?.unavailable) {
+    impactParts.push(`Impact: unavailable (${redact(String(impact.unavailable)).text.split('\n')[0].slice(0, 200).replace(/`/g, "'")})`);
+  }
+  const impactSize = impactParts.reduce((n, l) => n + l.length + 1, 0);
   const goalRed = redact(goal ? String(goal).slice(0, LIMITS.context) : 'Not given: infer it from commit messages and the diff, and say so.');
   const statLines = String(stat).trim().split('\n');
   const statRed = redact((statLines.length > LIMITS.statLines ? [...statLines.slice(0, LIMITS.statLines - 1), `… ${statLines.length - LIMITS.statLines} more lines`, statLines.at(-1)] : statLines).join('\n'));
@@ -229,6 +242,21 @@ export function buildPacket({ base, head, goal, stat, files, diff, security = []
     if (expected.length) checkParts.push('### Checks to answer', ...expected.map((l, i) => `C${i + 1}: ${redact(l).text.slice(0, 300)}`));
     if (anyError) checkParts.push(`Not included (size or read error): CHECKS.md (${[c.baseError && 'base', c.forkError && 'merge base', c.headError && 'head'].filter(Boolean).join(', ')})`);
   }
+  // The diff gets what the packet limit leaves after the other sections as built (plus 4k for headings,
+  // the skipped-files note and redaction notices), so no mix of sections cuts the packet inside the diff.
+  const size = parts => parts.reduce((n, l) => n + String(l).length + 1, 0);
+  const others = size([TEMPLATE, goalText, statRed.text, base, head, ...secParts, ...checkParts, ...impactParts,
+    ...stack.map(b => `${b.name}: ${pathsRed(listed(b.files)).join(', ')}`)]) + 4_000;
+  const total = Math.min(LIMITS.total, LIMITS.packet - others);
+  let bounded = boundDiff(diff, total < LIMITS.total ? { ...LIMITS, total } : LIMITS);
+  // A long "Not shown" list (many skipped files, long paths) is charged too: re-bound until it fits.
+  const noteOf = b => (b.skipped.length ? `\nNot shown: ${pathsRed(listed(b.skipped)).join('; ')}`.length : 0);
+  for (let i = 0, cut = total; i < 3 && noteOf(bounded) > 3_000; i++) {
+    cut -= noteOf(bounded);
+    bounded = boundDiff(diff, { ...LIMITS, total: cut });
+  }
+  // Every externally sourced section is redacted, not only the diff body.
+  const red = redact(bounded.text);
   const lines = [
     TEMPLATE, '',
     `# Change under review`, `Base: ${base}  Head: ${head}`,
@@ -238,18 +266,20 @@ export function buildPacket({ base, head, goal, stat, files, diff, security = []
     ...(checkParts.length ? ['## Project checks (CHECKS.md)', ...checkParts, ''] : []),
     '## Change stack (suggested reading order)',
     ...stack.map((b, i) => `${i + 1}. ${b.name}: ${pathsRed(listed(b.files)).join(', ')}`), '',
+    ...(impactParts.length ? [...impactParts, ''] : []),
     '## Diff stat', '```', statRed.text, '```',
     bounded.skipped.length ? `\nNot shown: ${pathsRed(listed(bounded.skipped)).join('; ')}` : '',
     '', '## Diff', '```diff', red.text, '```',
   ];
-  const redacted = red.count + goalRed.count + statRed.count + secCount + checkCount;
+  const redacted = red.count + goalRed.count + statRed.count + secCount + checkCount + impactCount;
   if (redacted) lines.splice(lines.length - 4, 0, `\n${redacted} secret-looking lines were redacted before review.`);
   let text = lines.filter(l => l !== '').join('\n') + '\n';
   if (text.length > LIMITS.packet) text = text.slice(0, LIMITS.packet) + '\n```\n[packet cut at its size limit; read the remaining files yourself]\n';
   // Incomplete: an approved policy was omitted, cut or unreadable; the gate can't count as verified.
   const securityIncomplete = incomplete || cut;
   return { text, stack, redacted, skipped: bounded.skipped, securityCount: security.length, securityMissing: secMissing.length, securityIncomplete,
-    checksPresent: checkParts.length > 0, checksIncomplete, checksExpected: expected.length, checksRemoved: removed };
+    checksPresent: checkParts.length > 0, checksIncomplete, checksExpected: expected.length, checksRemoved: removed,
+    impactIncluded: Boolean(impact?.text) };
 }
 
 const RANK = { critical: 4, high: 3, medium: 2, low: 1 };
@@ -327,3 +357,33 @@ export function modelListed(listing, model) {
 }
 
 export const atLeast = (findings, level) => findings.some(f => RANK[f.severity] >= RANK[level]);
+
+/**
+ * Changed line ranges (new side) of non-test Go files from `git diff -U0` output, as megai-blast's
+ * --changes JSON: { "path.go": [[start, end], ...] }. A pure deletion marks the line it sits at.
+ * Hunk bodies are skipped by their line counts, so a body line such as "+++ x" is never a file header.
+ * A deleted Go file is listed with no ranges, so the Impact section can name it as not traced.
+ */
+export function goChanges(diffU0) {
+  const out = {};
+  let file = null, oldFile = null, inHeader = false, body = 0;
+  const goFile = p => p.endsWith('.go') && !p.endsWith('_test.go');
+  for (const line of String(diffU0).split('\n')) {
+    if (body > 0) { if (!line.startsWith('\\')) body--; continue; }
+    if (line.startsWith('diff --git ')) { inHeader = true; file = oldFile = null; continue; }
+    if (inHeader && line.startsWith('--- ')) { const p = line.slice(4); oldFile = p.startsWith('a/') && goFile(p) ? p.slice(2) : null; continue; }
+    if (inHeader && line.startsWith('+++ ')) {
+      const p = line.slice(4);
+      file = p.startsWith('b/') && goFile(p) ? p.slice(2) : null;
+      if (p === '/dev/null' && oldFile) out[oldFile] ??= [];
+      continue;
+    }
+    const m = line.match(/^@@ -\d+(?:,(\d+))? \+(\d+)(?:,(\d+))? @@/);
+    if (!m) continue;
+    inHeader = false;
+    const oldN = m[1] === undefined ? 1 : Number(m[1]), start = Number(m[2]), n = m[3] === undefined ? 1 : Number(m[3]);
+    body = oldN + n;
+    if (file) (out[file] ??= []).push(n === 0 ? [Math.max(start, 1), Math.max(start, 1)] : [start, start + n - 1]);
+  }
+  return out;
+}

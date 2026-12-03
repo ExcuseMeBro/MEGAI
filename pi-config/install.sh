@@ -12,7 +12,7 @@
 #
 # Safe to run again: existing config files are backed up first. Credentials, sessions and
 # trust decisions in ~/.pi/agent are never touched. Skip steps with PI_RESTORE_SKIP, a
-# comma list of: pi,pibolt,config,codex,packages,mcp,brokan,kernel,uitaste,skillruntime,megai.
+# comma list of: pi,pibolt,config,codex,packages,mcp,brokan,kernel,uitaste,skillruntime,megai,crit.
 set -euo pipefail
 
 REPO_URL="${PI_RESTORE_REPO:-https://github.com/ExcuseMeBro/MEGAI.git}"
@@ -291,6 +291,32 @@ if ! skip skillruntime && [ -f "$FLS/package-lock.json" ]; then
 	command -v ffmpeg >/dev/null || warn "fix-layout-shift compare needs a system ffmpeg on PATH: brew install ffmpeg"
 fi
 
+# ---------------------------------------------------------------- megai-blast (Go call graph for megai-change-review)
+# review.mjs runs it offline and builds it on first use only from the local module cache, so fetch
+# golang.org/x/tools once here and prebuild ~/.cache/megai/megai-blast-<hash> (hash as in review.mjs).
+BLAST="$A/skills/megai-change-review/blast"
+if ! skip skillruntime && [ -f "$BLAST/go.mod" ]; then
+	step "megai-blast (Impact section of megai-change-review)"
+	# Every failure here warns and moves on: the restore never stops for an optional review aid.
+	hash=""
+	if ! command -v go >/dev/null; then
+		warn "megai-blast needs Go 1.26+ (brew install go); without it reviews say 'Impact: unavailable'"
+	elif ! hash=$( (printf 'main.go\0' && cat "$BLAST/main.go" && printf 'go.mod\0' && cat "$BLAST/go.mod" &&
+		printf 'go.sum\0' && cat "$BLAST/go.sum") | shasum -a 256 | cut -c1-16) || [ ${#hash} -ne 16 ]; then
+		warn "megai-blast source incomplete in $BLAST; reviews say 'Impact: unavailable'"
+	elif ! { mkdir -p "$HOME/.cache/megai" && chmod 700 "$HOME/.cache/megai"; } 2>>"$LOG"; then
+		warn "cannot prepare ~/.cache/megai (owner or permissions); reviews say 'Impact: unavailable'"
+	elif [ -x "$HOME/.cache/megai/megai-blast-$hash" ]; then
+		note "already built"
+	elif (cd "$BLAST" && GOFLAGS=-mod=readonly GOWORK=off GOTOOLCHAIN=local go mod download >>"$LOG" 2>&1 &&
+		GOFLAGS=-mod=readonly GOWORK=off GOTOOLCHAIN=local go build -trimpath -o "$HOME/.cache/megai/megai-blast-$hash" . >>"$LOG" 2>&1 &&
+		chmod 755 "$HOME/.cache/megai/megai-blast-$hash"); then
+		note "built ~/.cache/megai/megai-blast-$hash"
+	else
+		warn "megai-blast did not build (Go 1.26+ needed; see log); reviews say 'Impact: unavailable'"
+	fi
+fi
+
 # ---------------------------------------------------------------- megai-task-resources
 if ! skip megai; then
 	step "megai-task-resources (from MEGAI dev)"
@@ -302,6 +328,19 @@ if ! skip megai; then
 		warn "could not clone MEGAI dev; install megai-task-resources later with scripts/install_task_resources.py"
 	fi
 	rm -rf "$tmp"
+fi
+
+# ---------------------------------------------------------------- crit (review surface for the crit skills)
+# crit/install-crit.sh: the sha256-pinned crit CLI (unless a pinned crit is already on PATH), a global
+# ~/.crit.config.json with sharing disabled, each agent's own crit skill variant for Claude Code and
+# Codex, and megai-crit-findings. It stops before changing anything when a precondition fails.
+if ! skip crit && [ -f "$HERE/crit/install-crit.sh" ]; then
+	step "crit (CLI, sharing off, per-agent skills, megai-crit-findings)"
+	if bash "$HERE/crit/install-crit.sh" >>"$LOG" 2>&1; then
+		note "$(tail -1 "$LOG")"
+	else
+		warn "crit setup stopped: $(tail -1 "$LOG") (backups in ~/.pi/agent/local-change-receipts/crit-1609-*); fix that, then run this restore again (PI_RESTORE_SKIP limits the steps)"
+	fi
 fi
 
 # ---------------------------------------------------------------- check
