@@ -2,7 +2,7 @@
 // Expected tiers are the routing table in README.md, written by hand per prompt.
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { DEFAULT_CONFIG, classify, createHealth, currentTier, decide, oppositeReviewer } from './router-core.mjs';
+import { DEFAULT_CONFIG, classify, createHealth, currentTier, decide, fallbackFor } from './router-core.mjs';
 
 const TABLE = [
   // [prompt, expected tier (null = keep current model)]
@@ -104,11 +104,34 @@ test('context larger than the target window picks the bigger window', () => {
   assert.equal(d2.target.provider, 'opencode-go');
 });
 
-test('current tier and opposite reviewer', () => {
+test('current tier', () => {
   assert.equal(currentTier(DEFAULT_CONFIG, GPT), 'deep');
   assert.equal(currentTier(DEFAULT_CONFIG, { ...GPT, thinking: 'xhigh' }), 'critical');
   assert.equal(currentTier(DEFAULT_CONFIG, DS), 'fast');
   assert.equal(currentTier(DEFAULT_CONFIG, { provider: 'deepseek', id: 'x' }), null);
-  assert.equal(oppositeReviewer(DS), 'openai-codex/gpt-6.2-sol:medium');
-  assert.equal(oppositeReviewer(GPT), 'opencode-go/deepseek-v4.1-flash:high');
+});
+
+test('a light keyword next to a substantive edit does not downgrade from deep', () => {
+  const cls = classify('Update the README and rewrite the parser');
+  assert.equal(cls.strong, false);
+  assert.equal(decide(cls, { current: GPT, windowOf }).target, null);
+});
+
+test('context pressure overrides keeping, also for follow-ups, counting the incoming prompt', () => {
+  const d = decide(classify('continue'), { current: GPT, windowOf, contextTokens: 450_000 });
+  assert.equal(d.target.provider, 'opencode-go', '450K > 85% of 500K');
+  const d2 = decide(classify('testni tuzat'), { current: GPT, windowOf, contextTokens: 400_000, incomingTokens: 30_000 });
+  assert.equal(d2.target.provider, 'opencode-go', '430K with the prompt > 425K');
+  assert.equal(decide(classify('continue'), { current: GPT, windowOf, contextTokens: 400_000 }).target, null);
+});
+
+test('an unfenced paste after the request does not pick the tier', () => {
+  const prompt = `bu log nima degani?\n${'2026-12-03 INFO worker ok '.repeat(60)}production data migration failed`;
+  assert.equal(classify(prompt).tier, 'fast');
+});
+
+test('fallbackFor picks a healthy, fitting tier from another provider', () => {
+  const deep = { tier: 'deep', provider: 'openai-codex', id: 'gpt-6.2-sol', thinking: 'high' };
+  assert.equal(fallbackFor(DEFAULT_CONFIG, deep, { windowOf }).provider, 'opencode-go');
+  assert.equal(fallbackFor(DEFAULT_CONFIG, deep, { windowOf, healthy: p => p !== 'opencode-go' }), null);
 });

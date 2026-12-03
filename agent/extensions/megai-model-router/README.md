@@ -17,16 +17,22 @@ Rules that keep it from getting in the way:
 - No signal and short follow-ups ("ha", "davom et", "ok") keep the current model. It moves
   up whenever a prompt needs it, and down only for a clearly light prompt (a pure question,
   summary or git/test run), because every switch costs the prompt cache.
-- Fenced code and pasted blocks are data: only the user's own words are classified.
+- Fenced code and `<pasted_content>` blocks are data, and keywords are read from the first
+  1200 characters only. Pi expands an ordinary terminal paste before extensions see it, so
+  an unfenced paste placed early in a prompt can still affect the tier.
 - If the conversation no longer fits the target model's window (85%), it picks the tier with
   the larger window (DeepSeek, 1M).
 - A provider answering 401/402/403/429 (or three 5xx in two minutes) is skipped for 10
   minutes (429 honours `retry-after`). When the running session's provider fails, it moves
   to the fallback tier after the run settles and says so.
-- It stays off when the model came from the command line (`--model`/`--provider`: Factory
-  workers, reviewers, benchmarks, delegates), inside Factory runs, with
-  `MEGAI_MODEL_ROUTER=0`, and for the rest of a session once you pick a model or thinking
-  level yourself.
+- Hard off for the whole process when the model came from the command line
+  (`--model`/`--provider`: Factory workers, reviewers, benchmarks, delegates), with
+  `MEGAI_MODEL_ROUTER=0`, or in a Factory worker; `/route` cannot turn it on there.
+  Soft off for the rest of a session once you pick a model or thinking level yourself
+  (`/route auto` resumes). No switch happens while Factory is busy, from any path.
+- A target that cannot be selected (no login, not in the registry, an error) is put in
+  cooldown and the same prompt goes to the fallback tier.
+- Context fit is checked with the incoming prompt counted, and it overrides keeping the model.
 - `/route` shows the state; `/route auto|off|fast|deep|critical` changes it.
 - Each decision is logged as metadata only (tier, rule ids, from/to; never prompt text) to
   `~/.pi/agent/logs/model-router.jsonl` (rotated at 1 MB).
@@ -34,4 +40,4 @@ Rules that keep it from getting in the way:
 Factory's `review.model: "auto"` in `factory.json` picks the reviewer from the other family
 than the writer (GPT Sol medium for a DeepSeek writer, DeepSeek high for a GPT writer).
 
-Tests: `node --test router-core.test.mjs`.
+Tests: `node --test router-core.test.mjs index.test.mjs` (index.test drives the extension with a fake Pi API); Factory's reviewer: `node --test ../megai-factory/review-auto.test.mjs`.

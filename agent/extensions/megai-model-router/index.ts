@@ -3,18 +3,20 @@ import { homedir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import type { ExtensionAPI } from '@earendil-works/pi-coding-agent';
-import { DEFAULT_CONFIG, classify, createHealth, currentTier, decide, tierTarget } from './router-core.mjs';
+import { DEFAULT_CONFIG, classify, createHealth, currentTier, decide, fallbackFor, tierTarget } from './router-core.mjs';
 
 // megai-model-router: picks the session model per prompt (see README.md).
-// Off when the model was chosen on the command line (--model/--provider: Factory
-// workers, reviewers, benchmarks, delegates), when the user picks a model with
-// /model or Ctrl+P, or with MEGAI_MODEL_ROUTER=0. `/route` shows and changes it.
+// Hard off for the whole process when the model came from the command line
+// (--model/--provider: Factory workers, reviewers, benchmarks, delegates), with
+// MEGAI_MODEL_ROUTER=0, or in a Factory preparation worker; /route cannot turn it on
+// there. Soft off after the user picks a model or thinking level (/route auto resumes).
+// Every switch path refuses while Factory is busy, because a model change pauses it.
 const TYPE = 'megai-router';
 const FACTORY_BUSY = Symbol.for('megai.factory.busy');
 const FACTORY_TEXT = /^(?:factory\b|brokandagi |brokanni kuzatib)/i;
 const LOG = join(homedir(), '.pi/agent/logs/model-router.jsonl');
 type Target = { tier: string; provider: string; id: string; thinking?: string };
-type Mode = 'auto' | 'off' | 'manual' | 'cli' | 'pinned';
+type Mode = 'auto' | 'off' | 'manual' | 'pinned';
 
 function loadConfig() {
   try {
@@ -27,8 +29,14 @@ function loadConfig() {
   }
 }
 
-function cliPinned() {
-  return process.argv.slice(2).some(a => a === '--model' || a === '--provider' || a.startsWith('--model=') || a.startsWith('--provider='));
+function hardOff(): string | null {
+  if (['0', 'off', 'false'].includes(String(process.env.MEGAI_MODEL_ROUTER ?? '').toLowerCase())) return 'MEGAI_MODEL_ROUTER=0';
+  if (process.env.MEGAI_FACTORY_PREP_WORKER === '1') return 'Factory worker';
+  const args = process.argv.slice(2);
+  if (args.some(a => a === '--model' || a === '--provider' || a.startsWith('--model=') || a.startsWith('--provider='))) {
+    return 'model given on the command line';
+  }
+  return null;
 }
 
 // Metadata only: never the prompt text.
@@ -43,41 +51,76 @@ function log(entry: Record<string, unknown>) {
 export default function (pi: ExtensionAPI) {
   const config = loadConfig();
   const health = createHealth(config);
-  const disabled = ['0', 'off', 'false'].includes(String(process.env.MEGAI_MODEL_ROUTER ?? '').toLowerCase()) ||
-    process.env.MEGAI_FACTORY_PREP_WORKER === '1';
-  let mode: Mode = disabled ? 'off' : cliPinned() ? 'cli' : 'auto';
-  let ownUntil = 0; // model/thinking events before this time are the router's own switch
+  const hard = hardOff();
+  let mode: Mode = hard ? 'off' : 'auto';
+  let applying = false;               // true only while the router itself changes model/thinking
+  let pendingModel: string | undefined;
   let last = '';
 
+  const key = (m: any) => (m ? `${m.provider}/${m.id}` : '');
   const current = (ctx: any) => ctx.model ? { provider: ctx.model.provider, id: ctx.model.id, thinking: pi.getThinkingLevel() } : undefined;
+  const factoryBusy = () => {
+    const busy = (globalThis as any)[FACTORY_BUSY];
+    try { return typeof busy === 'function' && Boolean(busy()); } catch { return true; }
+  };
+  const state = (ctx: any, incomingTokens = 0) => ({
+    current: current(ctx), contextTokens: ctx.getContextUsage?.()?.tokens ?? 0, incomingTokens,
+    windowOf: (p: string, i: string) => ctx.modelRegistry?.find(p, i)?.contextWindow,
+    healthy: (p: string) => health.healthy(p),
+  });
   const status = (ctx: any) => {
     const c = current(ctx);
     const tier = c ? currentTier(config, c) : null;
     ctx.ui?.setStatus?.(TYPE, mode === 'auto' ? `route ${tier ?? 'custom'}` : `route ${mode}`);
   };
 
-  async function apply(target: Target, ctx: any, reason: string, cause: string) {
+  async function trySwitch(target: Target, ctx: any): Promise<'ok' | 'missing' | 'noauth' | 'error'> {
     const model = ctx.modelRegistry?.find(target.provider, target.id);
+    if (!model) return 'missing';
     const from = current(ctx);
-    if (!model) {
-      log({ cause, applied: false, error: 'model not in registry', to: `${target.provider}/${target.id}` });
-      ctx.ui?.notify?.(`Router: ${target.provider}/${target.id} is not available; kept ${from?.provider}/${from?.id}.`, 'warning');
+    applying = true;
+    try {
+      if (!from || key(from) !== key(target)) {
+        pendingModel = key(target);
+        let ok = false;
+        try { ok = await pi.setModel(model); } catch { return 'error'; }
+        if (!ok) return 'noauth';
+      }
+      if (target.thinking) pi.setThinkingLevel(target.thinking as any);
+      return 'ok';
+    } finally {
+      await new Promise(resolve => setImmediate(resolve)); // let Pi deliver the events of this switch
+      applying = false;
+      pendingModel = undefined;
+    }
+  }
+
+  // The one switch boundary: hard-off, Factory busy and unavailable targets are handled here.
+  async function apply(target: Target, ctx: any, reason: string, cause: string, incomingTokens = 0) {
+    const from = current(ctx);
+    if (hard) return false;
+    if (factoryBusy()) {
+      log({ cause, applied: false, reason: 'Factory busy', to: key(target) });
+      if (cause === 'command') ctx.ui?.notify?.('Router: Factory is working; the model stays until it is idle.', 'warning');
       return false;
     }
-    ownUntil = Date.now() + 2000;
-    if (!from || from.provider !== target.provider || from.id !== target.id) {
-      if (!(await pi.setModel(model))) {
-        health.record(target.provider, 401);
-        log({ cause, applied: false, error: 'no auth', to: `${target.provider}/${target.id}` });
-        ctx.ui?.notify?.(`Router: no login for ${target.provider}; kept ${from?.provider}/${from?.id}.`, 'warning');
+    let result = await trySwitch(target, ctx);
+    if (result !== 'ok') {
+      health.markDown(target.provider);
+      log({ cause, applied: false, error: result, to: key(target) });
+      const alt = fallbackFor(config, target, state(ctx, incomingTokens));
+      if (alt && (await trySwitch(alt, ctx)) === 'ok') {
+        reason = `${reason}; ${key(target)} ${result} -> ${alt.tier}`;
+        target = alt;
+        result = 'ok';
+      } else {
+        ctx.ui?.notify?.(`Router: ${key(target)} is not available (${result}); kept ${key(from)}.`, 'warning');
         return false;
       }
     }
-    if (target.thinking) pi.setThinkingLevel(target.thinking as any);
-    ownUntil = Date.now() + 2000;
     const to = current(ctx);
-    last = `${target.tier} → ${to?.provider}/${to?.id}:${to?.thinking} (${reason})`;
-    log({ cause, applied: true, tier: target.tier, reason, from: from && `${from.provider}/${from.id}:${from.thinking}`, to: to && `${to.provider}/${to.id}:${to.thinking}` });
+    last = `${target.tier} → ${key(to)}:${to?.thinking} (${reason})`;
+    log({ cause, applied: true, tier: target.tier, reason, from: from && `${key(from)}:${from.thinking}`, to: to && `${key(to)}:${to.thinking}` });
     ctx.ui?.notify?.(`Router: ${last}`, 'info');
     status(ctx);
     return true;
@@ -87,23 +130,17 @@ export default function (pi: ExtensionAPI) {
 
   pi.on('input', async (event: any, ctx: any) => {
     try {
-      if (mode !== 'auto' || event.source === 'extension' || event.streamingBehavior) return;
-      const busy = (globalThis as any)[FACTORY_BUSY];
-      if (typeof busy === 'function' && busy()) return;
+      if (hard || mode !== 'auto' || event.source === 'extension' || event.streamingBehavior || factoryBusy()) return;
       const text = String(event.text ?? '');
       if (FACTORY_TEXT.test(text.trim())) return;
       const cls = classify(text, config);
-      const usage = ctx.getContextUsage?.();
-      const d = decide(cls, {
-        current: current(ctx), contextTokens: usage?.tokens ?? 0,
-        windowOf: (p: string, i: string) => ctx.modelRegistry?.find(p, i)?.contextWindow,
-        healthy: (p: string) => health.healthy(p),
-      }, config);
+      const incoming = Math.ceil(text.length / 4);
+      const d = decide(cls, state(ctx, incoming), config);
       if (!d.target) {
         log({ cause: 'prompt', applied: false, tier: cls.tier, reasons: cls.reasons, reason: d.reason });
         return;
       }
-      await apply(d.target, ctx, d.reason, 'prompt');
+      await apply(d.target, ctx, d.reason, 'prompt', incoming);
     } catch {
       return; // fail open: the prompt runs on the current model
     }
@@ -120,43 +157,52 @@ export default function (pi: ExtensionAPI) {
   // A failing provider: move this session to the fallback tier once the run settles.
   pi.on('agent_settled', async (_event: any, ctx: any) => {
     try {
-      if (mode !== 'auto') return;
+      if (hard || mode !== 'auto') return;
       const c = current(ctx);
       if (!c || health.healthy(c.provider)) return;
       const tier = currentTier(config, c) ?? 'deep';
-      const alt = tierTarget(config, config.fallback?.[tier]);
-      if (!alt || !health.healthy(alt.provider) || alt.provider === c.provider) return;
+      const alt = fallbackFor(config, tierTarget(config, tier)!, state(ctx));
+      if (!alt || alt.provider === c.provider) return;
       if (await apply(alt, ctx, `${c.provider} failing`, 'fallback')) {
-        ctx.ui?.notify?.(`Router: ${c.provider} is failing (quota, auth or outage); this session now uses ${alt.provider}/${alt.id}. Send your last message again if it did not finish.`, 'warning');
+        ctx.ui?.notify?.(`Router: ${c.provider} is failing (quota, auth or outage); this session now uses ${key(alt)}. Send your last message again if it did not finish.`, 'warning');
       }
     } catch { /* never block settling */ }
   });
 
   const manual = (ctx: any) => {
-    if (Date.now() < ownUntil || mode !== 'auto') return;
+    if (hard || (mode !== 'auto' && mode !== 'pinned')) return;
     mode = 'manual';
     log({ cause: 'manual', applied: false, reason: 'user picked a model or thinking level' });
     ctx.ui?.notify?.('Router: you picked the model yourself, so automatic routing is off for this session (/route auto turns it back on).', 'info');
     status(ctx);
   };
-  pi.on('model_select', (_event: any, ctx: any) => manual(ctx));
-  pi.on('thinking_level_select', (_event: any, ctx: any) => manual(ctx));
+  pi.on('model_select', (event: any, ctx: any) => {
+    if (applying && (!pendingModel || key(event?.model) === pendingModel)) return;
+    manual(ctx);
+  });
+  pi.on('thinking_level_select', (_event: any, ctx: any) => {
+    if (applying) return; // the router's own setThinkingLevel or the clamp after its setModel
+    manual(ctx);
+  });
 
   pi.registerCommand('route', {
     description: 'Model router: status | auto | off | fast | deep | critical',
     handler: async (args: string, ctx: any) => {
       const arg = String(args ?? '').trim().toLowerCase();
+      const c = current(ctx);
+      if (hard && arg && arg !== 'status') {
+        ctx.ui.notify(`Router: disabled for this process (${hard}); /route cannot change the model here.`, 'warning');
+        return;
+      }
       if (arg === 'auto') { mode = 'auto'; ctx.ui.notify('Router: automatic routing on.', 'info'); status(ctx); return; }
       if (arg === 'off') { mode = 'off'; ctx.ui.notify('Router: off; the model stays as it is.', 'info'); status(ctx); return; }
-      if (config.tiers[arg]) {
-        mode = 'auto';
+      if ((config.tiers as any)[arg]) {
         if (await apply(tierTarget(config, arg)!, ctx, 'pinned by /route', 'command')) mode = 'pinned';
         status(ctx);
         return;
       }
-      const c = current(ctx);
       const tiers = Object.entries(config.tiers).map(([k, v]: [string, any]) => `${k}=${v.model}:${v.thinking}`).join(', ');
-      ctx.ui.notify(`Router ${mode}; now ${c?.provider}/${c?.id}:${c?.thinking}; tiers ${tiers}; last: ${last || 'none'}`, 'info');
+      ctx.ui.notify(`Router ${hard ? `off (${hard})` : mode}; now ${key(c)}:${c?.thinking}; tiers ${tiers}; last: ${last || 'none'}`, 'info');
     },
   });
 }
