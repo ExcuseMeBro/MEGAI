@@ -177,6 +177,7 @@ test('stream failures map to the status they stand for; other errors do not coun
   assert.equal(streamErrorStatus('Codex error: invalid_api_key'), 401);
   assert.equal(streamErrorStatus('Codex error: server_error'), 503);
   assert.equal(streamErrorStatus('Codex error: insufficient_quota'), 429);
+  assert.equal(streamErrorStatus('Codex error: usage_limit_reached'), 429, 'structured code, no prose match');
   assert.equal(streamErrorStatus('context length exceeded'), 0);
   assert.equal(streamErrorStatus(undefined), 0);
 });

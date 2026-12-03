@@ -20,11 +20,12 @@ writeFileSync(join(PROJECT, '.pi/prompts/rep.md'), 'Check: $1\n'.repeat(15)); //
 writeFileSync(join(PROJECT, '.pi/prompts/args.md'), 'Check: ${ARGUMENTS:-none}\n'.repeat(15));
 writeFileSync(join(PROJECT, '.pi/prompts/hidden.md'), 'x'.repeat(200_000)); // on disk, but Pi did not load it (untrusted)
 execFileSync('mkfifo', [join(PROJECT, '.pi/prompts/pipe.md')]);
+writeFileSync(join(PROJECT, '.pi/prompts/odd.md'), '${1-' + ' $1'.repeat(15) + ' }'); // not a Pi form: every $1 still expands
 const prompt = (name, path, source = 'prompt') => ({ name, source, sourceInfo: { path, source: 'local', scope: 'project', origin: 'top-level' } });
 // What pi.getCommands() lists: only templates Pi loaded.
 const COMMANDS = [
   prompt('big', join(process.env.HOME, '.pi/agent/prompts/big.md')),
-  ...['proj', 'rep', 'args', 'pipe'].map(n => prompt(n, join(PROJECT, `.pi/prompts/${n}.md`))),
+  ...['proj', 'rep', 'args', 'pipe', 'odd', 'gone'].map(n => prompt(n, join(PROJECT, `.pi/prompts/${n}.md`))), // gone.md: loaded, then deleted
 ];
 const { default: router } = await import('./index.ts');
 const BUSY = Symbol.for('megai.factory.busy');
@@ -328,7 +329,7 @@ test('a manual thinking pick while a clamping switch is pending is not taken for
 });
 
 test('a template that repeats its argument counts every copy toward the fit', async () => {
-  for (const name of ['rep', 'args']) {
+  for (const name of ['rep', 'args', 'odd']) {
     const h = harness({ cwd: PROJECT });
     await h.prompt("payment webhook qo'sh");
     h.st.tokens = 390_000;
@@ -380,4 +381,39 @@ test('an HTTP 429 and its final stream error are charged once (Retry-After kept)
     await h.prompt("payment webhook qo'sh");
     assert.equal(h.st.model.provider, 'openai-codex', 'eligible again after Retry-After, not 10 minutes');
   } finally { Date.now = realNow; }
+});
+
+test('a loaded template whose file is gone is budgeted, not counted as empty', async () => {
+  const h = harness({ cwd: PROJECT });
+  await h.prompt("payment webhook qo'sh");
+  h.st.tokens = 410_000;
+  await h.prompt('/gone');
+  assert.equal(h.st.model.provider, 'opencode-go');
+});
+
+test('after an HTTP retry succeeds, a stream auth error still counts', async () => {
+  const h = harness();
+  await h.prompt("payment webhook qo'sh");
+  await h.emit('before_provider_request', {});
+  await h.emit('after_provider_response', { status: 503, headers: {} });
+  await h.emit('after_provider_response', { status: 200, headers: {} });
+  await h.emit('message_end', { message: { role: 'assistant', provider: 'openai-codex', stopReason: 'error', errorMessage: 'Codex error: invalid_api_key' } });
+  await h.emit('agent_settled', {});
+  assert.equal(h.st.model.provider, 'opencode-go');
+});
+
+test('a second thinking pick made during the restoration wins', async () => {
+  const gates = [deferred(), deferred()];
+  let calls = 0;
+  const h = harness({ setModel: () => (calls++ < 2 ? gates[calls - 1].promise : true) });
+  const pending = h.prompt("payment webhook qo'sh");
+  await new Promise(r => setImmediate(r));
+  await h.userPick({ provider: 'openai-codex', id: 'gpt-6.1-terra' });
+  h.st.thinking = 'low'; await h.emit('thinking_level_select', { level: 'low' });
+  gates[0].resolve(true);
+  await new Promise(r => setImmediate(r));
+  h.st.thinking = 'max'; await h.emit('thinking_level_select', { level: 'max' });
+  gates[1].resolve(true);
+  await pending;
+  assert.equal(h.st.thinking, 'max');
 });

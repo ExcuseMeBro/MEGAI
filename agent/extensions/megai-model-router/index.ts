@@ -44,9 +44,10 @@ function hardOff(): string | null {
 // Prompt templates and skill commands expand after the input hook; count their size too.
 // The file comes from Pi's own command list (only templates Pi loaded, trusted project ones included).
 const MAX_TEMPLATE_READ = 1_000_000;
+const UNREADABLE_EXPANSION_CHARS = 80_000; // ~20K tokens for a loaded template whose file cannot be read now
 const OVERSIZED_COPIES = 16; // substitutions assumed in a template too big to inspect
 // Pi's substitutions: $1, $@, $ARGUMENTS and ${1:-x}, ${@:N}, ${ARGUMENTS:-x} ...
-const SUBSTITUTION = /\$(?:\d+|@|ARGUMENTS)|\$\{(?:\d+|@|ARGUMENTS)[^}]*\}/g;
+const SUBSTITUTION = /\$\{(?:\d+|@|ARGUMENTS)(?::-[^}]*|:\d+(?::\d+)?)?\}|\$(?:\d+|@|ARGUMENTS)/g; // exact forms only
 
 // A regular file only (never a FIFO or device that could block the event loop), at most `limit` bytes.
 function readRegular(file: string, limit: number): { size: number; text?: string } | null {
@@ -74,7 +75,7 @@ function expansionChars(text: string, commands: any[]) {
   if (!file) return 0; // an extension command or plain text: nothing expands
   const args = text.trim().length - m[0].length;
   const info = readRegular(file, command.source === 'skill' ? 0 : MAX_TEMPLATE_READ);
-  if (!info) return 0;
+  if (!info) return UNREADABLE_EXPANSION_CHARS; // Pi may still expand its cached copy
   if (command.source === 'skill') return info.size; // a skill appends the arguments once (already counted)
   // Each substitution may repeat the whole argument text.
   const copies = info.text === undefined ? OVERSIZED_COPIES : (info.text.match(SUBSTITUTION)?.length ?? 0);
@@ -152,12 +153,13 @@ export default function (pi: ExtensionAPI) {
       }
       if (own.external) {
         // The user picked during the switch: their choice wins over whatever the switch did (landed or failed).
-        const userModel = own.userModel, userThinking = own.userThinking;
+        const userModel = own.userModel;
         // Restore the latest pick; a newer pick made during a restoration is restored next (bounded).
         for (let tries = 0, pick = userModel; pick && tries < 3 && key(current(ctx)) !== key(pick); tries++, pick = own.userModel) {
           own.model = key(pick); own.phase = 'model'; own.clamps = 1;
           try { await pi.setModel(pick); } catch { /* keep */ }
         }
+        const userThinking = own.userThinking; // read after the awaits: the latest pick
         if (userThinking && pi.getThinkingLevel() !== userThinking) { own.phase = 'thinking'; own.thinking = userThinking; pi.setThinkingLevel(userThinking as any); }
         return 'manual';
       }
@@ -249,7 +251,7 @@ export default function (pi: ExtensionAPI) {
   pi.on('after_provider_response', (event: any, ctx: any) => {
     const provider = requestProvider ?? ctx.model?.provider; // the provider that sent this request
     requestProvider = undefined;
-    if (!(event.status >= 400)) return; // success counts when the answer completes (message_end)
+    if (!(event.status >= 400)) { httpFailed = false; return; } // a retry got through; success counts at message_end
     httpFailed = true;
     const retry = Number(event.headers?.['retry-after']);
     if (health.record(provider, event.status, Number.isFinite(retry) ? retry : 0)) {

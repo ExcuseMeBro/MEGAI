@@ -197,6 +197,7 @@ export default function factory(pi: ExtensionAPI) {
   let run: Run | undefined;
   let startup: Promise<void> | undefined;
   let startingParallel = false;
+  let writerFixed = false; // the starting run has read its writer model
   let watch: Watch | undefined;
   // megai-model-router reads this and never switches models while Factory is working.
   (globalThis as any)[Symbol.for('megai.factory.busy')] = () => Boolean(run || starting || startingParallel || watch);
@@ -637,6 +638,7 @@ export default function factory(pi: ExtensionAPI) {
       const bound = await repository(ctx.cwd, CONFIG_DIR_NAME, target.project);
       const config = await reviewConfig(getAgentDir());
       const writer = { provider: ctx.model.provider, id: ctx.model.id, thinking: pi.getThinkingLevel() };
+      writerFixed = true;
       const review = config.enabled ? { config, model: reviewerModel(config, writer), gate: { label: `Factory ${bound.project}`, approved: [] as string[] }, writerFamily: modelFamily(writer) } : undefined;
       controller.signal.throwIfAborted();
       const localUnlock = await lock(getAgentDir(), bound.project);
@@ -673,6 +675,11 @@ export default function factory(pi: ExtensionAPI) {
         result = report('busy', 'Session changed while preparing the queue; no task started.');
         return result;
       }
+      // A writer picked from the reviewer's family while the queue was read would review itself.
+      if (review?.config.model === 'auto' && (!ctx.model || modelFamily(ctx.model) !== review.writerFamily)) {
+        result = report('busy', 'The model changed family while Factory was starting; no task started. Run /factory again.');
+        return result;
+      }
       run = active;
       if (!active.parallel) status(ctx, `Factory ${key(active)} · ${active.pending.length} queued`);
       // Start through the native custom-message path so both entry points share one run.
@@ -687,6 +694,7 @@ export default function factory(pi: ExtensionAPI) {
     } finally {
       if (active && run !== active) { clearGate(active.review?.gate); clearRegression(active.regression); status(ctx); await release(active, ctx); }
       starting = undefined;
+      writerFixed = false;
     }
     if (errorMessage && !controller.signal.aborted) result = report(preparing ? 'failed' : 'error', errorMessage);
     return result;
@@ -829,7 +837,7 @@ export default function factory(pi: ExtensionAPI) {
     if (watch) stopWatch(ctx, 'Watch stopped: a prompt is waiting for you; run /factory watch to resume.');
   });
   const pauseOnModelChange = (event?: any, ctx?: ExtensionContext) => {
-    if (startingParallel) starting?.abort();
+    if (startingParallel && writerFixed) starting?.abort(); // before capture the new model is simply used
     if (run?.parallel) { run.cancelled.abort(); return; }
     // Serial "auto" review is chosen from the start writer's family; a writer from that reviewer's
     // family would review itself, so the run stops before its next review instead.
