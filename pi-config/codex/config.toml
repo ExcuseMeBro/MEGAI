@@ -1,6 +1,6 @@
 # MEGAI: gpt-5.6-terra at xhigh (ChatGPT free plan has no sol models since 2026-11-26, megai#1605), no approvals, no sandbox (use in git repos)
-model = "gpt-5.6-terra"
-model_reasoning_effort = "xhigh"
+model = "gpt-6.1-terra"
+model_reasoning_effort = "low"
 plan_mode_reasoning_effort = "xhigh"
 approval_policy = "never"
 sandbox_mode = "danger-full-access"
@@ -15,8 +15,14 @@ trust_level = "trusted"
 [projects."__HOME__/PROJECTS/1mart-be"]
 trust_level = "trusted"
 
+[projects."__HOME__/PROJECTS/MEGAI"]
+trust_level = "trusted"
+
 [tui]
 screen_reader_detection_done = true
+
+[tui.model_availability_nux]
+"gpt-6.1-sol" = 1
 
 [mcp_servers.brokan]
 command = "__HOME__/.local/bin/brokan"
@@ -79,6 +85,9 @@ endpoint = "http://127.0.0.1:4317"
 
 [features]
 code_mode = true
+
+[notice.model_migrations]
+"gpt-5.6-terra" = "gpt-6.1-terra"
 
 [mcp_servers.beacon]
 command = "/opt/homebrew/bin/beacon"

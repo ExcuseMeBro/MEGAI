@@ -5,10 +5,10 @@
 
 | | |
 |---|---|
-| 🧠 Default model | `opencode-go/deepseek-v4.1-flash` (`high` thinking), the only model in `enabledModels` |
+| 🧠 Default model | `opencode-go/deepseek-v4.1-flash` (`high` thinking) at startup; `enabledModels` also holds `openai-codex/gpt-6.2-sol` and `openai-codex/gpt-6.1-terra` (ChatGPT Pro, restored 2026-12-03) |
 | 💭 Thinking | `high` by default (`modelThinkingLevels` still holds the unused `xhigh` entry for gpt-6.1-sol) |
 | 🎨 UI work | one required read, **`designer-me`** (~1.9k tokens): our models' design gaps, the project's taste kit in `design/reference/`, and a table that loads at most one or two specialists by path; `break-ui`/`fix-layout-shift` run automatically |
-| 🤖 Codex CLI | `codex/` → `~/.codex`: gpt-5.6-terra `xhigh` (the ChatGPT plan has no sol models since 2026-11-26), compact at 217k, no approvals, full-access sandbox, same quality and design rules |
+| 🤖 Codex CLI | `codex/` → `~/.codex`: `gpt-6.1-terra` at `low` (picked in Codex after the ChatGPT Pro plan came back on 2026-12-03), compact at 217k, no approvals, full-access sandbox, same quality and design rules |
 | 🐍 Main tool | `ipython`, Unharnessed's persistent Python REPL |
 | 🛡️ Safety | every ipython cell passes through `megai-action-boundary` (also a `PreToolUse` hook in Claude Code and Codex); `megai-test-guard` blocks weakening dev pushes |
 | ✅ Verification | "done" is a claim: pass/fail criteria first, a root `CHECKS.md` per project (one line per mistake caught once), an independent read-only checker that reads `CHECKS.md` and defaults to no, proof on every pass plus a `NOT CHECKED:` line, `KEY ASSUMPTIONS:` (money, personal data, user data, user-facing flows) listed first, 3 rounds max. Same rules in Pi, Codex and Claude Code |
@@ -18,7 +18,18 @@
 | 🧩 Contents | 12 extensions · 118 skills · 5 prompts (4 enabled: mdev, prdev, grill, stretch) · 5 MCP servers · 0 custom providers · 1 local package |
 | 🌱 History | one commit per snapshot on `pi` |
 
-## 🆕 What changed (snapshot 2026-12-03, /stretch prompt)
+## 🆕 What changed (snapshot 2026-12-03, ChatGPT Pro is back)
+
+megai#1620. The ChatGPT plan that lapsed on 2026-11-26 (megai#1605) is active again as Pro.
+
+| | Change |
+|---|---|
+| 🔑 | **Logged in on both machines**: on the Mac, Pi `openai-codex` and Codex were logged in again. On the worker, Pi's stale `openai-codex` token refreshed itself, and Codex had already been logged in. Each machine keeps its own token family, so their refreshes don't invalidate each other. Checked with one echo call each: Mac Pi `gpt-6.2-sol`, worker Pi `gpt-6.2-sol`, worker Codex `gpt-5.6-terra` |
+| 🧭 | **Model routing** (`AGENTS.md`, synced to Claude Code, Codex and the worker's Pi): real implementation lanes use `openai-codex/gpt-6.2-sol` at `high`. Light lanes, and any lane where `openai-codex` fails, use `opencode-go/deepseek-v4.1-flash`. The id is `openai-codex/...`; the old `openai/...` provider has no subscription |
+| ⚙️ | `enabledModels` adds `openai-codex/gpt-6.2-sol` and `openai-codex/gpt-6.1-terra`. The startup default and thinking level are unchanged, and the Factory reviewer stays on deepseek |
+| 🤖 | Codex CLI on the Mac: `gpt-6.1-terra` at `low` (chosen in Codex's model migration prompt), and MEGAI is trusted |
+
+## Earlier: snapshot 2026-12-03, /stretch prompt
 
 megai#1619. From @poteto's "your prompts should feel a little delusional" and @mjtechguy's result with it (190x faster, 74% less Go, accuracy 1.000 on a labelled corpus). Their gain came from a bold goal checked against a benchmark and a corpus, so the prompt makes those two steps mandatory. The global rules ("smallest complete change") are unchanged.
 
