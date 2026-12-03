@@ -15,6 +15,7 @@ writeFileSync(join(process.env.HOME, '.pi/agent/settings.json'), JSON.stringify(
 const PROJECT = mkdtempSync(join(tmpdir(), 'router-project-'));
 mkdirSync(join(PROJECT, '.pi/prompts'), { recursive: true });
 writeFileSync(join(PROJECT, '.pi/prompts/proj.md'), 'x'.repeat(200_000));
+writeFileSync(join(PROJECT, '.pi/prompts/rep.md'), 'Check: $1\n'.repeat(15)); // short template that repeats its argument
 const { default: router } = await import('./index.ts');
 const BUSY = Symbol.for('megai.factory.busy');
 const SWITCHING = Symbol.for('megai.router.switching');
@@ -79,6 +80,8 @@ test('routes deep work to GPT and light questions back to DeepSeek', async () =>
 });
 
 for (const [name, opts] of [['CLI --model', { argv: ['--model', 'opencode-go/deepseek-v4.1-flash'] }],
+  ['CLI --models', { argv: ['--models', 'opencode-go/deepseek-v4.1-flash'] }],
+  ['CLI --models=', { argv: ['--models=opencode-go/*'] }],
   ['MEGAI_MODEL_ROUTER=0', { env: { MEGAI_MODEL_ROUTER: '0' } }],
   ['Factory worker', { env: { MEGAI_FACTORY_PREP_WORKER: '1' } }]]) {
   test(`${name}: hard off, and /route cannot turn it on`, async () => {
@@ -185,7 +188,8 @@ test('a prompt while a run is active is not routed', async () => {
 test('a provider that recovers before settling keeps the session', async () => {
   const h = harness();
   await h.prompt("payment webhook qo'sh");
-  for (const status of [503, 502, 500, 200]) await h.emit('after_provider_response', { status, headers: {} });
+  for (const status of [503, 502, 500]) await h.emit('after_provider_response', { status, headers: {} });
+  await h.emit('message_end', { message: { role: 'assistant', provider: 'openai-codex', stopReason: 'stop' } }); // a completed answer
   await h.emit('agent_settled', {});
   assert.equal(h.st.model.provider, 'openai-codex');
 });
@@ -272,4 +276,53 @@ test('project prompt templates and unknown commands count toward the context fit
   h2.st.tokens = 410_000;
   await h2.prompt('/from-some-package');
   assert.equal(h2.st.model.provider, 'opencode-go', 'unknown command budgeted at ~20K');
+});
+
+test('a failed switch (false or throw) never overrides a model picked meanwhile', async () => {
+  for (const fail of [() => false, () => { throw new Error('auth'); }]) {
+    const gate = deferred();
+    const h = harness({ setModel: async m => (m.id === 'gpt-6.2-sol' ? (await gate.promise, fail()) : true) });
+    const pending = h.prompt("payment webhook qo'sh");
+    await new Promise(r => setImmediate(r));
+    await h.userPick({ provider: 'openai-codex', id: 'gpt-6.1-terra' });
+    gate.resolve();
+    await pending;
+    assert.equal(`${h.st.model.provider}/${h.st.model.id}`, 'openai-codex/gpt-6.1-terra', 'no fallback to DeepSeek');
+    await h.prompt('auth qanday ishlaydi?');
+    assert.equal(h.st.model.id, 'gpt-6.1-terra', 'routing is manual now');
+  }
+});
+
+test('a quota error inside the stream moves the settled session to the fallback', async () => {
+  const h = harness();
+  await h.prompt("payment webhook qo'sh");
+  await h.emit('after_provider_response', { status: 200, headers: {} });
+  await h.emit('message_end', { message: { role: 'assistant', provider: 'openai-codex', stopReason: 'error', errorMessage: 'You have hit your ChatGPT usage limit' } });
+  await h.emit('agent_settled', {});
+  assert.equal(h.st.model.provider, 'opencode-go');
+  await h.prompt("payment webhook qo'sh");
+  assert.equal(h.st.model.provider, 'opencode-go', 'the following prompt does not retry GPT');
+});
+
+test('a manual thinking pick while a clamping switch is pending is not taken for the clamp', async () => {
+  const gate = deferred();
+  const h = harness({ setModel: () => gate.promise, model: { provider: 'openai-codex', id: 'gpt-6.2-sol' }, thinking: 'xhigh' });
+  await h.route('auto');
+  const pending = h.prompt('auth qanday ishlaydi?'); // GPT xhigh -> DeepSeek: Pi will clamp to high
+  await new Promise(r => setImmediate(r));
+  h.st.thinking = 'low';
+  await h.emit('thinking_level_select', { level: 'low' });
+  gate.resolve(true);
+  await pending;
+  assert.equal(h.st.thinking, 'low', 'the user level survives');
+  await h.prompt("payment webhook qo'sh");
+  assert.equal(h.st.model.provider, 'opencode-go', 'routing is manual now');
+});
+
+test('a template that repeats its argument counts every copy toward the fit', async () => {
+  const h = harness({ cwd: PROJECT });
+  await h.prompt("payment webhook qo'sh");
+  h.st.tokens = 390_000;
+  await h.prompt(`/rep ${'a'.repeat(40_000)}`); // 10K tokens x 15 copies
+  assert.equal(h.st.model.provider, 'opencode-go');
 });

@@ -10,6 +10,7 @@ import { join } from 'node:path';
 import { WORKER_ENV, deliveryReceipt, latestDev, parallelCount, prepared, runWorker, verifyDelivery, worktree, type Candidate, type ModelChoice } from './parallel.ts';
 import { candidateAt, goalText, patchId, readyReceipt, reviewConfig, reviewLine, reviewerModel, runReview, setGate, clearGate, verifyDevAdvance,
   type Gate, type ReviewConfig, type ReviewResult } from './review.ts';
+import { untilSettledOrAborted } from './router-wait.ts';
 
 const TYPE = 'megai-factory';
 const MAX_RETRIES = 3;
@@ -197,6 +198,7 @@ export default function factory(pi: ExtensionAPI) {
   let run: Run | undefined;
   let startup: Promise<void> | undefined;
   let startingParallel = false;
+  let writerFixed = false;
   let watch: Watch | undefined;
   // megai-model-router reads this and never switches models while Factory is working.
   (globalThis as any)[Symbol.for('megai.factory.busy')] = () => Boolean(run || starting || startingParallel || watch);
@@ -632,12 +634,13 @@ export default function factory(pi: ExtensionAPI) {
       // megai-model-router: a model switch already in flight lands before the writer model is read;
       // `starting` is set first, so /factory stop cancels this wait and the router starts no new switch.
       const routing = (globalThis as any)[Symbol.for('megai.router.switching')];
-      if (routing && typeof routing.then === 'function') { await routing; controller.signal.throwIfAborted(); }
+      if (routing && typeof routing.then === 'function') await untilSettledOrAborted(routing, controller.signal);
       const width = parallelCount(args.trim());
       const target = selection(width ? '' : args);
       const bound = await repository(ctx.cwd, CONFIG_DIR_NAME, target.project);
       const config = await reviewConfig(getAgentDir());
       const writer = { provider: ctx.model.provider, id: ctx.model.id, thinking: pi.getThinkingLevel() };
+      writerFixed = true; // from here a model change pauses a parallel start (not the router switch awaited above)
       const review = config.enabled ? { config, model: reviewerModel(config, writer), gate: { label: `Factory ${bound.project}`, approved: [] as string[] } } : undefined;
       controller.signal.throwIfAborted();
       const localUnlock = await lock(getAgentDir(), bound.project);
@@ -688,6 +691,7 @@ export default function factory(pi: ExtensionAPI) {
     } finally {
       if (active && run !== active) { clearGate(active.review?.gate); clearRegression(active.regression); status(ctx); await release(active, ctx); }
       starting = undefined;
+      writerFixed = false;
     }
     if (errorMessage && !controller.signal.aborted) result = report(preparing ? 'failed' : 'error', errorMessage);
     return result;
@@ -829,9 +833,14 @@ export default function factory(pi: ExtensionAPI) {
     run?.cancelled.abort();
     if (watch) stopWatch(ctx, 'Watch stopped: a prompt is waiting for you; run /factory watch to resume.');
   });
-  const pauseOnModelChange = () => {
-    if (startingParallel) starting?.abort();
-    if (run?.parallel) run.cancelled.abort();
+  const pauseOnModelChange = (event?: any) => {
+    if (startingParallel && writerFixed) starting?.abort();
+    if (run?.parallel) { run.cancelled.abort(); return; }
+    // A serial run keeps going on the newly picked writer: "auto" review follows its family.
+    const review = run?.review;
+    if (review?.config.model === 'auto' && event?.model?.provider) {
+      review.model = reviewerModel(review.config, { provider: event.model.provider, id: event.model.id, thinking: pi.getThinkingLevel() });
+    }
   };
   pi.on('model_select', pauseOnModelChange);
   pi.on('thinking_level_select', pauseOnModelChange);

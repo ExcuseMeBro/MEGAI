@@ -3,7 +3,7 @@ import { homedir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import type { ExtensionAPI } from '@earendil-works/pi-coding-agent';
-import { classify, createHealth, currentTier, decide, fallbackFor, tierTarget, validateConfig } from './router-core.mjs';
+import { classify, createHealth, streamErrorStatus, currentTier, decide, fallbackFor, tierTarget, validateConfig } from './router-core.mjs';
 
 // megai-model-router: picks the session model per prompt (see README.md).
 // Hard off for the whole process when the model came from the command line
@@ -35,7 +35,7 @@ function hardOff(): string | null {
   if (['0', 'off', 'false'].includes(String(process.env.MEGAI_MODEL_ROUTER ?? '').toLowerCase())) return 'MEGAI_MODEL_ROUTER=0';
   if (process.env.MEGAI_FACTORY_PREP_WORKER === '1') return 'Factory worker';
   const args = process.argv.slice(2);
-  if (args.some(a => a === '--model' || a === '--provider' || a.startsWith('--model=') || a.startsWith('--provider='))) {
+  if (args.some(a => /^--(?:model|models|provider)(?:=|$)/.test(a))) {
     return 'model given on the command line';
   }
   return null;
@@ -48,12 +48,20 @@ function expansionChars(text: string, cwd?: string) {
   const m = /^\/(skill:)?([a-z0-9][a-z0-9_-]*)\b/i.exec(text.trim());
   if (!m) return 0;
   const rel = m[1] ? join('skills', m[2], 'SKILL.md') : join('prompts', `${m[2]}.md`);
+  const args = text.trim().length - m[0].length;
   for (const base of [cwd && join(cwd, '.pi'), AGENT]) {
     if (!base) continue;
-    try { return statSync(join(base, rel)).size; } catch { /* next */ }
+    const file = join(base, rel);
+    let size: number;
+    try { size = statSync(file).size; } catch { continue; }
+    if (m[1] || size > MAX_TEMPLATE_READ) return size; // a skill appends the arguments once (already counted)
+    // Each $1, $@, $ARGUMENTS or ${...} may repeat the arguments: budget the whole argument text per substitution.
+    try { return size + args * (readFileSync(file, 'utf8').match(SUBSTITUTION)?.length ?? 0); } catch { return size; }
   }
   return UNKNOWN_EXPANSION_CHARS;
 }
+const MAX_TEMPLATE_READ = 1_000_000;
+const SUBSTITUTION = /\$(?:\d+|@|ARGUMENTS|\{(?:\d+|@)[^}]*\})/g;
 
 // Pi's saved per-model thinking levels: switching to such a model sets that level itself.
 function savedThinking(): Record<string, string> {
@@ -117,14 +125,18 @@ export default function (pi: ExtensionAPI) {
       if (!from || key(from) !== key(target)) {
         own.clamps = clamp ? 1 : 0;
         own.saved = savedThinking()[key(target)];
-        let ok = false;
-        try { ok = await pi.setModel(model); } catch { return 'error'; }
-        if (!ok) return 'noauth';
+        let ok = false, failed = false;
+        try { ok = await pi.setModel(model); } catch { failed = true; }
+        if (!own.external && failed) return 'error';
+        if (!own.external && !ok) return 'noauth';
       }
       if (own.external) {
-        // The user picked during the switch: their choice wins over the commit that just landed.
+        // The user picked during the switch: their choice wins over whatever the switch did (landed or failed).
         const userModel = own.userModel, userThinking = own.userThinking;
-        if (userModel) { own.model = key(userModel); own.phase = 'model'; own.clamps = 1; try { await pi.setModel(userModel); } catch { /* keep */ } }
+        if (userModel && key(current(ctx)) !== key(userModel)) {
+          own.model = key(userModel); own.phase = 'model'; own.clamps = 1;
+          try { await pi.setModel(userModel); } catch { /* keep */ }
+        }
         if (userThinking && pi.getThinkingLevel() !== userThinking) { own.phase = 'thinking'; own.thinking = userThinking; pi.setThinkingLevel(userThinking as any); }
         return 'manual';
       }
@@ -216,9 +228,22 @@ export default function (pi: ExtensionAPI) {
   pi.on('after_provider_response', (event: any, ctx: any) => {
     const provider = requestProvider ?? ctx.model?.provider; // the provider that sent this request
     requestProvider = undefined;
+    if (!(event.status >= 400)) return; // success counts when the answer completes (message_end)
     const retry = Number(event.headers?.['retry-after']);
     if (health.record(provider, event.status, Number.isFinite(retry) ? retry : 0)) {
       log({ cause: 'health', provider, status: event.status, healthy: false });
+    }
+  });
+  // WebSocket and SSE transports report quota/auth/outage in the stream, after an HTTP 200 or with no HTTP status.
+  pi.on('message_end', (event: any, ctx: any) => {
+    const m = event?.message;
+    if (m?.role !== 'assistant') return;
+    const provider = m.provider ?? ctx.model?.provider;
+    if (m.stopReason === 'error') {
+      const status = streamErrorStatus(m.errorMessage);
+      if (status && health.record(provider, status, 0)) log({ cause: 'health', provider, status, stream: true, healthy: false });
+    } else if (m.stopReason !== 'aborted') {
+      health.record(provider, 200, 0);
     }
   });
 
@@ -248,8 +273,9 @@ export default function (pi: ExtensionAPI) {
   pi.on('thinking_level_select', (event: any, ctx: any) => {
     if (own) {
       if (own.phase === 'thinking' && event?.level === own.thinking) return;
-      if (own.phase === 'model' && own.saved && event?.level === own.saved) return; // Pi applies the saved per-model level
-      if (own.clamps > 0 && event?.level !== own.thinking) { own.clamps -= 1; return; } // Pi's clamp after its setModel
+      const committed = key(ctx.model) === own.model; // Pi sets ctx.model before its own thinking event
+      if (committed && own.phase === 'model' && own.saved && event?.level === own.saved) return; // the saved per-model level
+      if (committed && own.clamps > 0 && event?.level !== own.thinking) { own.clamps -= 1; return; } // Pi's clamp in setModel
       own.external = true;
       own.userThinking = event?.level;
     }
