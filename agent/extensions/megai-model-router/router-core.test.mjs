@@ -2,7 +2,7 @@
 // Expected tiers are the routing table in README.md, written by hand per prompt.
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { DEFAULT_CONFIG, classify, createHealth, currentTier, decide, fallbackFor } from './router-core.mjs';
+import { DEFAULT_CONFIG, classify, createHealth, currentTier, decide, fallbackFor, validateConfig } from './router-core.mjs';
 
 const TABLE = [
   // [prompt, expected tier (null = keep current model)]
@@ -134,4 +134,25 @@ test('fallbackFor picks a healthy, fitting tier from another provider', () => {
   const deep = { tier: 'deep', provider: 'openai-codex', id: 'gpt-6.2-sol', thinking: 'high' };
   assert.equal(fallbackFor(DEFAULT_CONFIG, deep, { windowOf }).provider, 'opencode-go');
   assert.equal(fallbackFor(DEFAULT_CONFIG, deep, { windowOf, healthy: p => p !== 'opencode-go' }), null);
+});
+
+test('invalid config entries fall back to the defaults', () => {
+  const c = validateConfig({ tiers: { deep: { thinking: 'high' }, fast: { model: 'a/b', thinking: 'turbo' }, critical: { model: 'x/y', thinking: 'max' } },
+    fallback: { deep: 'nope', fast: 'critical' }, unhealthyMinutes: -5, contextHeadroom: 7 });
+  assert.deepEqual(c.tiers.deep, DEFAULT_CONFIG.tiers.deep);
+  assert.deepEqual(c.tiers.fast, DEFAULT_CONFIG.tiers.fast);
+  assert.deepEqual(c.tiers.critical, { model: 'x/y', thinking: 'max' });
+  assert.equal(c.fallback.deep, 'fast');
+  assert.equal(c.fallback.fast, 'critical');
+  assert.equal(c.unhealthyMinutes, 10);
+  assert.equal(c.contextHeadroom, 0.85);
+  assert.deepEqual(validateConfig('junk').tiers, DEFAULT_CONFIG.tiers);
+});
+
+test('a confirmed answer ends a cooldown', () => {
+  const health = createHealth(DEFAULT_CONFIG, () => 0);
+  health.record('openai-codex', 429);
+  assert.equal(health.healthy('openai-codex'), false);
+  health.record('openai-codex', 200);
+  assert.equal(health.healthy('openai-codex'), true);
 });

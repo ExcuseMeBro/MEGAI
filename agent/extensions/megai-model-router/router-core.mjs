@@ -92,8 +92,30 @@ const parse = (spec) => {
   return { provider: spec.slice(0, i), id: spec.slice(i + 1) };
 };
 
+/** Merge a user config over the defaults, keeping only valid entries. */
+export function validateConfig(user) {
+  const out = { ...DEFAULT_CONFIG, tiers: { ...DEFAULT_CONFIG.tiers }, fallback: { ...DEFAULT_CONFIG.fallback } };
+  if (!user || typeof user !== 'object') return out;
+  const LEVELS = ['off', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max'];
+  for (const name of Object.keys(DEFAULT_CONFIG.tiers)) {
+    const t = Object.hasOwn(user.tiers ?? {}, name) ? user.tiers[name] : undefined;
+    if (t && typeof t.model === 'string' && /^[^/\s]+\/\S+$/.test(t.model) && (t.thinking === undefined || LEVELS.includes(t.thinking))) {
+      out.tiers[name] = { model: t.model, thinking: t.thinking };
+    }
+  }
+  for (const name of Object.keys(DEFAULT_CONFIG.fallback)) {
+    const f = Object.hasOwn(user.fallback ?? {}, name) ? user.fallback[name] : undefined;
+    if (typeof f === 'string' && Object.hasOwn(out.tiers, f)) out.fallback[name] = f;
+  }
+  const num = (v, lo, hi, d) => (typeof v === 'number' && Number.isFinite(v) && v >= lo && v <= hi ? v : d);
+  out.unhealthyMinutes = num(user.unhealthyMinutes, 1, 120, DEFAULT_CONFIG.unhealthyMinutes);
+  out.contextHeadroom = num(user.contextHeadroom, 0.3, 1, DEFAULT_CONFIG.contextHeadroom);
+  out.longPromptChars = num(user.longPromptChars, 200, 100_000, DEFAULT_CONFIG.longPromptChars);
+  return out;
+}
+
 export function tierTarget(config, tier) {
-  const t = config.tiers?.[tier];
+  const t = tier && Object.hasOwn(config.tiers ?? {}, tier) ? config.tiers[tier] : undefined;
   return t ? { tier, ...parse(t.model), thinking: t.thinking } : null;
 }
 
@@ -132,7 +154,7 @@ export function decide(cls, state, config = DEFAULT_CONFIG) {
   const tokens = (state.contextTokens ?? 0) + (state.incomingTokens ?? 0);
   const nowTier = currentTier(config, state.current);
   const keep = !cls.tier ? (cls.followUp ? 'follow-up keeps model' : 'no signal')
-    : cls.tier === 'fast' && nowTier && RANK[nowTier] > RANK.fast && !cls.strong ? `stay ${nowTier}: not clearly light` : null;
+    : nowTier && RANK[cls.tier] < RANK[nowTier] && !cls.strong ? `stay ${nowTier}: not clearly light` : null;
   if (keep) {
     // Keeping is overridden only when the conversation no longer fits the current model.
     if (!state.current || fitsWindow(config, state.current, tokens, state.windowOf)) return { target: null, reason: keep };
@@ -175,8 +197,10 @@ export function createHealth(config = DEFAULT_CONFIG, now = () => Date.now()) {
   const minutes = config.unhealthyMinutes ?? DEFAULT_CONFIG.unhealthyMinutes;
   return {
     record(provider, status, retryAfterSec) {
-      if (!provider || !status || status < 400) {
-        if (status && status < 400) errors.delete(provider);
+      if (!provider || !status) return false;
+      if (status < 400) { // a confirmed answer ends any cooldown
+        errors.delete(provider);
+        until.delete(provider);
         return false;
       }
       const t = now();

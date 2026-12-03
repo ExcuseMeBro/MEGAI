@@ -83,12 +83,18 @@ export async function reviewConfig(agentDir: string, env: NodeJS.ProcessEnv = pr
 const GPT_REVIEWER = 'openai-codex/gpt-6.2-sol:medium';
 const DEEPSEEK_REVIEWER = 'opencode-go/deepseek-v4.1-flash:high';
 
+/** Model family from the model id (any provider route), with the OpenAI providers as GPT. */
+export function modelFamily(writer: { provider: string; id: string }) {
+  const id = writer.id.toLowerCase().split('/').at(-1) ?? '';
+  if (/deepseek/.test(id)) return 'deepseek';
+  if (/^(?:gpt|o[1-9]|codex)/.test(id) || /^openai/.test(writer.provider)) return 'gpt';
+  return 'other';
+}
+
 /** The reviewer model: configured ("auto" = other family), else the writer's own model in a fresh context. */
 export function reviewerModel(config: ReviewConfig, writer: { provider: string; id: string; thinking: string }) {
   const own = `${writer.provider}/${writer.id}${writer.thinking && writer.thinking !== 'off' ? `:${writer.thinking}` : ''}`;
-  const model = config.model === 'auto'
-    ? (writer.provider === 'openai-codex' || writer.provider === 'openai' ? DEEPSEEK_REVIEWER : GPT_REVIEWER)
-    : config.model ?? own;
+  const model = config.model === 'auto' ? (modelFamily(writer) === 'gpt' ? DEEPSEEK_REVIEWER : GPT_REVIEWER) : config.model ?? own;
   if (!MODEL.test(model)) throw new FactoryError(`Reviewer model ${model} is not a valid provider/id; set review.model in ${CONFIG_FILE}.`);
   return model;
 }

@@ -619,6 +619,9 @@ export default function factory(pi: ExtensionAPI) {
       if (message && !quiet) notify(ctx, message, level);
       return { outcome, message };
     };
+    // megai-model-router: wait for a model switch in flight, so it cannot land during Factory work.
+    const routing = (globalThis as any)[Symbol.for('megai.router.switching')];
+    if (routing && typeof routing.then === 'function') await routing;
     if (starting || run || !ctx.isIdle()) return report('busy', 'Already running or Pi is busy.');
     if (!ctx.isProjectTrusted()) return report('error', 'Start in a trusted project checkout.');
     if (!ctx.model) return report('error', 'Select a model before starting.');
