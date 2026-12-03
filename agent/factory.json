@@ -1,7 +1,7 @@
 {
   "review": {
     "enabled": true,
-    "model": "opencode-go/deepseek-v4.1-flash:high",
+    "model": "auto",
     "failOn": "high",
     "repairs": 2,
     "timeoutMin": 20

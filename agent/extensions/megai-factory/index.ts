@@ -198,6 +198,8 @@ export default function factory(pi: ExtensionAPI) {
   let startup: Promise<void> | undefined;
   let startingParallel = false;
   let watch: Watch | undefined;
+  // megai-model-router reads this and never switches models while Factory is working.
+  (globalThis as any)[Symbol.for('megai.factory.busy')] = () => Boolean(run || starting || startingParallel || watch);
 
   const status = (ctx: ExtensionContext, message?: string) => ctx.ui.setStatus(TYPE, message);
   const notify = (ctx: ExtensionContext, message: string, level: 'info' | 'warning' = 'info') =>

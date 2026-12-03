@@ -1,0 +1,185 @@
+// Pure routing logic for megai-model-router (no Pi imports, so node --test can load it).
+// classify() reads only the user's own words; decide() picks a tier model or keeps the
+// current one. Keeping is the default: a switch costs the prompt cache, so the router
+// moves up whenever a task needs it and moves down only for clearly light requests.
+
+export const RANK = { fast: 1, deep: 2, critical: 3 };
+
+export const DEFAULT_CONFIG = {
+  tiers: {
+    fast: { model: 'opencode-go/deepseek-v4.1-flash', thinking: 'high' },
+    deep: { model: 'openai-codex/gpt-6.2-sol', thinking: 'high' },
+    critical: { model: 'openai-codex/gpt-6.2-sol', thinking: 'xhigh' },
+  },
+  // When a tier's provider is failing, use this tier instead.
+  fallback: { fast: 'deep', deep: 'fast', critical: 'fast' },
+  unhealthyMinutes: 10,
+  contextHeadroom: 0.85,
+  longPromptChars: 1500,
+};
+
+const W = String.raw`(?<![\p{L}\p{N}_])`; // start of a word (Unicode-aware)
+const rx = (body) => new RegExp(`${W}(?:${body})`, 'iu');
+
+// Each rule: id (logged), pattern on normalized text.
+const CRITICAL = [
+  ['stretch', /^\/stretch\b/],
+  ['audit', rx(String.raw`security audit|pen-?test|xavfsizlik audit|audit (?:qil|o'tkaz)|аудит безопасности`)],
+  ['acceptance', rx(String.raw`formal acceptance|megai-acceptance|/skill:megai-acceptance`)],
+  ['prove', rx(String.raw`invariant\w*|formally prove|isbotla\w*|100x|production data|prod(?:uction)? ma'lumot`)],
+];
+const PLANNING = rx(String.raw`plan(?:la|ini|ni)?\b|reja\w*|architect\w*|arxitektura\w*|spec(?:ification)?\b|strateg\w*|trade-?offs?|solishtir\w*|compare approaches|ideal|smart|eng yaxshi yechim|best (?:approach|way|solution)|qanday qilsak|qanday qilish kerak|how should (?:we|i)|loyihala\w*|design doc|/grill\b|/skill:grill\b`);
+const BUILD = rx(String.raw`implement\w*|build\w*|creat\w*|add (?:a |an |the )?(?:new )?(?:feature|endpoint|screen|page|api|support|module|service|command)|new feature|from scratch|yangi\b|qo'sh\w*|yarat\w*|qur\b|qurib|ishlab chiq\w*|noldan|integrat\w*|ula\b|ulab|ulash\w*|connect\w*|сделай|добавь|создай|реализуй`);
+const ACTION = rx(String.raw`fix\w*|chang\w*|updat\w*|refactor\w*|migrat\w*|deploy\w*|remov\w*|delet\w*|rewrit\w*|writ\w*|mak(?:e|ing)\b|tuzat\w*|o'zgartir\w*|yangila\w*|o'chir\w*|ko'chir\w*|sozla\w*|hal qil\w*|qil\b|qilib|qiling|bajar\w*|yoz\b|yozib|исправь|напиши|перепиши|обнови`);
+const RISK = rx(String.raw`auth\w*|login|oauth|tokens?\b|permission\w*|roles?\b|ruxsat\w*|payment\w*|to'lov\w*|billing|invoice\w*|pul\b|money|wallet|nasiya|kredit\w*|credit\w*|secur\w*|xavfsiz\w*|vulnerab\w*|secrets?\b|crypt\w*|encrypt\w*|migration\w*|migratsiya\w*|schema\w*|database|ma'lumotlar bazasi|production|prod\b|release\w*|personal data|shaxsiy ma'lumot\w*|gdpr`);
+const UI = rx(String.raw`ui\b|ux\b|dizayn\w*|design\w*|ekran\w*|screens?\b|sahifa\w*|layout\w*|component\w*|figma|css\b|animat\w*|landing|interfeys\w*|interface\w*|/skill:designer-me`);
+const QUESTION = rx(String.raw`nima\b|nimaga|nega\b|qanday\b|qaysi\b|qayerda|qachon|nechta|kim\b|what\b|why\b|how\b|where\b|which\b|when\b|who\b|explain\w*|tushuntir\w*|haqida|aytib ber\w*|что\b|почему|как\b|где\b|объясни`);
+const LIGHT = rx(String.raw`summar\w*|xulosa\w*|qisqacha|tarjima\w*|translat\w*|git (?:status|log|diff|show)|run (?:the )?tests?|testlarni (?:ishga tushir|yurgiz)\w*|typo\w*|renam\w*|format\w*|lint\w*|readme|docs?\b|hujjat\w*|/mdev\b|/prdev\b|/rwbrowser\b|/skill:caveman\w*`);
+const BUGFIX = rx(String.raw`fix\w*|bug\w*|tuzat\w*|xato\w*|error\w*|ishlamay\w*|buzil\w*|crash\w*|failing|исправь|ошибк\w*`);
+const FOLLOW_UP = /^(?:ha|xa|xo'p|xop|ok(?:ay)?|mayli|davom(?: et\w*)?|continue|go(?: on| ahead)?|yes|yep|sure|qil|bajar|ha,? (?:qil|bajar|davom\w*)|keyingisi|next|давай|да|продолжай)[.!\s]*$/iu;
+
+/** Lowercase, unify apostrophes, drop fenced code and pasted blocks (they are data, not the request). */
+export function normalize(text) {
+  return String(text ?? '')
+    .replace(/<pasted_content[\s\S]*?<\/pasted_content[^>]*>/gi, ' ')
+    .replace(/```[\s\S]*?```/g, ' ')
+    .replace(/[‘’ʻʼ`ʻʼ]/g, "'")
+    .toLowerCase()
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+/**
+ * Classify one user prompt.
+ * Returns { tier: 'fast'|'deep'|'critical'|null, strong: boolean, followUp: boolean, reasons: string[] }.
+ * tier null means "no signal": keep the current model.
+ */
+export function classify(text, config = DEFAULT_CONFIG) {
+  const t = normalize(text);
+  const out = (tier, reasons, strong = false, followUp = false) => ({ tier, strong, followUp, reasons });
+  if (!t) return out(null, ['empty']);
+  if (FOLLOW_UP.test(t)) return out(null, ['follow-up'], false, true);
+
+  const critical = CRITICAL.filter(([, re]) => re.test(t)).map(([id]) => id);
+  if (critical.length) return out('critical', critical);
+
+  const has = { plan: PLANNING.test(t), build: BUILD.test(t), action: ACTION.test(t), risk: RISK.test(t),
+    ui: UI.test(t), question: QUESTION.test(t) || /\?\s*$/.test(t), light: LIGHT.test(t), bug: BUGFIX.test(t) };
+  const acting = has.build || has.action || has.bug;
+  const deep = [];
+  if (has.plan) deep.push('planning');
+  if (has.build) deep.push('build');
+  if (has.risk && acting) deep.push('risk');
+  if (has.ui && acting) deep.push('ui');
+  if (acting && t.length >= (config.longPromptChars ?? DEFAULT_CONFIG.longPromptChars)) deep.push('long-spec');
+  // A plain bugfix outside risky/UI code is bounded work: the fast tier handles it (benchmark/pi-routing).
+  if (deep.length && !(deep.length === 1 && deep[0] === 'build' && has.bug && !has.risk && !has.ui && !has.plan)) {
+    return out('deep', deep);
+  }
+  if (has.light) return out('fast', ['light-op'], !acting || !has.bug);
+  if (has.question && !acting) return out('fast', ['question'], true);
+  if (has.bug || has.action) return out('fast', [has.bug ? 'bugfix' : 'edit']);
+  return out(null, ['no-signal']);
+}
+
+const parse = (spec) => {
+  const i = spec.indexOf('/');
+  return { provider: spec.slice(0, i), id: spec.slice(i + 1) };
+};
+
+export function tierTarget(config, tier) {
+  const t = config.tiers?.[tier];
+  return t ? { tier, ...parse(t.model), thinking: t.thinking } : null;
+}
+
+/** Which tier the current model/thinking corresponds to, or null. */
+export function currentTier(config, current) {
+  if (!current) return null;
+  const matches = Object.keys(config.tiers ?? {}).map((k) => tierTarget(config, k))
+    .filter((t) => t.provider === current.provider && t.id === current.id);
+  if (!matches.length) return null;
+  const exact = matches.filter((t) => t.thinking === current.thinking);
+  return (exact.length ? exact : matches).sort((a, b) => RANK[a.tier] - RANK[b.tier])[0].tier;
+}
+
+/**
+ * Decide the switch for a classification.
+ * state: { current: {provider,id,thinking}, contextTokens?: number, windowOf(provider,id) -> number|undefined,
+ *          healthy(provider) -> boolean }
+ * Returns { target, reason } or { target: null, reason }.
+ */
+export function decide(cls, state, config = DEFAULT_CONFIG) {
+  if (!cls.tier) return { target: null, reason: cls.followUp ? 'follow-up keeps model' : 'no signal' };
+  const nowTier = currentTier(config, state.current);
+  if (cls.tier === 'fast' && nowTier && RANK[nowTier] > RANK.fast && !cls.strong) {
+    return { target: null, reason: `stay ${nowTier}: not clearly light` };
+  }
+  let target = tierTarget(config, cls.tier);
+  let reason = `${cls.tier}: ${cls.reasons.join(',')}`;
+  const healthy = state.healthy ?? (() => true);
+  if (!healthy(target.provider)) {
+    const alt = tierTarget(config, config.fallback?.[cls.tier]);
+    if (!alt || !healthy(alt.provider)) return { target: null, reason: `${target.provider} failing, no healthy fallback` };
+    target = alt;
+    reason += `; ${cls.tier} provider failing -> ${alt.tier}`;
+  }
+  // Keep the conversation inside the target's context window.
+  const tokens = state.contextTokens ?? 0;
+  const fits = (t) => {
+    const w = state.windowOf?.(t.provider, t.id);
+    return !w || tokens <= w * (config.contextHeadroom ?? DEFAULT_CONFIG.contextHeadroom);
+  };
+  if (!fits(target)) {
+    const bigger = Object.keys(config.tiers).map((k) => tierTarget(config, k))
+      .filter((t) => healthy(t.provider) && fits(t))
+      .sort((a, b) => (state.windowOf?.(b.provider, b.id) ?? 0) - (state.windowOf?.(a.provider, a.id) ?? 0))[0];
+    if (!bigger) return { target: null, reason: 'context too large for every tier' };
+    target = bigger;
+    reason += `; context ${tokens} tokens -> ${bigger.tier}`;
+  }
+  const c = state.current;
+  if (c && c.provider === target.provider && c.id === target.id && (!target.thinking || c.thinking === target.thinking)) {
+    return { target: null, reason: `already ${target.tier}` };
+  }
+  return { target, reason };
+}
+
+/** Provider health from HTTP statuses: auth/quota/rate errors at once, 5xx after 3 within 2 minutes. */
+export function createHealth(config = DEFAULT_CONFIG, now = () => Date.now()) {
+  const until = new Map();
+  const errors = new Map();
+  const minutes = config.unhealthyMinutes ?? DEFAULT_CONFIG.unhealthyMinutes;
+  return {
+    record(provider, status, retryAfterSec) {
+      if (!provider || !status || status < 400) {
+        if (status && status < 400) errors.delete(provider);
+        return false;
+      }
+      const t = now();
+      if ([401, 402, 403, 429].includes(status)) {
+        const ms = status === 429 && retryAfterSec > 0 ? Math.min(retryAfterSec * 1000, minutes * 60_000) : minutes * 60_000;
+        until.set(provider, t + ms);
+        return true;
+      }
+      if (status >= 500) {
+        const list = (errors.get(provider) ?? []).filter((x) => t - x < 120_000);
+        list.push(t);
+        errors.set(provider, list);
+        if (list.length >= 3) { until.set(provider, t + minutes * 60_000); return true; }
+      }
+      return false;
+    },
+    healthy(provider) {
+      const u = until.get(provider);
+      return !u || u <= now();
+    },
+  };
+}
+
+/** Factory picks its reviewer from the other model family than the writer. */
+export function oppositeReviewer(writer, config = DEFAULT_CONFIG) {
+  const fast = tierTarget(config, 'fast');
+  const deep = tierTarget(config, 'deep');
+  if (writer?.provider === fast.provider) return `${deep.provider}/${deep.id}:medium`;
+  return `${fast.provider}/${fast.id}:${fast.thinking}`;
+}
