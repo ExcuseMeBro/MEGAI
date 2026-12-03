@@ -1,0 +1,13 @@
+---
+description: Chase an ambitious, measured result (10-100x faster, much less code, every fixed bug a property test) without changing behavior (run only when invoked)
+argument-hint: "[target and goal, e.g. 'scripts/sync.py: 10x faster, half the code']"
+---
+The user explicitly invoked `/stretch` on ${@:-the current task or module}. Aim far beyond an incremental fix: an order of magnitude faster, a large share of the code deleted, every fixed bug turned into a property test, implicit invariants found and proven or broken. The ambition is in the goal only; behavior, safety, verification and delivery rules stay exactly as they are. Without a baseline and an oracle a bold goal produces confident, broken code, so steps 2 and 3 come before any edit.
+
+1. Goal: name the target, its metrics and a stretch value for each (for example 100x throughput, -50% lines, accuracy unchanged). If the user named none, pick the ones that matter most for this code and state them.
+2. Baseline: measure every metric on the current source (same input, same machine, repeated enough to see the noise; heavy runs on the worker) and record command, numbers and full SHA in the Brokan task.
+3. Oracle: make the behavior that must not change executable: existing tests, property tests for the invariants you find (`property-based-testing`), a regression test for each past bug you can reproduce from git history or Brokan, and a golden corpus or differential test against the old implementation where output matters. It must pass on the baseline. If no oracle strong enough can be built, say so and stop at measurements and proposals.
+4. Search: question the design, not only the hot loop: algorithm and data structures, needless work and I/O, duplicated layers, dead code, features with no callers. Try big changes one at a time; keep one only when the oracle passes and the metric beats the noise, revert the rest. Weakening, skipping or deleting a test, check or fixture to pass the oracle scores the attempt as zero.
+5. Proof: the report and the Brokan note carry a before/after table (metric, baseline, result, command, machine, full SHA), the oracle that passed, what was tried and rejected, and `NOT CHECKED:`. Never claim a gain not measured the same way as the baseline; falling short of the stretch value is fine, report the real number. A changed public interface, data format, schema or dependency is listed under `KEY ASSUMPTIONS:`.
+
+This command authorizes a large change inside the named target only. Delivery follows AGENTS.md (independent checker, `diff-security`, dev); it does not change reserved approvals or frozen acceptance criteria.

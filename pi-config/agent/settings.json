@@ -14,7 +14,8 @@
     "!**",
     "+prompts/mdev.md",
     "+prompts/prdev.md",
-    "+prompts/grill.md"
+    "+prompts/grill.md",
+    "+prompts/stretch.md"
   ],
   "skills": [
     "!**",
