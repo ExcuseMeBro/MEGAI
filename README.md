@@ -15,10 +15,18 @@
 | 🏭 Factory | `/factory` runs Brokan todo/doing; `factory.json` gates every candidate through an independent read-only reviewer (`opencode-go/deepseek-v4.1-flash:high`) before dev |
 | 🧠 Memory | **Engram** is the only durable memory (`mem_search` / `mem_save`); agentmemory is retired |
 | 📡 Session history | **Beacon**, local only: Pi, Claude Code and Codex sessions in one trace log, read through the `beacon` MCP |
-| 🧩 Contents | 12 extensions · 118 skills · 4 prompts (3 enabled: mdev, prdev, grill) · 5 MCP servers · 0 custom providers · 1 local package |
+| 🧩 Contents | 12 extensions · 118 skills · 5 prompts (4 enabled: mdev, prdev, grill, stretch) · 5 MCP servers · 0 custom providers · 1 local package |
 | 🌱 History | one commit per snapshot on `pi` |
 
-## 🆕 What changed (snapshot 2026-12-03, crit review surface)
+## 🆕 What changed (snapshot 2026-12-03, /stretch prompt)
+
+megai#1619. From @poteto's "your prompts should feel a little delusional" and @mjtechguy's result with it (190x faster, 74% less Go, accuracy 1.000 on a labelled corpus). Their gain came from a bold goal checked against a benchmark and a corpus, so the prompt makes those two steps mandatory. The global rules ("smallest complete change") are unchanged.
+
+| | Change |
+|---|---|
+| 🚀 | **`/stretch` prompt** (user-invoked only): an order-of-magnitude goal for the named target (speed, lines deleted, every fixed bug as a property test, invariants proven or broken). Before any edit: a baseline measurement and an executable oracle (tests, property tests, regression tests from past bugs, golden or differential checks) that passes on the baseline. Big changes are tried one at a time and kept only when the oracle passes and the gain beats the noise; weakening a test scores zero. The report carries a before/after table with commands and SHAs, plus `NOT CHECKED:`. Synced to Claude Code (`/stretch`) and Codex (`$stretch`) |
+
+## Earlier: snapshot 2026-12-03, crit review surface
 
 Follows megai#1609. The crit skills shipped in the previous snapshot. This one adds what they need to work safely.
 
@@ -229,7 +237,7 @@ agent/                 → ~/.pi/agent
 │                      🌊 megai-factory-flow · 🧪 megai-test-guard · 💰 megai-budget-guard
 │                      📡 beacon · 🎯 opencode-single-model
 ├── local-packages/    pi-agy-acp 0.2.0 (Antigravity ACP, MIT)
-├── prompts/           mdev · prdev · rwbrowser · grill
+├── prompts/           mdev · prdev · rwbrowser · grill · stretch
 ├── rules/             trigger-loaded parts of AGENTS.md (worker, coworktree, ui-design, …)
 ├── skills/            118 skills (new: 💬 crit, crit-cli, crit-story · 🔍 open-code-review, open-code-review-delegate)
 ├── models.json        no custom providers (opencode-go comes from its extension; key in auth.json)
