@@ -2,6 +2,7 @@
 // Drives the extension with a fake Pi API: every switch path, hard-off, Factory busy,
 // manual picks and fallback when the target model cannot be selected.
 import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
 import { mkdirSync, mkdtempSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -16,6 +17,15 @@ const PROJECT = mkdtempSync(join(tmpdir(), 'router-project-'));
 mkdirSync(join(PROJECT, '.pi/prompts'), { recursive: true });
 writeFileSync(join(PROJECT, '.pi/prompts/proj.md'), 'x'.repeat(200_000));
 writeFileSync(join(PROJECT, '.pi/prompts/rep.md'), 'Check: $1\n'.repeat(15)); // short template that repeats its argument
+writeFileSync(join(PROJECT, '.pi/prompts/args.md'), 'Check: ${ARGUMENTS:-none}\n'.repeat(15));
+writeFileSync(join(PROJECT, '.pi/prompts/hidden.md'), 'x'.repeat(200_000)); // on disk, but Pi did not load it (untrusted)
+execFileSync('mkfifo', [join(PROJECT, '.pi/prompts/pipe.md')]);
+const prompt = (name, path, source = 'prompt') => ({ name, source, sourceInfo: { path, source: 'local', scope: 'project', origin: 'top-level' } });
+// What pi.getCommands() lists: only templates Pi loaded.
+const COMMANDS = [
+  prompt('big', join(process.env.HOME, '.pi/agent/prompts/big.md')),
+  ...['proj', 'rep', 'args', 'pipe'].map(n => prompt(n, join(PROJECT, `.pi/prompts/${n}.md`))),
+];
 const { default: router } = await import('./index.ts');
 const BUSY = Symbol.for('megai.factory.busy');
 const SWITCHING = Symbol.for('megai.router.switching');
@@ -45,6 +55,7 @@ function harness({ argv = [], env = {}, setModel = () => true, busy = false, mod
   const pi = {
     on: (name, f) => (handlers[name] ??= []).push(f),
     registerCommand: (_name, c) => { command = c; },
+    getCommands: () => COMMANDS,
     getThinkingLevel: () => st.thinking,
     setThinkingLevel: level => { if (level === st.thinking) return; st.thinking = level; emit('thinking_level_select', { level }); },
     setModel: async m => {
@@ -65,7 +76,7 @@ function harness({ argv = [], env = {}, setModel = () => true, busy = false, mod
     prompt: text => emit('input', { text, source: 'interactive' }),
     route: args => command.handler(args, ctx),
     // a user action through /model or Ctrl+P
-    userPick: async m => { st.model = m; await emit('model_select', { model: m, source: 'cycle' }); },
+    userPick: async (m, source = 'cycle') => { st.model = m; await emit('model_select', { model: m, source }); },
   };
 }
 
@@ -265,17 +276,14 @@ test('a failure is charged to the provider that sent the request', async () => {
   assert.equal(h.st.model.provider, 'opencode-go', 'GPT is in cooldown, DeepSeek is not');
 });
 
-test('project prompt templates and unknown commands count toward the context fit', async () => {
-  const h = harness({ cwd: PROJECT });
-  await h.prompt("payment webhook qo'sh");
-  h.st.tokens = 390_000;
-  await h.prompt('/proj');
-  assert.equal(h.st.model.provider, 'opencode-go', 'project template ~50K');
-  const h2 = harness({ cwd: PROJECT });
-  await h2.prompt("payment webhook qo'sh");
-  h2.st.tokens = 410_000;
-  await h2.prompt('/from-some-package');
-  assert.equal(h2.st.model.provider, 'opencode-go', 'unknown command budgeted at ~20K');
+test('templates Pi lists count toward the fit; files it did not load and FIFOs are never read', { timeout: 5000 }, async () => {
+  for (const [cmd, tokens, provider] of [['/proj', 390_000, 'opencode-go'], ['/hidden', 400_000, 'openai-codex'], ['/pipe', 400_000, 'openai-codex']]) {
+    const h = harness({ cwd: PROJECT });
+    await h.prompt("payment webhook qo'sh");
+    h.st.tokens = tokens;
+    await h.prompt(cmd);
+    assert.equal(h.st.model.provider, provider, cmd);
+  }
 });
 
 test('a failed switch (false or throw) never overrides a model picked meanwhile', async () => {
@@ -320,9 +328,56 @@ test('a manual thinking pick while a clamping switch is pending is not taken for
 });
 
 test('a template that repeats its argument counts every copy toward the fit', async () => {
-  const h = harness({ cwd: PROJECT });
-  await h.prompt("payment webhook qo'sh");
-  h.st.tokens = 390_000;
-  await h.prompt(`/rep ${'a'.repeat(40_000)}`); // 10K tokens x 15 copies
-  assert.equal(h.st.model.provider, 'opencode-go');
+  for (const name of ['rep', 'args']) {
+    const h = harness({ cwd: PROJECT });
+    await h.prompt("payment webhook qo'sh");
+    h.st.tokens = 390_000;
+    await h.prompt(`/${name} ${'a'.repeat(40_000)}`); // 10K tokens x 15 copies
+    assert.equal(h.st.model.provider, 'opencode-go', name);
+  }
+});
+
+test('cycling to the pending target is a manual pick that survives a failed switch', async () => {
+  const gate = deferred();
+  const h = harness({ setModel: async m => (m.id === 'gpt-6.2-sol' ? (await gate.promise, false) : true) });
+  const pending = h.prompt("payment webhook qo'sh");
+  await new Promise(r => setImmediate(r));
+  await h.userPick({ provider: 'openai-codex', id: 'gpt-6.2-sol' }, 'cycle');
+  gate.resolve();
+  await pending;
+  assert.equal(h.st.model.id, 'gpt-6.2-sol', 'no fallback over the pick');
+  await h.prompt('auth qanday ishlaydi?');
+  assert.equal(h.st.model.id, 'gpt-6.2-sol', 'routing is manual now');
+});
+
+test('a second pick made while the first is being restored wins', async () => {
+  const gates = [deferred(), deferred()];
+  let calls = 0;
+  const h = harness({ setModel: () => (calls++ < 2 ? gates[calls - 1].promise : true) });
+  const pending = h.prompt("payment webhook qo'sh");
+  await new Promise(r => setImmediate(r));
+  await h.userPick({ provider: 'openai-codex', id: 'gpt-6.1-terra' });
+  gates[0].resolve(true);                                  // the router's commit lands late; restoring terra is pending
+  await new Promise(r => setImmediate(r));
+  await h.userPick({ provider: 'openai-codex', id: 'gpt-6.1-sol' });
+  gates[1].resolve(true);                                  // the terra restoration lands after the second pick
+  await pending;
+  assert.equal(h.st.model.id, 'gpt-6.1-sol');
+});
+
+test('an HTTP 429 and its final stream error are charged once (Retry-After kept)', async () => {
+  const realNow = Date.now; let offset = 0;
+  Date.now = () => realNow() + offset;
+  try {
+    const h = harness();
+    await h.prompt("payment webhook qo'sh");
+    await h.emit('before_provider_request', {});
+    await h.emit('after_provider_response', { status: 429, headers: { 'retry-after': '60' } });
+    await h.emit('message_end', { message: { role: 'assistant', provider: 'openai-codex', stopReason: 'error', errorMessage: '429 usage limit reached' } });
+    await h.emit('agent_settled', {});
+    assert.equal(h.st.model.provider, 'opencode-go');
+    offset = 61_000;
+    await h.prompt("payment webhook qo'sh");
+    assert.equal(h.st.model.provider, 'openai-codex', 'eligible again after Retry-After, not 10 minutes');
+  } finally { Date.now = realNow; }
 });

@@ -174,6 +174,9 @@ test('stream failures map to the status they stand for; other errors do not coun
   assert.equal(streamErrorStatus('429 Too Many Requests'), 429);
   assert.equal(streamErrorStatus('401 Unauthorized: token expired'), 401);
   assert.equal(streamErrorStatus('503 Service Unavailable'), 503);
+  assert.equal(streamErrorStatus('Codex error: invalid_api_key'), 401);
+  assert.equal(streamErrorStatus('Codex error: server_error'), 503);
+  assert.equal(streamErrorStatus('Codex error: insufficient_quota'), 429);
   assert.equal(streamErrorStatus('context length exceeded'), 0);
   assert.equal(streamErrorStatus(undefined), 0);
 });

@@ -1,4 +1,4 @@
-import { appendFileSync, mkdirSync, readFileSync, renameSync, statSync } from 'node:fs';
+import { appendFileSync, closeSync, constants, fstatSync, mkdirSync, openSync, readFileSync, readSync, renameSync, statSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -42,26 +42,44 @@ function hardOff(): string | null {
 }
 
 // Prompt templates and skill commands expand after the input hook; count their size too.
-// A command found in neither the user nor the project folder (a package's) gets a conservative budget.
-const UNKNOWN_EXPANSION_CHARS = 80_000;
-function expansionChars(text: string, cwd?: string) {
-  const m = /^\/(skill:)?([a-z0-9][a-z0-9_-]*)\b/i.exec(text.trim());
-  if (!m) return 0;
-  const rel = m[1] ? join('skills', m[2], 'SKILL.md') : join('prompts', `${m[2]}.md`);
-  const args = text.trim().length - m[0].length;
-  for (const base of [cwd && join(cwd, '.pi'), AGENT]) {
-    if (!base) continue;
-    const file = join(base, rel);
-    let size: number;
-    try { size = statSync(file).size; } catch { continue; }
-    if (m[1] || size > MAX_TEMPLATE_READ) return size; // a skill appends the arguments once (already counted)
-    // Each $1, $@, $ARGUMENTS or ${...} may repeat the arguments: budget the whole argument text per substitution.
-    try { return size + args * (readFileSync(file, 'utf8').match(SUBSTITUTION)?.length ?? 0); } catch { return size; }
-  }
-  return UNKNOWN_EXPANSION_CHARS;
-}
+// The file comes from Pi's own command list (only templates Pi loaded, trusted project ones included).
 const MAX_TEMPLATE_READ = 1_000_000;
-const SUBSTITUTION = /\$(?:\d+|@|ARGUMENTS|\{(?:\d+|@)[^}]*\})/g;
+const OVERSIZED_COPIES = 16; // substitutions assumed in a template too big to inspect
+// Pi's substitutions: $1, $@, $ARGUMENTS and ${1:-x}, ${@:N}, ${ARGUMENTS:-x} ...
+const SUBSTITUTION = /\$(?:\d+|@|ARGUMENTS)|\$\{(?:\d+|@|ARGUMENTS)[^}]*\}/g;
+
+// A regular file only (never a FIFO or device that could block the event loop), at most `limit` bytes.
+function readRegular(file: string, limit: number): { size: number; text?: string } | null {
+  let fd: number | undefined;
+  try {
+    fd = openSync(file, constants.O_RDONLY | constants.O_NONBLOCK);
+    const st = fstatSync(fd);
+    if (!st.isFile()) return null;
+    if (st.size > limit) return { size: st.size };
+    const buf = Buffer.alloc(st.size);
+    const n = readSync(fd, buf, 0, st.size, 0);
+    return { size: st.size, text: buf.subarray(0, n).toString('utf8') };
+  } catch {
+    return null;
+  } finally {
+    if (fd !== undefined) try { closeSync(fd); } catch { /* closed */ }
+  }
+}
+
+function expansionChars(text: string, commands: any[]) {
+  const m = /^\/((?:skill:)?[a-z0-9][a-z0-9_.:-]*)(?=\s|$)/i.exec(text.trim());
+  if (!m) return 0;
+  const command = commands.find(c => c?.name === m[1] && (c.source === 'prompt' || c.source === 'skill'));
+  const file = command?.sourceInfo?.path;
+  if (!file) return 0; // an extension command or plain text: nothing expands
+  const args = text.trim().length - m[0].length;
+  const info = readRegular(file, command.source === 'skill' ? 0 : MAX_TEMPLATE_READ);
+  if (!info) return 0;
+  if (command.source === 'skill') return info.size; // a skill appends the arguments once (already counted)
+  // Each substitution may repeat the whole argument text.
+  const copies = info.text === undefined ? OVERSIZED_COPIES : (info.text.match(SUBSTITUTION)?.length ?? 0);
+  return info.size + args * copies;
+}
 
 // Pi's saved per-model thinking levels: switching to such a model sets that level itself.
 function savedThinking(): Record<string, string> {
@@ -87,9 +105,11 @@ export default function (pi: ExtensionAPI) {
     external: boolean; userModel?: any; userThinking?: string } | undefined;
   let busySwitch = false;          // one router switch at a time
   let requestProvider: string | undefined;
+  let httpFailed = false; // this request's failure is already recorded from its HTTP status
   let last = '';
 
   const key = (m: any) => (m ? `${m.provider}/${m.id}` : '');
+  const commandList = () => { try { return pi.getCommands?.() ?? []; } catch { return []; } };
   const current = (ctx: any) => ctx.model ? { provider: ctx.model.provider, id: ctx.model.id, thinking: pi.getThinkingLevel() } : undefined;
   const factoryBusy = () => {
     const busy = (globalThis as any)[FACTORY_BUSY];
@@ -133,9 +153,10 @@ export default function (pi: ExtensionAPI) {
       if (own.external) {
         // The user picked during the switch: their choice wins over whatever the switch did (landed or failed).
         const userModel = own.userModel, userThinking = own.userThinking;
-        if (userModel && key(current(ctx)) !== key(userModel)) {
-          own.model = key(userModel); own.phase = 'model'; own.clamps = 1;
-          try { await pi.setModel(userModel); } catch { /* keep */ }
+        // Restore the latest pick; a newer pick made during a restoration is restored next (bounded).
+        for (let tries = 0, pick = userModel; pick && tries < 3 && key(current(ctx)) !== key(pick); tries++, pick = own.userModel) {
+          own.model = key(pick); own.phase = 'model'; own.clamps = 1;
+          try { await pi.setModel(pick); } catch { /* keep */ }
         }
         if (userThinking && pi.getThinkingLevel() !== userThinking) { own.phase = 'thinking'; own.thinking = userThinking; pi.setThinkingLevel(userThinking as any); }
         return 'manual';
@@ -212,7 +233,7 @@ export default function (pi: ExtensionAPI) {
       if (FACTORY_TEXT.test(text.trim())) return;
       const cls = classify(text, config);
       const images = Array.isArray(event.images) ? event.images.length : 0;
-      const incoming = Math.ceil((text.length + expansionChars(text, ctx.cwd)) / 4) + images * IMAGE_TOKENS;
+      const incoming = Math.ceil((text.length + expansionChars(text, commandList())) / 4) + images * IMAGE_TOKENS;
       const d = decide(cls, state(ctx, incoming), config);
       if (!d.target) {
         log({ cause: 'prompt', applied: false, tier: cls.tier, reasons: cls.reasons, reason: d.reason });
@@ -224,11 +245,12 @@ export default function (pi: ExtensionAPI) {
     }
   });
 
-  pi.on('before_provider_request', (_event: any, ctx: any) => { requestProvider = ctx.model?.provider; });
+  pi.on('before_provider_request', (_event: any, ctx: any) => { requestProvider = ctx.model?.provider; httpFailed = false; });
   pi.on('after_provider_response', (event: any, ctx: any) => {
     const provider = requestProvider ?? ctx.model?.provider; // the provider that sent this request
     requestProvider = undefined;
     if (!(event.status >= 400)) return; // success counts when the answer completes (message_end)
+    httpFailed = true;
     const retry = Number(event.headers?.['retry-after']);
     if (health.record(provider, event.status, Number.isFinite(retry) ? retry : 0)) {
       log({ cause: 'health', provider, status: event.status, healthy: false });
@@ -240,6 +262,7 @@ export default function (pi: ExtensionAPI) {
     if (m?.role !== 'assistant') return;
     const provider = m.provider ?? ctx.model?.provider;
     if (m.stopReason === 'error') {
+      if (httpFailed) { httpFailed = false; return; } // the same failure, already charged with its Retry-After
       const status = streamErrorStatus(m.errorMessage);
       if (status && health.record(provider, status, 0)) log({ cause: 'health', provider, status, stream: true, healthy: false });
     } else if (m.stopReason !== 'aborted') {
@@ -264,7 +287,7 @@ export default function (pi: ExtensionAPI) {
 
   pi.on('model_select', (event: any, ctx: any) => {
     if (own) {
-      if (key(event?.model) === own.model) return; // its own switch, even when Pi delivers it late
+      if (key(event?.model) === own.model && event?.source !== 'cycle') return; // its own switch (a cycle is always the user)
       own.external = true; // the user (or another client) picked a model during the router's switch
       own.userModel = event?.model;
     }
