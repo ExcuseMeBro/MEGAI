@@ -156,3 +156,14 @@ test('a confirmed answer ends a cooldown', () => {
   health.record('openai-codex', 200);
   assert.equal(health.healthy('openai-codex'), true);
 });
+
+test('a new feature that also fixes something is deep; a plain build fix stays fast', () => {
+  assert.equal(classify('Implement a new command that fixes broken imports').tier, 'deep');
+  assert.equal(classify('fix broken imports in the build').tier, 'fast');
+});
+
+test('a follow-up on a failing provider does not stay there', () => {
+  const unhealthyGpt = p => p !== 'openai-codex';
+  const d = decide(classify('ha'), { current: GPT, windowOf, healthy: unhealthyGpt });
+  assert.equal(d.target.provider, 'opencode-go');
+});

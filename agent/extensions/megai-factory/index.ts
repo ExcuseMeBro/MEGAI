@@ -619,9 +619,6 @@ export default function factory(pi: ExtensionAPI) {
       if (message && !quiet) notify(ctx, message, level);
       return { outcome, message };
     };
-    // megai-model-router: wait for a model switch in flight, so it cannot land during Factory work.
-    const routing = (globalThis as any)[Symbol.for('megai.router.switching')];
-    if (routing && typeof routing.then === 'function') await routing;
     if (starting || run || !ctx.isIdle()) return report('busy', 'Already running or Pi is busy.');
     if (!ctx.isProjectTrusted()) return report('error', 'Start in a trusted project checkout.');
     if (!ctx.model) return report('error', 'Select a model before starting.');
@@ -632,6 +629,10 @@ export default function factory(pi: ExtensionAPI) {
     let preparing = false;
     let result: { outcome: Started | 'failed'; message?: string } = { outcome: 'empty' };
     try {
+      // megai-model-router: a model switch already in flight lands before the writer model is read;
+      // `starting` is set first, so /factory stop cancels this wait and the router starts no new switch.
+      const routing = (globalThis as any)[Symbol.for('megai.router.switching')];
+      if (routing && typeof routing.then === 'function') { await routing; controller.signal.throwIfAborted(); }
       const width = parallelCount(args.trim());
       const target = selection(width ? '' : args);
       const bound = await repository(ctx.cwd, CONFIG_DIR_NAME, target.project);

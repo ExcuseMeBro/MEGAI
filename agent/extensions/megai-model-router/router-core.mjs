@@ -31,6 +31,7 @@ const CRITICAL = [
 ];
 const PLANNING = rx(String.raw`plan(?:la|ini|ni)?\b|reja\w*|architect\w*|arxitektura\w*|spec(?:ification)?\b|strateg\w*|trade-?offs?|solishtir\w*|compare approaches|ideal|smart|eng yaxshi yechim|best (?:approach|way|solution)|qanday qilsak|qanday qilish kerak|how should (?:we|i)|loyihala\w*|design doc|/grill\b|/skill:grill\b`);
 const BUILD = rx(String.raw`implement\w*|build\w*|creat\w*|add (?:a |an |the )?(?:new )?(?:feature|endpoint|screen|page|api|support|module|service|command)|new feature|from scratch|yangi\b|qo'sh\w*|yarat\w*|qur\b|qurib|ishlab chiq\w*|noldan|integrat\w*|ula\b|ulab|ulash\w*|connect\w*|сделай|добавь|создай|реализуй`);
+const FEATURE = rx(String.raw`implement\w*|new (?:feature|command|endpoint|screen|page|api|module|service)|add (?:a |an |the )?(?:new )?(?:feature|endpoint|screen|page|api|support|module|service|command)|from scratch|yangi\b|yarat\w*|noldan|ishlab chiq\w*|сделай|создай|реализуй`);
 const ACTION = rx(String.raw`fix\w*|chang\w*|updat\w*|refactor\w*|migrat\w*|deploy\w*|remov\w*|delet\w*|rewrit\w*|writ\w*|mak(?:e|ing)\b|tuzat\w*|o'zgartir\w*|yangila\w*|o'chir\w*|ko'chir\w*|sozla\w*|hal qil\w*|qil\b|qilib|qiling|bajar\w*|yoz\b|yozib|исправь|напиши|перепиши|обнови`);
 const RISK = rx(String.raw`auth\w*|login|oauth|tokens?\b|permission\w*|roles?\b|ruxsat\w*|payment\w*|to'lov\w*|billing|invoice\w*|pul\b|money|wallet|nasiya|kredit\w*|credit\w*|secur\w*|xavfsiz\w*|vulnerab\w*|secrets?\b|crypt\w*|encrypt\w*|migration\w*|migratsiya\w*|schema\w*|database|ma'lumotlar bazasi|production|prod\b|release\w*|personal data|shaxsiy ma'lumot\w*|gdpr`);
 const UI = rx(String.raw`ui\b|ux\b|dizayn\w*|design\w*|ekran\w*|screens?\b|sahifa\w*|layout\w*|component\w*|figma|css\b|animat\w*|landing|interfeys\w*|interface\w*|/skill:designer-me`);
@@ -68,7 +69,7 @@ export function classify(text, config = DEFAULT_CONFIG) {
   if (critical.length) return out('critical', critical);
 
   const has = { plan: PLANNING.test(head), build: BUILD.test(head), action: ACTION.test(head), risk: RISK.test(head),
-    ui: UI.test(head), question: QUESTION.test(head) || /\?\s*$/.test(head), light: LIGHT.test(head), bug: BUGFIX.test(head) };
+    ui: UI.test(head), feature: FEATURE.test(head), question: QUESTION.test(head) || /\?\s*$/.test(head), light: LIGHT.test(head), bug: BUGFIX.test(head) };
   const acting = has.build || has.action || has.bug;
   const deep = [];
   if (has.plan) deep.push('planning');
@@ -77,7 +78,7 @@ export function classify(text, config = DEFAULT_CONFIG) {
   if (has.ui && acting) deep.push('ui');
   if (acting && t.length >= (config.longPromptChars ?? DEFAULT_CONFIG.longPromptChars)) deep.push('long-spec');
   // A plain bugfix outside risky/UI code is bounded work: the fast tier handles it (benchmark/pi-routing).
-  if (deep.length && !(deep.length === 1 && deep[0] === 'build' && has.bug && !has.risk && !has.ui && !has.plan)) {
+  if (deep.length && !(deep.length === 1 && deep[0] === 'build' && has.bug && !has.feature)) {
     return out('deep', deep);
   }
   // Strongly light only when nothing else is asked: "update the README and rewrite the parser" is not.
@@ -156,12 +157,16 @@ export function decide(cls, state, config = DEFAULT_CONFIG) {
   const keep = !cls.tier ? (cls.followUp ? 'follow-up keeps model' : 'no signal')
     : nowTier && RANK[cls.tier] < RANK[nowTier] && !cls.strong ? `stay ${nowTier}: not clearly light` : null;
   if (keep) {
-    // Keeping is overridden only when the conversation no longer fits the current model.
-    if (!state.current || fitsWindow(config, state.current, tokens, state.windowOf)) return { target: null, reason: keep };
-    const big = biggestFitting(config, tokens, state.windowOf, healthy);
-    if (!big) return { target: null, reason: 'context too large for every tier' };
-    if (same(state.current, big)) return { target: null, reason: `already ${big.tier}` };
-    return { target: big, reason: `${keep}; context ${tokens} tokens -> ${big.tier}` };
+    // Keeping is overridden only when the current model no longer fits or its provider is in cooldown.
+    const c = state.current;
+    const fits = !c || fitsWindow(config, c, tokens, state.windowOf);
+    const ok = !c || healthy(c.provider);
+    if (fits && ok) return { target: null, reason: keep };
+    const own = nowTier && fallbackFor(config, tierTarget(config, nowTier), state);
+    const alt = !ok && own ? own : biggestFitting(config, tokens, state.windowOf, healthy);
+    if (!alt) return { target: null, reason: ok ? 'context too large for every tier' : `${c.provider} failing, no healthy fallback` };
+    if (same(c, alt)) return { target: null, reason: `already ${alt.tier}` };
+    return { target: alt, reason: `${keep}; ${ok ? `context ${tokens} tokens` : `${c.provider} in cooldown`} -> ${alt.tier}` };
   }
   let target = tierTarget(config, cls.tier);
   let reason = `${cls.tier}: ${cls.reasons.join(',')}`;

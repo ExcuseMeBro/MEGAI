@@ -42,11 +42,22 @@ function hardOff(): string | null {
 }
 
 // Prompt templates and skill commands expand after the input hook; count their size too.
-function expansionChars(text: string) {
+// A command found in neither the user nor the project folder (a package's) gets a conservative budget.
+const UNKNOWN_EXPANSION_CHARS = 80_000;
+function expansionChars(text: string, cwd?: string) {
   const m = /^\/(skill:)?([a-z0-9][a-z0-9_-]*)\b/i.exec(text.trim());
   if (!m) return 0;
-  const file = m[1] ? join(AGENT, 'skills', m[2], 'SKILL.md') : join(AGENT, 'prompts', `${m[2]}.md`);
-  try { return statSync(file).size; } catch { return 0; }
+  const rel = m[1] ? join('skills', m[2], 'SKILL.md') : join('prompts', `${m[2]}.md`);
+  for (const base of [cwd && join(cwd, '.pi'), AGENT]) {
+    if (!base) continue;
+    try { return statSync(join(base, rel)).size; } catch { /* next */ }
+  }
+  return UNKNOWN_EXPANSION_CHARS;
+}
+
+// Pi's saved per-model thinking levels: switching to such a model sets that level itself.
+function savedThinking(): Record<string, string> {
+  try { return JSON.parse(readFileSync(join(AGENT, 'settings.json'), 'utf8')).modelThinkingLevels ?? {}; } catch { return {}; }
 }
 
 // Metadata only: never the prompt text.
@@ -64,7 +75,10 @@ export default function (pi: ExtensionAPI) {
   const hard = hardOff();
   let mode: Mode = hard ? 'off' : 'auto';
   // The router's own switch in flight: which events it expects, and whether the user acted meanwhile.
-  let own: { phase: 'model' | 'thinking'; model: string; clamps: number; thinking?: string; external: boolean } | undefined;
+  let own: { phase: 'model' | 'thinking'; model: string; clamps: number; saved?: string; thinking?: string;
+    external: boolean; userModel?: any; userThinking?: string } | undefined;
+  let busySwitch = false;          // one router switch at a time
+  let requestProvider: string | undefined;
   let last = '';
 
   const key = (m: any) => (m ? `${m.provider}/${m.id}` : '');
@@ -102,17 +116,27 @@ export default function (pi: ExtensionAPI) {
     try {
       if (!from || key(from) !== key(target)) {
         own.clamps = clamp ? 1 : 0;
+        own.saved = savedThinking()[key(target)];
         let ok = false;
         try { ok = await pi.setModel(model); } catch { return 'error'; }
         if (!ok) return 'noauth';
       }
-      if (own.external) return 'manual';
+      if (own.external) {
+        // The user picked during the switch: their choice wins over the commit that just landed.
+        const userModel = own.userModel, userThinking = own.userThinking;
+        if (userModel) { own.model = key(userModel); own.phase = 'model'; own.clamps = 1; try { await pi.setModel(userModel); } catch { /* keep */ } }
+        if (userThinking && pi.getThinkingLevel() !== userThinking) { own.phase = 'thinking'; own.thinking = userThinking; pi.setThinkingLevel(userThinking as any); }
+        return 'manual';
+      }
       if (target.thinking && pi.getThinkingLevel() !== target.thinking) {
         own.phase = 'thinking';
         own.thinking = target.thinking;
         pi.setThinkingLevel(target.thinking as any);
       }
       await new Promise(resolve => setImmediate(resolve)); // let Pi deliver the events of this switch
+      if (own.external && own.userThinking && pi.getThinkingLevel() !== own.userThinking) {
+        own.phase = 'thinking'; own.thinking = own.userThinking; pi.setThinkingLevel(own.userThinking as any);
+      }
       return own.external ? 'manual' : 'ok';
     } finally {
       own = undefined;
@@ -123,13 +147,20 @@ export default function (pi: ExtensionAPI) {
   async function apply(target: Target, ctx: any, reason: string, cause: string, incomingTokens = 0) {
     const from = current(ctx);
     if (hard) return false;
+    if (busySwitch) {
+      log({ cause, applied: false, reason: 'another switch in progress', to: key(target) });
+      if (cause === 'command') ctx.ui?.notify?.('Router: a model switch is already in progress; try again in a moment.', 'warning');
+      return false;
+    }
     if (factoryBusy()) {
       log({ cause, applied: false, reason: 'Factory busy', to: key(target) });
       if (cause === 'command') ctx.ui?.notify?.('Router: Factory is working; the model stays until it is idle.', 'warning');
       return false;
     }
+    busySwitch = true;
     let release!: () => void;
-    (globalThis as any)[ROUTER_SWITCHING] = new Promise<void>(resolve => { release = resolve; });
+    const reservation = new Promise<void>(resolve => { release = resolve; });
+    (globalThis as any)[ROUTER_SWITCHING] = reservation;
     try {
       let result = await trySwitch(target, ctx);
       if (result === 'manual') { manual(ctx); return false; }
@@ -153,7 +184,8 @@ export default function (pi: ExtensionAPI) {
       status(ctx);
       return true;
     } finally {
-      (globalThis as any)[ROUTER_SWITCHING] = undefined;
+      if ((globalThis as any)[ROUTER_SWITCHING] === reservation) (globalThis as any)[ROUTER_SWITCHING] = undefined;
+      busySwitch = false;
       release();
     }
   }
@@ -168,7 +200,7 @@ export default function (pi: ExtensionAPI) {
       if (FACTORY_TEXT.test(text.trim())) return;
       const cls = classify(text, config);
       const images = Array.isArray(event.images) ? event.images.length : 0;
-      const incoming = Math.ceil((text.length + expansionChars(text)) / 4) + images * IMAGE_TOKENS;
+      const incoming = Math.ceil((text.length + expansionChars(text, ctx.cwd)) / 4) + images * IMAGE_TOKENS;
       const d = decide(cls, state(ctx, incoming), config);
       if (!d.target) {
         log({ cause: 'prompt', applied: false, tier: cls.tier, reasons: cls.reasons, reason: d.reason });
@@ -180,8 +212,10 @@ export default function (pi: ExtensionAPI) {
     }
   });
 
+  pi.on('before_provider_request', (_event: any, ctx: any) => { requestProvider = ctx.model?.provider; });
   pi.on('after_provider_response', (event: any, ctx: any) => {
-    const provider = ctx.model?.provider;
+    const provider = requestProvider ?? ctx.model?.provider; // the provider that sent this request
+    requestProvider = undefined;
     const retry = Number(event.headers?.['retry-after']);
     if (health.record(provider, event.status, Number.isFinite(retry) ? retry : 0)) {
       log({ cause: 'health', provider, status: event.status, healthy: false });
@@ -207,14 +241,17 @@ export default function (pi: ExtensionAPI) {
     if (own) {
       if (key(event?.model) === own.model) return; // its own switch, even when Pi delivers it late
       own.external = true; // the user (or another client) picked a model during the router's switch
+      own.userModel = event?.model;
     }
     manual(ctx);
   });
   pi.on('thinking_level_select', (event: any, ctx: any) => {
     if (own) {
       if (own.phase === 'thinking' && event?.level === own.thinking) return;
+      if (own.phase === 'model' && own.saved && event?.level === own.saved) return; // Pi applies the saved per-model level
       if (own.clamps > 0 && event?.level !== own.thinking) { own.clamps -= 1; return; } // Pi's clamp after its setModel
       own.external = true;
+      own.userThinking = event?.level;
     }
     manual(ctx);
   });

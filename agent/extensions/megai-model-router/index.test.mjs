@@ -10,13 +10,18 @@ import test from 'node:test';
 process.env.HOME = mkdtempSync(join(tmpdir(), 'router-test-')); // keeps the decision log out of the real home
 mkdirSync(join(process.env.HOME, '.pi/agent/prompts'), { recursive: true });
 writeFileSync(join(process.env.HOME, '.pi/agent/prompts/big.md'), 'x'.repeat(200_000)); // ~50K tokens once expanded
+// Pi's saved per-model thinking level (applied by Pi itself when that model is selected)
+writeFileSync(join(process.env.HOME, '.pi/agent/settings.json'), JSON.stringify({ modelThinkingLevels: { 'openai-codex/gpt-6.2-sol': 'medium' } }));
+const PROJECT = mkdtempSync(join(tmpdir(), 'router-project-'));
+mkdirSync(join(PROJECT, '.pi/prompts'), { recursive: true });
+writeFileSync(join(PROJECT, '.pi/prompts/proj.md'), 'x'.repeat(200_000));
 const { default: router } = await import('./index.ts');
 const BUSY = Symbol.for('megai.factory.busy');
 const SWITCHING = Symbol.for('megai.router.switching');
 const DS_LEVELS = { off: null, minimal: null, low: 'low', medium: null, high: 'high', xhigh: null, max: 'max' };
 const DS = { provider: 'opencode-go', id: 'deepseek-v4.1-flash' };
 
-function harness({ argv = [], env = {}, setModel = () => true, busy = false, model = DS, thinking = 'high', idle = true } = {}) {
+function harness({ argv = [], env = {}, setModel = () => true, busy = false, model = DS, thinking = 'high', idle = true, saved = false, cwd } = {}) {
   process.argv = ['node', 'pi', ...argv];
   delete process.env.MEGAI_MODEL_ROUTER;
   delete process.env.MEGAI_FACTORY_PREP_WORKER;
@@ -30,6 +35,7 @@ function harness({ argv = [], env = {}, setModel = () => true, busy = false, mod
     get model() { return st.model; },
     modelRegistry: { find: (p, i) => (p === 'nope' ? undefined : { provider: p, id: i, reasoning: true,
       contextWindow: p === 'openai-codex' ? 500_000 : 1_000_000, thinkingLevelMap: p === 'opencode-go' ? DS_LEVELS : undefined }) },
+    cwd,
     isIdle: () => st.idle,
     getContextUsage: () => ({ tokens: st.tokens }),
     ui: { notify: m => notes.push(m), setStatus: () => {} },
@@ -44,6 +50,8 @@ function harness({ argv = [], env = {}, setModel = () => true, busy = false, mod
       const ok = await setModel(m);
       if (!ok) return false;
       st.model = { provider: m.provider, id: m.id };
+      // Pi applies a saved per-model thinking level when it selects that model.
+      if (saved && `${m.provider}/${m.id}` === 'openai-codex/gpt-6.2-sol' && st.thinking !== 'medium') { st.thinking = 'medium'; emit('thinking_level_select', { level: 'medium' }); }
       // Pi clamps an unsupported thinking level during the switch (deepseek has no xhigh).
       if (m.thinkingLevelMap && m.thinkingLevelMap[st.thinking] == null) { st.thinking = 'high'; emit('thinking_level_select', { level: 'high' }); }
       queueMicrotask(() => emit('model_select', { model: m, source: 'set' }));
@@ -205,4 +213,63 @@ test('/route with an inherited property name does nothing harmful', async () => 
   await h.route('__proto__');
   assert.equal(h.st.model.provider, 'opencode-go');
   assert.match(h.notes.at(-1), /^Router auto/);
+});
+
+test('overlapping switches: the second is refused and the reservation stays owned', async () => {
+  const gate = deferred();
+  const h = harness({ setModel: () => gate.promise });
+  const pending = h.prompt("payment webhook qo'sh");
+  await new Promise(r => setImmediate(r));
+  const reservation = globalThis[SWITCHING];
+  await h.route('fast');
+  assert.match(h.notes.at(-1), /already in progress/);
+  assert.equal(globalThis[SWITCHING], reservation, 'the second switch did not replace or clear it');
+  gate.resolve(true);
+  await pending;
+  assert.equal(globalThis[SWITCHING], undefined);
+  assert.equal(at(h.st), 'openai-codex/gpt-6.2-sol:high');
+});
+
+test('a model picked during a pending switch wins over the late commit', async () => {
+  const gate = deferred();
+  const h = harness({ setModel: () => gate.promise });
+  const pending = h.prompt("payment webhook qo'sh");
+  await new Promise(r => setImmediate(r));
+  await h.userPick({ provider: 'openai-codex', id: 'gpt-6.1-terra' });
+  gate.resolve(true);
+  await pending;
+  assert.equal(`${h.st.model.provider}/${h.st.model.id}`, 'openai-codex/gpt-6.1-terra');
+  await h.prompt('auth qanday ishlaydi?');
+  assert.equal(h.st.model.id, 'gpt-6.1-terra', 'routing is manual now');
+});
+
+test("Pi's saved per-model thinking level is not a manual pick", async () => {
+  const h = harness({ saved: true });
+  await h.prompt("payment webhook qo'sh");
+  assert.equal(at(h.st), 'openai-codex/gpt-6.2-sol:high');
+  await h.prompt('auth qanday ishlaydi?');
+  assert.equal(h.st.model.provider, 'opencode-go', 'still routing');
+});
+
+test('a failure is charged to the provider that sent the request', async () => {
+  const h = harness();
+  await h.prompt("payment webhook qo'sh");
+  await h.emit('before_provider_request', {});           // sent on GPT
+  h.st.model = DS;                                         // the session moved before the answer arrived
+  await h.emit('after_provider_response', { status: 429, headers: {} });
+  await h.prompt("payment webhook qo'sh");
+  assert.equal(h.st.model.provider, 'opencode-go', 'GPT is in cooldown, DeepSeek is not');
+});
+
+test('project prompt templates and unknown commands count toward the context fit', async () => {
+  const h = harness({ cwd: PROJECT });
+  await h.prompt("payment webhook qo'sh");
+  h.st.tokens = 390_000;
+  await h.prompt('/proj');
+  assert.equal(h.st.model.provider, 'opencode-go', 'project template ~50K');
+  const h2 = harness({ cwd: PROJECT });
+  await h2.prompt("payment webhook qo'sh");
+  h2.st.tokens = 410_000;
+  await h2.prompt('/from-some-package');
+  assert.equal(h2.st.model.provider, 'opencode-go', 'unknown command budgeted at ~20K');
 });
