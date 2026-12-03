@@ -18,7 +18,21 @@
 | 🧩 Contents | 12 extensions · 118 skills · 5 prompts (4 enabled: mdev, prdev, grill, stretch) · 5 MCP servers · 0 custom providers · 1 local package |
 | 🌱 History | one commit per snapshot on `pi` |
 
-## 🆕 What changed (snapshot 2026-12-04, ECC everywhere)
+## 🆕 What changed (snapshot 2026-12-04, lean prompt works again)
+
+megai#1668. An audit of the last 7 days (98K model requests) showed every request carried a 131K-char system prompt, 90K of it the full listing of all 176 skills. `megai-lean-prompt` was installed but did nothing.
+
+| | Change |
+|---|---|
+| 🐛 | **Cause**: the `ipython` extension returned `systemPrompt` from `before_agent_start`. Pi then freezes the prompt and ignores the prompt options, so `megai-lean-prompt` (which loads later) quit, and the `mcp_servers` section was dropped too. No error is shown for this |
+| 🐍 | **`ipython`** adds its `core.md` as a prompt section (`<unharnessed>`) instead. `megai-factory` does the same for project lessons (`<project_lessons>`). Both still append to a prompt that some other extension has already frozen (`pi-autoresearch` in its mode); sections added after such a freeze are still lost, and the probe reports it |
+| ✂️ | **`megai-lean-prompt`** also works on a frozen prompt: it removes the compacted skills from the rendered `<available_skills>` text and puts the catalog after it, only when every compacted skill is found in the shape Pi renders. New `nameOnly` list in `config.json`: 42 ECC skills for stacks no project here uses (Perl, Laravel, Rails, Quarkus, Godot, C++, Swift, …) are listed by name alone. All 138 ECC skills stay enabled and loadable (megai#1659 is unchanged) |
+| 📉 | **Measured** on the same one-line prompt, `opencode-go/deepseek-v4.1-flash`, one run each: system prompt 131,051 → 65,643 chars, input tokens 41,411 → 24,254 (−41%). All 176 skill names are still in the prompt, and `mcp_servers` is back |
+| 🔬 | **`prompt-probe.mjs`** (in `agent/extensions/megai-lean-prompt/`): runs `pi -p` with a throwaway extension that captures the provider payload and exits before the request, so nothing is sent. It prints the size of each prompt section and fails when the catalog is missing, a model-visible skill is no longer named, more than 12 skills are listed in full, the prompt is over 80,000 chars, or a `--require` section (`mcp_servers`) is absent. New root `CHECKS.md` holds this check. Tests: `node --test agent/extensions/megai-lean-prompt/lean-core.test.mjs` (13) |
+| ⚙️ | `settings.json`: `notices.cacheMisses: true`, so Pi says when a response re-bills a large part of the prompt cache |
+| ⏭️ | Left as they are: `retry.maxRetries: 8` (set on purpose on 2026-12-03, only matters when a provider fails), `modelThinkingLevels` (read by the model router, megai#1621), and the length of `AGENTS.md` (megai#1439 already moved the trigger-loaded parts to `rules/`) |
+
+## Earlier: snapshot 2026-12-04, ECC everywhere
 
 megai#1659. [affaan-m/ECC](https://github.com/affaan-m/ECC) **v2.2.3** (MIT, pinned at `4adeee6`) is installed the way its README says, with everything on, on the Mac and the worker.
 
@@ -255,7 +269,7 @@ agent/                 → ~/.pi/agent
 ├── APPEND_SYSTEM.md   system prompt addendum
 ├── factory.json       Factory review gate: reviewer model, fail level, repair rounds
 ├── defaults/          ORCHESTRATOR.md, AGENTS.md, verify.mjs
-├── extensions/        🛡️ megai-action-boundary · 🔁 megai-keep-going · ✂️ megai-lean-prompt
+├── extensions/        🛡️ megai-action-boundary · 🔁 megai-keep-going · ✂️ megai-lean-prompt (+ prompt-probe.mjs)
 │                      📏 megai-project-size · 🔎 tgrep · 🐍 ipython · 🏭 megai-factory
 │                      🌊 megai-factory-flow · 🧪 megai-test-guard · 💰 megai-budget-guard
 │                      📡 beacon · 🎯 opencode-single-model

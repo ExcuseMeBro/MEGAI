@@ -90,6 +90,9 @@
   "retry": {
     "maxRetries": 8
   },
+  "notices": {
+    "cacheMisses": true
+  },
   "enabledModels": [
     "opencode-go/deepseek-v4.1-flash",
     "openai-codex/gpt-6.2-sol",

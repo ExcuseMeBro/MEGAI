@@ -187,7 +187,15 @@ export default function factory(pi: ExtensionAPI) {
       const project = await projectOf(ctx.cwd);
       if (!project) return;
       const section = lessonsPrompt(project, await readLessons(getAgentDir(), project));
-      if (section) return { systemPrompt: event.systemPrompt + section };
+      if (!section) return;
+      // A section, not a returned prompt: returning `systemPrompt` freezes the prompt, and
+      // what later extensions add through the prompt options is dropped.
+      const options = (event as any).systemPromptOptions;
+      if (options && options.forceSystemPrompt === undefined) {
+        options.sections = { ...(options.sections ?? {}), project_lessons: section.trim() };
+        return;
+      }
+      return { systemPrompt: event.systemPrompt + section };
     } catch {
       // Lessons are advisory; an unreadable file never blocks a prompt.
     }

@@ -3,8 +3,8 @@
  *
  * Port of Unharnessed's tool (crates/uh-core/src/tools/ipython.rs; kernel protocol v3 from
  * unharnessed-runtime/src/rlm/repl.md, commit in SOURCE). Same bootstrap cell, result text and
- * `[bash-done pid:N exit:M]` completion notices as Unharnessed, and its core.md is appended to the
- * system prompt while the tool is active.
+ * `[bash-done pid:N exit:M]` completion notices as Unharnessed, and its core.md is a system prompt
+ * section (`<unharnessed>`) while the tool is active.
  *
  * Local additions:
  * - every cell first passes megai-action-boundary's classifier over the shell commands visible in
@@ -373,6 +373,7 @@ export default function (pi: ExtensionAPI) {
 	const kernel = new Kernel();
 	const deadline = Number(process.env.PI_IPYTHON_DEADLINE_EPOCH_MS ?? Date.now() + 8 * 3600 * 1000);
 	const coreMd = readFileSync(join(HERE, "core.md"), "utf8").trim();
+	const CORE_SECTION = "unharnessed";
 	let lastCtx: any;
 	let interactive = false;
 	let wakeTimer: ReturnType<typeof setTimeout> | undefined;
@@ -431,6 +432,13 @@ export default function (pi: ExtensionAPI) {
 		const opts = event.systemPromptOptions;
 		const tools: string[] = opts?.selectedTools ?? pi.getActiveTools();
 		if (!tools.includes("ipython") || !coreMd) return;
+		// Add core.md as a prompt section. Returning `systemPrompt` would freeze the whole
+		// prompt (Pi's forceSystemPrompt), and every later extension that edits
+		// systemPromptOptions, megai-lean-prompt above all, would silently do nothing.
+		if (opts && opts.forceSystemPrompt === undefined) {
+			opts.sections = { ...(opts.sections ?? {}), [CORE_SECTION]: coreMd };
+			return;
+		}
 		return { systemPrompt: `${event.systemPrompt}\n\n${coreMd}` };
 	});
 
