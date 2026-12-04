@@ -38,9 +38,15 @@ const OUTPUT_CAP_CHARS = 100_000;
 const NOTICE_BATCH_MS = 2 * 60 * 1000;
 const INTERRUPT_GRACE_MS = 15_000;
 const HOLD_NUDGES_PER_RUN = 3;
-const END_TURN_RULE = "- Do not hold the turn with `sleep` or long blocking awaits: end the turn and wait for the notification.";
+const END_TURN_RULE = /^- .*end the turn and wait for the notification.*$/m;
 const HOLD_TURN_RULE =
-	"- This host shows only work done inside the turn, and a turn ended with a running job is never resumed visibly. Keep long jobs (tests, builds, lock waits) in the turn: `await handle` in a cell (the user can stop it from the UI), or poll `.poll()`/`.tail()` across cells. Never end the turn while a `bash()` job still runs, and never end it with a promise to continue later. Do not use `sleep` loops.";
+	"- This host shows only work done inside the turn, and a turn ended with a running job is never resumed visibly. Keep long jobs (tests, builds, lock waits) in the turn: `await handle` in a cell (the user can stop it from the UI), or poll `.poll()`/`.tail()` across cells. Never end the turn while a `bash()` job you started for this request still runs (a long-lived server the user asked to keep is the exception: say so), and never end it with a promise to continue later. Do not use `sleep` loops.";
+
+/** core.md for the session: in hold mode the end-the-turn rule becomes the await-in-the-turn rule. */
+export function promptFor(coreMd: string, holdTurn: boolean): string {
+	if (!holdTurn) return coreMd;
+	return END_TURN_RULE.test(coreMd) ? coreMd.replace(END_TURN_RULE, HOLD_TURN_RULE) : `${coreMd}\n\n${HOLD_TURN_RULE}`;
+}
 const BASH_ACTIVITY_MIME = "application/vnd.unharnessed.bash-activity+json";
 const IMAGE_MIME_TYPES = ["image/jpeg", "image/png", "image/gif", "image/webp"];
 
@@ -97,6 +103,7 @@ class Kernel {
 	private orphanOutput = "";
 	private activeCell?: string;
 	readonly activities = new Map<string, boolean>();
+	onActivityStart?: (id: string) => void;
 	notices: Notice[] = [];
 	private waiters: Array<() => void> = [];
 	restartedSinceLastCall = false;
@@ -224,6 +231,7 @@ class Kernel {
 				const data = ev.data ?? {};
 				const activity = data[BASH_ACTIVITY_MIME];
 				if (activity && typeof activity.id === "string") {
+					if (activity.active && !this.activities.get(activity.id)) this.onActivityStart?.(activity.id);
 					this.activities.set(activity.id, !!activity.active);
 					if (!activity.active) this.activities.delete(activity.id);
 					this.changed();
@@ -338,9 +346,10 @@ class Kernel {
 		return false;
 	}
 
-	get runningCount(): number {
+	/** How many of `ids` are still running. */
+	runningOf(ids: Iterable<string>): number {
 		let n = 0;
-		for (const active of this.activities.values()) if (active) n++;
+		for (const id of ids) if (this.activities.get(id)) n++;
 		return n;
 	}
 
@@ -394,6 +403,9 @@ export default function (pi: ExtensionAPI) {
 	// rpc hosts (T3 Code): keep background work inside the visible run.
 	let holdTurn = false;
 	let holdNudges = 0;
+	// bash() jobs started since the last settled run; only these hold the turn.
+	const runJobs = new Set<string>();
+	kernel.onActivityStart = (id) => runJobs.add(id);
 	let wakeTimer: ReturnType<typeof setTimeout> | undefined;
 
 	// Load the boundary's classifier. No boundary installed: no gate. Installed but unloadable:
@@ -423,7 +435,7 @@ export default function (pi: ExtensionAPI) {
 
 	const holdMessage = (running: number) => ({
 		customType: "async_bash_running",
-		content: `[bash-running count:${running}]\n\n${running} bash() job(s) started in this session are still running. This host shows only work done inside the turn, so do not end it yet: await the job handle in a cell (or check it with .poll()/.tail()), then report the result. If the job is a long-lived server you meant to keep, stop it or say so explicitly.`,
+		content: `[bash-running count:${running}]\n\n${running} bash() job(s) started for this request are still running. This host shows only work done inside the turn, so do not end it yet: await the job handle in a cell (or check it with .poll()/.tail()), then report the result. If the job is a long-lived server you meant to keep, stop it or say so explicitly.`,
 		display: true,
 		details: { running },
 	});
@@ -459,7 +471,7 @@ export default function (pi: ExtensionAPI) {
 		const opts = event.systemPromptOptions;
 		const tools: string[] = opts?.selectedTools ?? pi.getActiveTools();
 		if (!tools.includes("ipython") || !coreMd) return;
-		const prompt = holdTurn ? coreMd.replace(END_TURN_RULE, HOLD_TURN_RULE) : coreMd;
+		const prompt = promptFor(coreMd, holdTurn);
 		// Add core.md as a prompt section. Returning `systemPrompt` would freeze the whole
 		// prompt (Pi's forceSystemPrompt), and every later extension that edits
 		// systemPromptOptions, megai-lean-prompt above all, would silently do nothing.
@@ -565,13 +577,16 @@ export default function (pi: ExtensionAPI) {
 		if (notices.length > 0) {
 			return { entries: [...(event.entries ?? []), { type: "custom_message", ...noticeMessage(notices) }], continue: true };
 		}
-		if (!holdTurn || !kernel.commandRunning || holdNudges >= HOLD_NUDGES_PER_RUN) return;
+		if (!holdTurn || event.continue || ctx?.hasPendingMessages?.() || holdNudges >= HOLD_NUDGES_PER_RUN) return;
+		const running = kernel.runningOf(runJobs);
+		if (running === 0) return;
 		holdNudges++;
-		return { entries: [...(event.entries ?? []), { type: "custom_message", ...holdMessage(kernel.runningCount) }], continue: true };
+		return { entries: [...(event.entries ?? []), { type: "custom_message", ...holdMessage(running) }], continue: true };
 	});
 
 	pi.on("agent_settled", async () => {
 		holdNudges = 0;
+		runJobs.clear();
 	});
 
 	pi.on("session_shutdown", async () => {
