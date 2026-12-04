@@ -1,0 +1,125 @@
+import type { ExtensionAPI } from '@earendil-works/pi-coding-agent';
+
+/**
+ * megai-rpc-hold (megai#1686): rpc hosts (T3 Code) only show work done inside a run. A
+ * background acp_delegate run reports back through a later, self-started turn that the
+ * host does not show, so the visible run looks finished while the work silently stops.
+ *
+ * In rpc mode (or MEGAI_RPC_HOLD=1; =0 turns it off) this extension:
+ * - adds a short rule to the system prompt: wait for what you started inside the turn;
+ * - tracks async acp_delegate runs started in the current run from their tool results
+ *   (details.kind "delegate", details.runId, details.status);
+ * - when the model tries to end the run while one of them still runs, continues the run
+ *   with a visible message asking for acp_delegate_wait. Bounded: NUDGES_IN_A_ROW without a
+ *   delegate tool call in between, NUDGES_MAX per run. TUI and print modes are unchanged.
+ */
+export const CUSTOM_TYPE = 'megai-rpc-hold';
+export const NUDGES_IN_A_ROW = 3;
+export const NUDGES_MAX = 120; // 120 waits of 300 s = 10 h
+const RUNNING = new Set(['running', 'queued']);
+const DELEGATE_TOOLS = new Set(['acp_delegate', 'acp_delegate_wait', 'acp_delegate_cancel']);
+const NOTICE = /\[acp_delegate (?:completed|FAILED|cancelled|timed out)[^\n]*?runId `?(del_[\w-]+)/gi;
+
+export const HOLD_RULE = [
+  'This host shows only work done inside the current run; a turn started later by a notification is invisible to the user.',
+  'So never end the turn while work you started for this request is still running:',
+  '- acp_delegate async runs: call acp_delegate_wait({ runId, timeout: 300000 }) and call it again on a wait timeout until the run finishes (this overrides "do not keep waiting"), or acp_delegate_cancel a run you no longer need;',
+  '- a busy shared lock or slot (e.g. the heavy-test lock): wait for it inside the turn with a blocking command (lockf -t <seconds>) instead of ending the turn with "queued";',
+  'End the turn only with the finished result, a reserved blocker, or a long-lived server you say you left running.',
+].join('\n');
+
+export function holdFromEnv(mode: string | undefined, env: NodeJS.ProcessEnv = process.env): boolean {
+  const v = String(env.MEGAI_RPC_HOLD ?? '').trim();
+  if (v === '1') return true;
+  if (v === '0') return false;
+  return mode === 'rpc';
+}
+
+function textOf(content: unknown): string {
+  if (typeof content === 'string') return content;
+  if (!Array.isArray(content)) return '';
+  return content.filter((c: any) => c?.type === 'text' && typeof c.text === 'string').map((c: any) => c.text).join('\n');
+}
+
+export type Pending = Map<string, string>;
+
+/** Update the pending set from one tool result; true when it was a delegate tool. */
+export function trackToolResult(pending: Pending, event: any): boolean {
+  if (!DELEGATE_TOOLS.has(String(event?.toolName ?? ''))) return false;
+  const d = event?.details;
+  if (d?.kind !== 'delegate' || typeof d.runId !== 'string') return true;
+  if (RUNNING.has(String(d.status))) {
+    // A sync acp_delegate call (async:false) returns only after the run ended.
+    if (event.toolName === 'acp_delegate' && event.input?.async === false) return true;
+    pending.set(d.runId, String(d.agent ?? 'delegate'));
+  } else if (d.status) {
+    pending.delete(d.runId);
+  }
+  return true;
+}
+
+/** Completion notifications injected into the chat end a pending run too. */
+export function trackMessage(pending: Pending, message: any): void {
+  if (!pending.size || !message || message.role === 'assistant') return;
+  for (const m of textOf(message.content).matchAll(NOTICE)) pending.delete(m[1]);
+}
+
+export function buildNudge(pending: Pending, round: number): string {
+  const list = [...pending].map(([id, agent]) => `\`${id}\` (${agent})`).join(', ');
+  return [
+    `[megai rpc-hold ${round}] ${pending.size} background delegate run(s) you started are still running: ${list}.`,
+    'This host shows only the current run, so do not end the turn yet.',
+    'Call acp_delegate_wait({ runId, timeout: 300000 }) for each (again after a wait timeout), then finish the task with their results.',
+    'Cancel a run with acp_delegate_cancel only if it is no longer needed.',
+  ].join(' ');
+}
+
+export default function (pi: ExtensionAPI) {
+  let hold = false;
+  const pending: Pending = new Map();
+  let inRow = 0;
+  let total = 0;
+  const reset = () => { pending.clear(); inRow = 0; total = 0; };
+
+  pi.on('session_start', async (_event: any, ctx: any) => {
+    hold = holdFromEnv(ctx?.mode);
+    reset();
+  });
+
+  pi.on('before_agent_start', async (event: any) => {
+    if (!hold) return;
+    const sections = event?.systemPromptOptions?.sections;
+    if (sections && typeof sections === 'object') sections.rpc_host = HOLD_RULE;
+    else if (typeof event?.systemPrompt === 'string') return { systemPrompt: `${event.systemPrompt}\n\n<rpc_host>\n${HOLD_RULE}\n</rpc_host>` };
+  });
+
+  pi.on('tool_result', async (event: any) => {
+    if (hold && trackToolResult(pending, event)) inRow = 0;
+  });
+
+  pi.on('message_end', async (event: any) => {
+    if (hold) trackMessage(pending, event?.message);
+  });
+
+  pi.on('agent_before_settle', async (event: any, ctx: any) => {
+    try {
+      if (!hold || !pending.size || (event?.outcome && event.outcome !== 'completed')) return;
+      if (event?.continue || ctx?.hasPendingMessages?.() || (event?.context?.pendingMessages?.length ?? 0) > 0) return;
+      if (inRow >= NUDGES_IN_A_ROW || total >= NUDGES_MAX) return;
+      inRow++;
+      total++;
+      return {
+        entries: [...(event?.entries ?? []), {
+          type: 'custom_message', customType: CUSTOM_TYPE, display: true,
+          content: buildNudge(pending, total), details: { runs: [...pending.keys()], round: total },
+        }],
+        continue: true,
+      };
+    } catch {
+      return; // fail open: never break settlement
+    }
+  });
+
+  // Only runs started for the current request hold a run.
+  pi.on('agent_settled', async () => reset());
+}

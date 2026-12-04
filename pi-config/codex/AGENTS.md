@@ -235,11 +235,14 @@ is never full-suite evidence. Never auto-install it or edit unrelated projects.
 - Before starting any heavy job that must stay local, read
   `~/.pi/agent/rules/local-heavy-jobs.md`. Its `megai-task-resources mem` thresholds
   replace the defaults under Memory and process bounds; unavailable memory data means
-  defer. The job runs under
-  `/usr/bin/lockf -k -t 0 ~/.pi/agent/.mac-heavy-test.lock`; keep the lock file.
-- Busy slot or failed preflight: do not poll or retry unchanged. Record the exact
-  pending gate in Brokan without moving it to `review`. No reduced suite, early push
-  or review status substitutes for required evidence.
+  defer. The job runs in the foreground under
+  `/usr/bin/lockf -k -t 3600 ~/.pi/agent/.mac-heavy-test.lock` (waits up to an hour for
+  a busy slot inside the turn; give the tool call a timeout above wait plus run); keep
+  the lock file. Never end the turn with the job "queued": hosts such as T3 Code show
+  only work inside the current run.
+- Slot still busy after that wait, or failed preflight: do not poll or retry unchanged.
+  Record the exact pending gate in Brokan without moving it to `review`. No reduced
+  suite, early push or review status substitutes for required evidence.
 
 ## Persistent memory (Engram)
 
