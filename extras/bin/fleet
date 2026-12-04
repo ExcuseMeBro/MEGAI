@@ -1,0 +1,53 @@
+#!/usr/bin/env bash
+# fleet — one switch for where agents run heavy work (megai#1665).
+#
+#   fleet                 show the current mode (same as `fleet status`)
+#   fleet mac             Mac only (default): `worker` refuses new jobs, run everything here
+#   fleet mac+worker      Mac + the shared worker PC: `worker run`/`exec`/`agent start` work
+#                         (aliases: both, worker, on)
+#   fleet off             alias for `fleet mac`
+#
+# The mode lives in ~/.config/fleet/mode ($FLEET_MODE_FILE overrides it). No file, or
+# anything unreadable, means `mac`.
+set -euo pipefail
+FILE="${FLEET_MODE_FILE:-$HOME/.config/fleet/mode}"
+# A relative override becomes ./NAME so no tool reads it as an option (e.g. "-").
+case "$FILE" in /*) ;; *) FILE="./$FILE" ;; esac
+
+# Only a regular file whose bytes are exactly "mac+worker" (optionally plus one final
+# newline) turns the worker on; anything else, including a symlink, FIFO or directory, is `mac`.
+current() {
+  local f="$FILE"
+  if [ -f "$f" ] && [ ! -L "$f" ] && [ -r "$f" ] && { printf 'mac+worker' | cmp -s - "$f" || printf 'mac+worker\n' | cmp -s - "$f"; }; then
+    echo mac+worker
+  else
+    echo mac
+  fi
+}
+
+describe() {
+  case "$1" in
+    mac) echo "fleet: mac (default) - only this Mac; \`worker\` refuses new jobs. Switch: fleet mac+worker" ;;
+    mac+worker) echo "fleet: mac+worker - heavy tests/builds go to the shared worker via \`worker\`. Switch back: fleet mac" ;;
+  esac
+}
+
+set_mode() {
+  if [ -e "$FILE" ] || [ -L "$FILE" ]; then
+    [ -f "$FILE" ] && [ ! -L "$FILE" ] || { echo "fleet: $FILE is not a regular file; not changed" >&2; exit 2; }
+  fi
+  mkdir -p "$(dirname "$FILE")"
+  local tmp; tmp=$(mktemp "$FILE.XXXXXX")
+  printf '%s\n' "$1" > "$tmp"
+  mv -f "$tmp" "$FILE"
+  describe "$1"
+}
+
+case "${1:-status}" in
+  status|"") describe "$(current)" ;;
+  -q|--quiet|get) current ;;
+  mac|off|mac-only|local) set_mode mac ;;
+  mac+worker|both|worker|on|mac-worker) set_mode mac+worker ;;
+  -h|--help|help) awk 'NR==1{next} /^#/{sub(/^# ?/,""); print; next} {exit}' "$0" ;;
+  *) echo "fleet: unknown mode '$1' (use: mac | mac+worker | status)" >&2; exit 2 ;;
+esac

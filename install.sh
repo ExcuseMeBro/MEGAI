@@ -149,6 +149,56 @@ PY
 		done
 	fi
 	note "$(find "$HERE/agent" -type f | wc -l | tr -d ' ') files restored"
+	# Fleet switch (megai#1665). A new machine starts in the default `mac` mode (no mode file).
+	# `fleet` and the `worker` wrapper that enforces it are one unit: both are verified in a
+	# staging dir (fake ssh, temp mode file) and replaced together, or neither is touched.
+	if [ ! -f "$HERE/extras/bin/fleet" ] || [ ! -f "$HERE/extras/bin/worker" ]; then
+		warn "this snapshot has no verified fleet/worker pair; the fleet rules in AGENTS.md are NOT enforced here until ~/.local/bin/worker has the fleet gate"
+	else
+		stage=$(mktemp -d)
+		for f in fleet worker fleet.test.sh; do [ -f "$HERE/extras/bin/$f" ] && install -m 755 "$HERE/extras/bin/$f" "$stage/$f"; done
+		if [ -d "$HOME/.local/bin/fleet" ] || [ -d "$HOME/.local/bin/worker" ]; then
+			# A directory (or a link to one) would swallow the rename (mv moves into it).
+			warn "fleet switch NOT installed: ~/.local/bin/fleet or worker is a directory; move it away and rerun"
+		elif [ -x "$stage/fleet.test.sh" ] &&
+			FLEET_BIN="$stage/fleet" WORKER_BIN="$stage/worker" "$stage/fleet.test.sh" </dev/null >>"$LOG" 2>&1; then
+			mkdir -p "$HOME/.local/bin" "$HOME/.local/share/fleet"
+			had=""
+			for f in fleet worker; do
+				# -L too: a (dangling) symlink is an entry to keep; -P copies the link itself.
+				[ -e "$HOME/.local/bin/$f" ] || [ -L "$HOME/.local/bin/$f" ] || continue
+				had="$had $f"; mkdir -p "$stage/orig"; cp -pP "$HOME/.local/bin/$f" "$stage/orig/$f"
+				cmp -s "$HOME/.local/bin/$f" "$stage/$f" 2>/dev/null || { mkdir -p "$backup/.local/bin"; cp -pP "$HOME/.local/bin/$f" "$backup/.local/bin/$f"; }
+			done
+			# Copy both into a fresh private dir next to the targets (same filesystem), rename them
+			# in (atomic per file), then check the final paths hold exactly the tested bytes; on
+			# any failure put the previous state back so the pair never ends up mixed.
+			if ! pub=$(mktemp -d "$HOME/.local/bin/.fleet-publish.XXXXXX"); then
+				warn "fleet switch NOT installed: cannot write to ~/.local/bin; nothing was changed"
+			elif cp "$stage/worker" "$pub/worker" && cp "$stage/fleet" "$pub/fleet" && chmod 755 "$pub/worker" "$pub/fleet" &&
+				mv -f "$pub/worker" "$HOME/.local/bin/worker" && mv -f "$pub/fleet" "$HOME/.local/bin/fleet" &&
+				[ -f "$HOME/.local/bin/worker" ] && [ ! -L "$HOME/.local/bin/worker" ] && cmp -s "$HOME/.local/bin/worker" "$stage/worker" &&
+				[ -f "$HOME/.local/bin/fleet" ] && [ ! -L "$HOME/.local/bin/fleet" ] && cmp -s "$HOME/.local/bin/fleet" "$stage/fleet"; then
+				rm -rf "$pub"
+				install -m 755 "$stage/fleet.test.sh" "$HOME/.local/share/fleet/fleet.test.sh"
+				note "~/.local/bin/fleet + worker gate verified (mode: $("$HOME/.local/bin/fleet" get))"
+			else
+				rm -rf "${pub:-/nonexistent}"
+				rb=ok
+				for f in fleet worker; do
+					case " $had " in
+						*" $f "*) rm -f "$HOME/.local/bin/$f" && cp -pP "$stage/orig/$f" "$HOME/.local/bin/$f" || rb=failed ;;
+						*) rm -f "$HOME/.local/bin/$f" || rb=failed ;;
+					esac
+				done
+				if [ "$rb" = ok ]; then warn "fleet switch NOT installed: could not replace ~/.local/bin/fleet and worker; the previous state was restored"
+				else warn "fleet switch NOT installed and rollback FAILED: check ~/.local/bin/fleet and worker by hand (originals in $backup/.local/bin)"; fi
+			fi
+		else
+			warn "fleet switch NOT installed: the snapshot's fleet/worker pair failed fleet.test.sh (see $LOG); ~/.local/bin/fleet and worker were left as they were"
+		fi
+		rm -rf "$stage"
+	fi
 fi
 
 # ---------------------------------------------------------------- Codex CLI config

@@ -180,32 +180,34 @@ Before iterative pytest runs read `~/.pi/agent/rules/testscope.md`. Required sui
 final acceptance gates and intentional full runs use `TESTSCOPE=off`; a selected run
 is never full-suite evidence. Never auto-install it or edit unrelated projects.
 
-## Shared worker PC (default for heavy work)
+## Fleet mode and the shared worker PC
 
-- Heavy tests, builds, type-checks and dependency installs run on the shared
-  worker PC (`bro@100.118.29.6`, 20 CPU / 31 GB / Kiri, key-based SSH over
-  Tailscale) through `~/.local/bin/worker`, in every project and every agent
-  (Pi, Claude Code, Codex). The Mac stays for editing, git, light checks and
-  what needs the Mac itself.
+- One switch decides where heavy work runs: `fleet` shows it, `fleet mac`
+  (default) keeps everything on this Mac, `fleet mac+worker` adds the shared worker
+  PC (`bro@100.118.29.6`, 20 CPU / 31 GB / Kiri, key-based SSH over Tailscale).
+  Only the user switches it; agents read it (`fleet`) before heavy work and never change it.
+  On bro itself the switch does not apply: agents there skip `fleet` and the Mac
+  preflight and run heavy work locally under `~/.pi/agent/rules/worker.md`.
+- `mac` mode: heavy tests, builds, type-checks and installs run on the Mac under
+  `~/.pi/agent/rules/local-heavy-jobs.md` (preflight, lock, memory bounds); `worker
+  run`/`exec`/`agent start` exit 3. Acceptance evidence is the local run on the
+  candidate's full SHA. Do not ask the user to turn the worker on.
+- `mac+worker` mode: heavy jobs go through `~/.local/bin/worker` in every project and
+  agent (Pi, Claude Code, Codex); the Mac keeps editing, git, light checks and what
+  needs the Mac itself (iOS simulator/Xcode, Android emulator, a local browser or
+  device, macOS-only tooling), and takes the job when `worker status` fails (report it).
+  Before the first `worker run` of a session read `~/.pi/agent/rules/worker.md`. Only
+  dummy/test values go in `--env-file`; GPU only when the task needs it. Acceptance:
+  run the required suite with `--ref <full SHA>` on the project's engine/version (a
+  database the suite needs runs in the job, never shared or production data) and
+  record "worker" and the job name.
 - The Mac is the primary host: agent threads, task worktrees and the Brokan
   board live here. The board runs as the LaunchAgent
   `com.github.excusemebro.brokan` at http://localhost:1317 with data in
   `~/brokan`, and agents use stdio `brokan mcp` against it (no remote
-  `brokan connect`, no SSH tunnel to bro). bro is only the shared worker for
-  heavy jobs through `worker`.
-- Before the first `worker run` of a session read `~/.pi/agent/rules/worker.md`
-  (syntax, limits, GPU, parallelism, caches, image recipes). Only dummy/test values
-  go in `--env-file`; GPU only when the task needs it.
-- Acceptance/delivery evidence: run the required suite with `--ref <full SHA>`
-  of the candidate, using the engine/version the project requires (a database
-  service the suite needs runs in the job command or a project recipe, never
-  shared or production data). Record "worker" and the job name with the result.
+  `brokan connect`, no SSH tunnel to bro).
 - Never send production secrets, `.env` files with real values or private keys
   to the worker; it receives source and test configuration only.
-- Run on the Mac instead (with the preflight and lock below) only when the job
-  needs this machine: iOS simulator/Xcode, Android emulator, a local browser
-  or device, macOS-only tooling. Do the same when `worker status` fails;
-  report that the worker was unreachable.
 
 ## Parallel delivery on this Mac
 

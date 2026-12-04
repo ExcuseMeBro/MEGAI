@@ -5,7 +5,8 @@
   may overlap on disjoint resources. Assign a single owner for each repository's
   delivery; never integrate two changes into the same `dev` concurrently.
 - Compare required test commands and environments early. Heavy jobs go to the
-  shared worker (section above). Before starting any heavy job that must stay
+  shared worker only in fleet mode `mac+worker` (`fleet`; section above); in the
+  default `mac` mode they run here. Before starting any heavy job that must stay
   local, keep the existing `megai-task-resources mem` preflight. On
   this Mac, defer heavy work when the compressor is at least 80% of RAM
   (`compressor_bytes * 5 >= total_bytes * 4`) or used swap exceeds 80% of
@@ -18,8 +19,9 @@
   Keep the lock file; only the running command holds the slot.
 - If the slot is busy or the preflight does not pass, do not poll or retry
   unchanged. Keep the candidate, finish lightweight checks and diff review, and
-  record the exact pending gate in Brokan without moving it to `review`. The
-  shared worker is the authorized test host for this; use other CI or test hosts
+  record the exact pending gate in Brokan without moving it to `review`. In fleet
+  mode `mac+worker` the shared worker is the authorized test host for this (in
+  `mac` mode never `worker run`, and never switch the mode yourself); use other CI or test hosts
   only if the project's acceptance permits it;
   it must test the exact candidate with the required engine/version and full suite.
   If no such runner is available, use the next passable local slot. No reduced
