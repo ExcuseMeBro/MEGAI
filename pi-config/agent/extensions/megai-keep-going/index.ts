@@ -11,25 +11,35 @@ import { buildJudgeInput, pickJudge, runJudge } from './judge.mjs';
 // The budget is derived from the transcript, so it survives reloads and restarts.
 const EDIT_TOOLS = new Set(['edit', 'write', 'multi_edit', 'apply_patch', 'codemode']);
 // Shell tools may also write files; only the judge is told, the regex stays strict.
-// A shell call counts when its body looks like a write (the codex hook's EDIT_BODY idea,
-// with command verbs anchored so a quoted grep pattern does not count), so read-only
-// runs still report "no" (megai#1684). Bodies are JSON, so a newline is a literal \n.
+// A shell call counts when it looks like a write (the codex hook's EDIT_BODY idea), so
+// read-only runs still report "no" (megai#1684). Quoted text is masked first, so a
+// grep pattern such as "cat >" or 'a > b' never counts as a write.
 const SHELL_TOOLS = new Set(['bash', 'ipython']);
-const CMD = String.raw`(?:^|[;&|(\x60]|\\n|":"|bash\(\\?["'])\s*`;
-const SH_WRITE = new RegExp(String.raw`\*\*\* Begin Patch|apply_patch|sed -i|perl -pi|cat\s*>|\|\s*tee\s|git (?:commit|apply|checkout|restore|mv|rm)\b|`
-  + CMD + String.raw`(?:mv|cp|rm|touch|mkdir|tee|ln|install)\s`);
-const SH_REDIRECT = /(?<![\d&>-])>>?\s*(?!\/dev\/null)["']?[~\w./][\w./~-]*/;
-const W = String.raw`(?:(?<![\w.])|(?<=\\n))`; // word start; a JSON-escaped newline counts as a boundary
-const PY_WRITE = new RegExp(String.raw`%%writefile|${W}open\([^)]*,\s*(?:mode\s*=\s*)?\\?["'][wax]|\.write_(?:text|bytes)\(|\.to_(?:csv|json|parquet|excel|pickle|feather)\(|${W}(?:json|pickle)\.dump\(|${W}np\.save|${W}shutil\.(?:copy|move|rmtree)|${W}os\.(?:rename|replace|remove|unlink|makedirs|mkdir)\(|writeFile`, 'i');
+const unquote = (s: string): string => s.replace(/'[^']*'|"(?:\\.|[^"\\])*"/g, "''");
+const SH_WRITE = /(?:^|[;&|(`]|&&|\|\|)\s*(?:sudo\s+)?(?:mv|cp|rm|touch|mkdir|tee|ln|install|truncate|patch|apply_patch|sed\s+-i|perl\s+-p?i|git\s+(?:commit|apply|checkout|restore|mv|rm|am|stash))\b|\|\s*tee\b|\*\*\* Begin Patch|(?<![\d&>=<-])>>?\s*(?!&|\/dev\/null\b)[^\s;&|<>]/m;
+const INTERP = /(?:^|[;&|(\s])(?:python3?|node|ruby|perl)\s+(?:-[ce]\b|-\s*<<)/m;
+const W = String.raw`(?<![\w.])`;
+const PY_WRITE = new RegExp(String.raw`%%writefile|${W}open\([^)]*,\s*(?:mode\s*=\s*)?["'][wax]|\.write_(?:text|bytes)\(|\.to_(?:csv|json|parquet|excel|pickle|feather)\(|${W}(?:json|pickle)\.dump\(|${W}np\.save|${W}shutil\.(?:copy|move|rmtree)|${W}os\.(?:rename|replace|remove|unlink|makedirs|mkdir)\(|writeFile`, 'i');
+const shWrites = (cmd: string): boolean =>
+  SH_WRITE.test(unquote(cmd).replace(/\d?>&\d/g, ' ')) || (INTERP.test(cmd) && PY_WRITE.test(cmd));
+const pyShell = (code: string): string[] => {
+  const out: string[] = [];
+  const cell = /^%%(?:bash|sh|script\s+\w+)\s*\n([\s\S]*)/.exec(code);
+  if (cell) return [cell[1]];
+  for (const m of code.matchAll(/^\s*!(.*)$/gm)) out.push(m[1]);
+  for (const m of code.matchAll(/\bbash\(\s*[rf]?(?:"""([\s\S]*?)"""|'''([\s\S]*?)'''|"((?:\\.|[^"\\])*)"|'((?:\\.|[^'\\])*)')/g))
+    out.push((m[1] ?? m[2] ?? m[3] ?? m[4] ?? '').replace(/\\(["'\\])/g, '$1'));
+  return out;
+};
 const shellWrite = (c: any): boolean => {
   const name = String(c?.name ?? '').toLowerCase();
   if (!SHELL_TOOLS.has(name)) return false;
-  let body = '';
-  try { body = typeof c.arguments === 'string' ? c.arguments : JSON.stringify(c.arguments ?? {}); } catch { return true; }
-  if (SH_WRITE.test(body)) return true;
-  if (name === 'bash') return SH_REDIRECT.test(body);
-  // Python: '>' is a comparison, so a redirect only counts inside a bash("...") call.
-  return PY_WRITE.test(body) || /bash\([^)]*/.exec(body)?.[0].match(SH_REDIRECT) != null;
+  let a = c?.arguments;
+  if (typeof a === 'string') { try { a = JSON.parse(a); } catch { return true; } }
+  const body = String((name === 'bash' ? a?.command : a?.code) ?? '');
+  if (!body) return false;
+  if (name === 'bash') return shWrites(body);
+  return PY_WRITE.test(body) || pyShell(body).some(shWrites);
 };
 // Custom messages that start a new unit of work, with a fresh budget (a Factory task).
 const SEGMENT_TYPES = new Set(['megai-factory']);

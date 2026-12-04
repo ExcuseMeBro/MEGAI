@@ -25,9 +25,20 @@ FLEET_BIN="$fleet_stage/fleet" WORKER_BIN="$fleet_stage/worker" "$fleet_stage/fl
 
 # The billion-context pi inline lane must survive an export (megai#1684).
 bc="$HOME/.config/billion-context/billion-context.json"
-if [ -f "$bc" ] && ! python3 -I -c 'import json,sys; sys.exit(0 if json.load(open(sys.argv[1])).get("pi", {}).get("inline") is True else 1)' "$bc" 2>/dev/null; then
-	echo "export: $bc needs \"pi\": {\"inline\": true}; add it and export again (snapshot left as it was)" >&2
-	exit 1
+if [ -f "$bc" ]; then
+	rc=0; python3 -I - "$bc" <<'PY' || rc=$?
+import json, sys
+try:
+    cfg = json.load(open(sys.argv[1]))
+except Exception as e:
+    print(f"export: cannot read {sys.argv[1]}: {e} (snapshot left as it was)", file=sys.stderr); sys.exit(2)
+pi = cfg.get("pi") if isinstance(cfg, dict) else None
+sys.exit(0 if isinstance(pi, dict) and pi.get("inline") is True else 1)
+PY
+	[ "$rc" = 0 ] || {
+		[ "$rc" = 1 ] && echo "export: $bc needs \"pi\": {\"inline\": true}; add it and export again (snapshot left as it was)" >&2
+		exit 1
+	}
 fi
 rm -rf agent extras codex
 mkdir -p agent/npm agent/uh-kernel extras

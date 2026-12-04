@@ -230,6 +230,10 @@ test('judge: files written through shell tools are not reported as "no edits" (m
     ['ipython', { code: 'json.dump(obj, f)' }],
     ['ipython', { code: "r = await bash('printf x > out.txt')" }],
     ['ipython', { code: "import os\nos.remove('old.txt')" }],
+    ['ipython', { code: '!echo hi > f.txt' }],
+    ['ipython', { code: '%%bash\necho hi > f.txt' }],
+    ['bash', { command: `python3 -c "open('x','w').write('1')"` }],
+    ['bash', { command: "sed -i 's/a/b/' f.txt" }],
   ];
   for (const [name, args] of writes) assert.match(await judged(name, args), /files edited: unknown/, JSON.stringify(args));
   const reads = [
@@ -239,6 +243,10 @@ test('judge: files written through shell tools are not reported as "no edits" (m
     ['bash', { command: 'grep -rn "os.remove" src' }],
     ['bash', { command: 'grep -rn "mkdir " scripts; ls 2>/dev/null' }],
     ['bash', { command: 'make test 2>&1 | tail -5' }],
+    ['bash', { command: 'grep -rn "cat >" docs' }],
+    ['bash', { command: 'grep -rn "sed -i" scripts' }],
+    ['bash', { command: "grep -rn 'a > b' src && grep -rn apply_patch . >/dev/null" }],
+    ['bash', { command: 'python3 -c "print(1)"' }],
     ['ipython', { code: 'if len(rows) > limit:\n    print(rows)' }],
     ['ipython', { code: "r = await bash('grep -rn \"tee \" src 2>/dev/null')" }],
     ['read', { path: 'fizzbuzz.py' }],
