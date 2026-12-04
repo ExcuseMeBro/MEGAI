@@ -12,7 +12,7 @@ a stated reason.
 MEGAI fit: the user's autonomy rules apply. Nothing here waits for an answer. Checkpoints the original
 shows to the user go into the Brokan task as a note (or into the final report when there is no task),
 and work continues. Heavy loops (full suites, builds, type-checks) run on the shared worker
-(`worker run`), databases on Kiri; the Mac runs light, fast loops.
+(`worker run`) in fleet mode `mac+worker`, otherwise on the Mac under the local heavy-job rules; databases on Kiri; the Mac runs light, fast loops.
 
 When exploring the codebase, read `GLOSSARY.md`, ADRs and `CHECKS.md` if they exist.
 

@@ -18,7 +18,46 @@
 | 🧩 Contents | 12 extensions · 118 skills · 5 prompts (4 enabled: mdev, prdev, grill, stretch) · 5 MCP servers · 0 custom providers · 1 local package |
 | 🌱 History | one commit per snapshot on `pi` |
 
-## 🆕 What changed (snapshot 2026-12-03, ChatGPT Pro is back)
+## 🆕 What changed (snapshot 2026-12-04, fleet switch)
+
+megai#1665. One switch decides where heavy work runs: `fleet mac` (**default**, only this Mac) or `fleet mac+worker` (adds the shared worker PC).
+
+| | Change |
+|---|---|
+| 🔀 | **`fleet`** (`extras/bin/fleet` → `~/.local/bin/fleet`): `fleet` shows the mode, `fleet mac` / `fleet mac+worker` switch it (aliases `off`, `both`, `on`). The mode is in `~/.config/fleet/mode`, per machine and never exported; no file or an unknown value means `mac` |
+| 🚧 | The Mac's `worker` wrapper (`extras/bin/worker`, installed with `fleet`; the old one is backed up) reads the same file: in `mac` mode `worker run`, `exec` and `agent start` exit 3 without connecting; `status`, `jobs`, `logs`, `wait`, `stop`, `prune`, `shell` and `agent ls/log/attach/send/stop` still work, and `status` prints the mode. The gate has no host or OS exemption; bro runs its own ungated wrapper, so jobs started on bro itself are not affected |
+| 📜 | `AGENTS.md` (Pi, Claude Code, Codex, worker): the "Fleet mode and the shared worker PC" section replaces "Shared worker PC (default for heavy work)". In `mac` mode heavy jobs run locally under `rules/local-heavy-jobs.md`; only the user switches the mode |
+| 🧪 | `extras/bin/fleet.test.sh`: 92 checks with a fake `ssh` (default, refusals without ssh, allowed commands, a submitted detached run, switching, aliases, bad input, exact-bytes mode file, directory, FIFO and symlink paths, a file named `-` read and switched, a loopback-looking host alias, a Linux caller). `install.sh` stages `fleet` + `worker`, runs it there and installs the pair only when it passes, replacing both together with rollback (else warns "fleet switch NOT installed" and leaves the old binaries); `export.sh` fails when the installed pair fails it; fetch refuses paths under a symlinked directory; `worker run` refuses credential-looking files (`.env`, `*.pem`, `*.key`, `id_rsa`, …; tracked or not, also with `--ref`) before it connects, unless `WORKER_SHIP_SECRET_FILES=1` for test fixtures |
+| 🛡️ | Shipping `worker` brought it under review, so it was hardened too: `worker run` refuses a non-Git directory (no ignore list), ships submodules under their own ignore rules without tar recursion and never reads through a symlinked directory, and runs (and records for `--once`) the resolved image ID, not a tag another job can move; `--fetch` takes only a relative path inside the repository (no `.`, `..`, `.git`, absolute) and extraction skips `.git`; `--cache NAME:PATH` is checked before any upload (no `..`, no `:`/`,`); `--once` keys include timeout and CPUs, and a `--build` pass is reused only for the same built image ID; every `--fetch` path is fetched, and an unreadable fetch list or missing artifact fails the run and keeps the job for `worker wait`. `export.sh` ships the wrapper only when the installed pair passes `fleet.test.sh`. Checked live on bro (cache, two fetches, build, refusals) |
+| 🔁 | After a restore run `megai-agent-sync` so Claude Code's `CLAUDE.md` gets the new section, and copy `agent/AGENTS.md` and `agent/rules/` to the worker's `~/.pi/agent/` (then `megai-agent-sync` there); `megai-agent-sync --check` reports 0 changes on both when done |
+
+## Earlier: snapshot 2026-12-04, lean prompt works again
+
+megai#1668. An audit of the last 7 days (98K model requests) showed every request carried a 131K-char system prompt, 90K of it the full listing of all 176 skills. `megai-lean-prompt` was installed but did nothing.
+
+| | Change |
+|---|---|
+| 🐛 | **Cause**: the `ipython` extension returned `systemPrompt` from `before_agent_start`. Pi then freezes the prompt and ignores the prompt options, so `megai-lean-prompt` (which loads later) quit, and the `mcp_servers` section was dropped too. No error is shown for this |
+| 🐍 | **`ipython`** adds its `core.md` as a prompt section (`<unharnessed>`) instead. `megai-factory` does the same for project lessons (`<project_lessons>`). Both still append to a prompt that some other extension has already frozen (`pi-autoresearch` in its mode); sections added after such a freeze are still lost, and the probe reports it |
+| ✂️ | **`megai-lean-prompt`** also works on a frozen prompt: it removes the compacted skills from the rendered `<available_skills>` text and puts the catalog after it, only when every compacted skill is found in the shape Pi renders. New `nameOnly` list in `config.json`: 42 ECC skills for stacks no project here uses (Perl, Laravel, Rails, Quarkus, Godot, C++, Swift, …) are listed by name alone. All 138 ECC skills stay enabled and loadable (megai#1659 is unchanged) |
+| 📉 | **Measured** on the same one-line prompt, `opencode-go/deepseek-v4.1-flash`, one run each: system prompt 131,051 → 65,643 chars, input tokens 41,411 → 24,254 (−41%). All 176 skill names are still in the prompt, and `mcp_servers` is back |
+| 🔬 | **`prompt-probe.mjs`** (in `agent/extensions/megai-lean-prompt/`): runs `pi -p` with a throwaway extension that captures the provider payload and exits before the request, so nothing is sent. It prints the size of each prompt section and fails when the catalog is missing, a model-visible skill is no longer named, more than 12 skills are listed in full, the prompt is over 80,000 chars, or a `--require` section (`mcp_servers`) is absent. New root `CHECKS.md` holds this check. Tests: `node --test agent/extensions/megai-lean-prompt/lean-core.test.mjs` (13) |
+| ⚙️ | `settings.json`: `notices.cacheMisses: true`, so Pi says when a response re-bills a large part of the prompt cache |
+| ⏭️ | Left as they are: `retry.maxRetries: 8` (set on purpose on 2026-12-03, only matters when a provider fails), `modelThinkingLevels` (read by the model router, megai#1621), and the length of `AGENTS.md` (megai#1439 already moved the trigger-loaded parts to `rules/`) |
+
+## Earlier: snapshot 2026-12-04, ECC everywhere
+
+megai#1659. [affaan-m/ECC](https://github.com/affaan-m/ECC) **v2.2.3** (MIT, pinned at `4adeee6`) is installed the way its README says, with everything on, on the Mac and the worker.
+
+| | Change |
+|---|---|
+| 🤖 | **Claude Code**: native plugin `ecc@ecc` (72 agents as `ecc:<name>`, 331 skills, commands, MCP `chrome-devtools`, plugin hooks on with profile `standard`, incl. GateGuard, quality/format/typecheck at Stop, session memory, cost tracker). Every rule pack is copied to `~/.claude/rules/ecc/` (common is always loaded; language packs load by path). About 50k tokens of always-on context per session (`claude plugin details ecc@ecc`) |
+| 🧰 | **Codex**: native plugin `ecc@ecc` (skills, MCP, commands migrated to skills). Its SessionStart hook is trusted at its current hash by `ecc/trust_ecc_codex_hooks.py` (what `/hooks` records: `trusted_hash` plus `trusted_content_hash` for plugin hooks), after one read-only `codex exec` warm-up so Codex's command-to-skill migration has settled the hash |
+| 🥧 | **Pi**: `ecc-pi-core` (ECC's own Pi profile: 138 skills, 24 prompts) as a local package in `agent/local-packages/ecc-pi-core-2.2.3`, listed in `settings.json` `packages`. `megai-agent-sync` does not touch it or the plugins |
+| 🔧 | **`ecc/install-ecc.sh`** (new `install.sh` step `ecc`, skip with `PI_RESTORE_SKIP=ecc`): backs up the plugin configs, checks out the pinned source in `~/.cache/megai/ecc-src`, installs or keeps both plugins, sets the hook options, copies the rules, trusts the Codex hook (honours `CODEX_HOME`, fails closed when Codex reports no hash) and checks Pi. The plugin marketplaces follow ECC's default branch, so the script stops before trusting anything unless both plugins report version `2.2.3`; a failure is a restore warning, like `crit`. Re-running is safe. Tests: `python3 -m unittest discover -s ecc -p 'test_*.py'` (9) |
+| 🧪 | Checked on both hosts: headless `claude -p` sees 72 `ecc:` agents and 331 skills, the Edit flow passes GateGuard and all ECC hooks return success (one Stop hook shows `cancelled` when `-p` exits); `codex exec` sees ECC skills and quotes the ECC SessionStart `Project type:` context; Pi RPC `get_commands` lists 138 ECC skills and 24 prompts |
+
+## Earlier: snapshot 2026-12-03, ChatGPT Pro is back
 
 megai#1620. The ChatGPT plan that lapsed on 2026-11-26 (megai#1605) is active again as Pro.
 
@@ -243,7 +282,7 @@ agent/                 → ~/.pi/agent
 ├── APPEND_SYSTEM.md   system prompt addendum
 ├── factory.json       Factory review gate: reviewer model, fail level, repair rounds
 ├── defaults/          ORCHESTRATOR.md, AGENTS.md, verify.mjs
-├── extensions/        🛡️ megai-action-boundary · 🔁 megai-keep-going · ✂️ megai-lean-prompt
+├── extensions/        🛡️ megai-action-boundary · 🔁 megai-keep-going · ✂️ megai-lean-prompt (+ prompt-probe.mjs)
 │                      📏 megai-project-size · 🔎 tgrep · 🐍 ipython · 🏭 megai-factory
 │                      🌊 megai-factory-flow · 🧪 megai-test-guard · 💰 megai-budget-guard
 │                      📡 beacon · 🎯 opencode-single-model

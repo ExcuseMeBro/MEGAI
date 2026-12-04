@@ -1,0 +1,193 @@
+#!/usr/bin/env bash
+# Tests for the fleet switch and the worker gate (megai#1665). Uses a fake ssh; never
+# touches the real worker or ~/.config/fleet.
+set -u
+# Defaults: the fleet next to this test (snapshot checkout), else the installed one.
+HERE=$(cd "$(dirname "$0")" && pwd)
+if [ -z "${FLEET_BIN:-}" ] && [ -x "$HERE/fleet" ]; then FLEET_BIN="$HERE/fleet"; fi
+if [ -z "${WORKER_BIN:-}" ] && [ -x "$HERE/worker" ]; then WORKER_BIN="$HERE/worker"; fi
+FLEET="${FLEET_BIN:-$HOME/.local/bin/fleet}"; WORKER="${WORKER_BIN:-$HOME/.local/bin/worker}"
+grep -q fleet_mode "$WORKER" || { echo "FAIL $WORKER has no fleet gate"; exit 1; }
+T=$(mktemp -d); trap 'rm -rf "$T"' EXIT
+mkdir -p "$T/bin"
+printf '#!/bin/sh\necho "ssh $*" >> "%s/ssh.log"\n[ -t 0 ] || cat >/dev/null\necho FAKE_REMOTE_OUT\nexit 0\n' "$T" > "$T/bin/ssh"; chmod +x "$T/bin/ssh"
+export PATH="$T/bin:$PATH" FLEET_MODE_FILE="$T/fleet/mode"
+unset WORKER_HOST WORKER_SHIP_SECRET_FILES
+# Fixture Git ignores the developer's config (signing, hooks, templates).
+export GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1 GIT_AUTHOR_NAME=t GIT_AUTHOR_EMAIL=t@t GIT_COMMITTER_NAME=t GIT_COMMITTER_EMAIL=t@t
+fail=0; n=0
+check() { n=$((n+1)); if [ "$2" = "$3" ]; then echo "ok   $1"; else echo "FAIL $1: expected [$3] got [$2]"; fail=1; fi; }
+ssh_calls() { [ -f "$T/ssh.log" ] && wc -l < "$T/ssh.log" | tr -d ' ' || echo 0; }
+
+# Production path (no override): fleet and worker agree on ~/.config/fleet/mode.
+mkdir -p "$T/home"
+check "no override: default is mac" "$(env -u FLEET_MODE_FILE HOME="$T/home" "$FLEET" get)" mac
+(env -u FLEET_MODE_FILE HOME="$T/home" "$WORKER" run --image busybox -- true </dev/null >/dev/null 2>&1); check "no override: worker run exits 3 by default" "$?" 3
+env -u FLEET_MODE_FILE HOME="$T/home" "$FLEET" mac+worker >/dev/null 2>&1
+check "no override: switch writes ~/.config/fleet/mode" "$(cat "$T/home/.config/fleet/mode" 2>/dev/null)" mac+worker
+(env -u FLEET_MODE_FILE HOME="$T/home" "$WORKER" exec -- true </dev/null >/dev/null 2>&1); check "no override: worker follows the switched mode" "$?" 0
+rm -f "$T/ssh.log"
+check "default mode is mac" "$("$FLEET" get)" mac
+check "status names the default" "$("$FLEET" | grep -c 'fleet: mac (default)')" 1
+out=$("$WORKER" run --image busybox -- true 2>&1); rc=$?
+check "mac: worker run exits 3" "$rc" 3
+check "mac: refusal names the switch" "$(echo "$out" | grep -c 'fleet mac+worker')" 1
+"$WORKER" exec -- uname >/dev/null 2>&1; check "mac: worker exec exits 3" "$?" 3
+"$WORKER" agent start x >/dev/null 2>&1; check "mac: agent start exits 3" "$?" 3
+check "mac: refused commands never call ssh" "$(ssh_calls)" 0
+"$WORKER" status >/dev/null 2>&1; check "mac: status still works" "$?" 0
+check "mac: status prints the mode" "$("$WORKER" status 2>/dev/null | head -1)" "fleet: mac"
+out=$("$WORKER" jobs 2>&1); check "mac: jobs reaches the worker" "$?:$(echo "$out" | grep -c FAKE_REMOTE_OUT)" 0:1
+out=$("$WORKER" agent ls 2>&1); check "mac: agent ls reaches the worker" "$?:$(echo "$out" | grep -c FAKE_REMOTE_OUT)" 0:1
+out=$("$WORKER" status 2>&1); check "mac: status reaches the worker" "$(echo "$out" | grep -c FAKE_REMOTE_OUT)" 1
+
+"$FLEET" mac+worker >/dev/null; check "switch on" "$("$FLEET" get)" mac+worker
+check "status prints mac+worker" "$("$WORKER" status 2>/dev/null | head -1)" "fleet: mac+worker"
+out=$("$WORKER" jobs 2>&1); check "mac+worker: jobs reaches the worker" "$?:$(echo "$out" | grep -c FAKE_REMOTE_OUT)" 0:1
+before=$(ssh_calls); "$WORKER" exec -- uname >/dev/null 2>&1; rc=$?
+check "mac+worker: exec runs (fake ssh rc 0)" "$rc" 0
+check "mac+worker: exec reached ssh" "$(( $(ssh_calls) > before ))" 1
+
+git -C "$T" init -q proj && echo x > "$T/proj/a" && git -C "$T/proj" add a && git -C "$T/proj" commit -qm i || { echo "FAIL fixture repo setup"; exit 1; }
+(cd "$T/proj" && "$WORKER" run --detach --image busybox:1.37 -- true </dev/null >"$T/run.out" 2>&1); rc=$?
+check "mac+worker: detached run exits 0" "$rc" 0
+check "mac+worker: run submitted the job" "$(grep -c 'detached job .* started' "$T/run.out")" 1
+check "mac+worker: run sent the systemd-run launch" "$(grep -c 'systemd-run --user' "$T/ssh.log")" 1
+
+before=$(ssh_calls); (cd "$T/proj" && "$WORKER" run --image busybox --cache ../../etc:/c -- true </dev/null >/dev/null 2>&1); rc=$?
+check "cache name with .. is refused before ssh" "$rc $(ssh_calls)" "2 $before"
+(cd "$T/proj" && "$WORKER" run --image busybox --cache gomod:/c:ro -- true </dev/null >/dev/null 2>&1); rc=$?
+check "cache path with ':' is refused before ssh" "$rc $(ssh_calls)" "2 $before"
+mkdir -p "$T/nogit" && echo SENTINEL_SECRET > "$T/nogit/.env"
+before=$(ssh_calls); (cd "$T/nogit" && "$WORKER" run --image busybox:1.37 -- true </dev/null >/dev/null 2>&1); rc=$?
+check "non-Git directory is refused before any upload" "$rc $(ssh_calls)" "2 $before"
+# Submodule with an ignored secret: the source ships, the ignored file does not.
+git -C "$T" init -q sub && echo code > "$T/sub/lib.txt" && echo .env > "$T/sub/.gitignore" && git -C "$T/sub" add . && git -C "$T/sub" -c user.email=t@t -c user.name=t commit -qm s
+git -C "$T/proj" -c protocol.file.allow=always submodule add -q "$T/sub" vendor/sub >/dev/null 2>&1
+git -C "$T/proj" -c user.email=t@t -c user.name=t commit -qam sub
+echo SENTINEL_SECRET > "$T/proj/vendor/sub/.env"; echo ROOTSECRET > "$T/proj/.env"; echo .env > "$T/proj/.gitignore"
+printf '#!/bin/sh\necho "ssh $*" >> "%s/ssh.log"\nif [ -t 0 ]; then :; else cat > "%s/stdin.$$"; fi\nexit 0\n' "$T" "$T" > "$T/bin/ssh"
+(cd "$T/proj" && "$WORKER" run --detach --image busybox:1.37 -- true </dev/null >/dev/null 2>&1)
+up=$(grep -l 'lib.txt' "$T"/stdin.* 2>/dev/null | head -1)
+list=$([ -n "$up" ] && tar -tf "$up" 2>/dev/null) || list=""
+check "upload lists the submodule source" "$(printf '%s\n' "$list" | grep -cx 'vendor/sub/lib.txt')" 1
+check "upload lists the repository source" "$(printf '%s\n' "$list" | grep -cx 'a')" 1
+check "upload leaves ignored .env files out (repo and submodule)" "$(printf '%s\n' "$list" | grep -c '\.env$')" 0
+rm -f "$T"/stdin.*
+# A deleted tracked file is skipped; a symlinked tracked directory is not read through.
+mkdir -p "$T/proj/z" "$T/outside/z" && echo keep > "$T/proj/z/zz" && git -C "$T/proj" add z && git -C "$T/proj" -c user.email=t@t -c user.name=t commit -qm z
+echo OUTSIDE_SENTINEL > "$T/outside/z/zz"; rm -rf "$T/proj/z"; ln -s "$T/outside/z" "$T/proj/z"
+git -C "$T/proj" rm -q --cached vendor/sub >/dev/null 2>&1 || true; rm -rf "$T/proj/vendor"
+(cd "$T/proj" && "$WORKER" run --detach --image busybox:1.37 -- true </dev/null >/dev/null 2>&1); rc=$?
+up=$(ls "$T"/stdin.* 2>/dev/null | while read -r s; do [ -s "$s" ] && tar -tf "$s" >/dev/null 2>&1 && echo "$s"; done | head -1)
+check "upload with deleted and relinked entries still submits" "$rc" 0
+check "upload does not read through a symlinked directory" "$(cat "$up" 2>/dev/null | grep -c OUTSIDE_SENTINEL)" 0
+check "upload keeps the regular files" "$(tar -tf "$up" 2>/dev/null | grep -cx a)" 1
+rm -f "$T"/stdin.*; rm -f "$T/proj/z"
+printf '#!/bin/sh\necho "ssh $*" >> "%s/ssh.log"\n[ -t 0 ] || cat >/dev/null\necho FAKE_REMOTE_OUT\nexit 0\n' "$T" > "$T/bin/ssh"
+# --once under macOS's stock Bash 3.2 (empty arrays with set -u) reaches the launch.
+if [ -x /bin/bash ]; then
+  (cd "$T/proj" && /bin/bash "$WORKER" run --detach --once --ref HEAD --image busybox:1.37 -- true </dev/null >"$T/once.out" 2>&1); rc=$?
+  check "--once under /bin/bash submits" "$rc:$(grep -c 'detached job .* started' "$T/once.out")" 0:1
+fi
+printf 'FROM busybox\n' > "$T/Dockerfile.t"; before=$(ssh_calls)
+(cd "$T/proj" && "$WORKER" run --detach --image busybox --build "$T/Dockerfile.t" -- true </dev/null >"$T/ib.out" 2>&1); rc=$?
+check "--image with --build is refused" "$rc:$(grep -c 'not both' "$T/ib.out"):$(ssh_calls)" "2:1:$before"
+before=$(ssh_calls); (cd "$T/proj" && "$WORKER" run --image busybox --fetch "$(printf 'a\nb')" -- true </dev/null >/dev/null 2>&1); rc=$?
+check "--fetch with a line break refused before ssh" "$rc $(ssh_calls)" "2 $before"
+# Fetch on the worker side: run the wrapper's fetch_job against a local "remote" (ssh runs the
+# command here with HOME=$T/r); a path under a symlinked directory must not be read.
+mkdir -p "$T/r/worker/jobs/j1/src/out" "$T/r/worker/jobs/j1/.worker" "$T/r/outside" "$T/dl"
+echo ok > "$T/r/worker/jobs/j1/src/out/r.txt"; echo OUTSIDE_SENTINEL > "$T/r/outside/r.txt"; ln -s "$T/r/outside" "$T/r/worker/jobs/j1/src/lnk"
+echo ok2 > "$T/r/worker/jobs/j1/src/out/s.txt"
+printf 'out/r.txt\nlnk/r.txt\nout/s.txt\n' > "$T/r/worker/jobs/j1/.worker/fetch"
+mkdir -p "$T/rbin"; printf '#!/bin/bash\nfor a; do last=$a; done\ncat >/dev/null\nHOME=%s/r exec bash -c "$last"\n' "$T" > "$T/rbin/ssh"; chmod +x "$T/rbin/ssh"
+fn() { awk -v n="$1" '$0 ~ "^"n"\\(\\) \\{" {p=1} p {print} p && /^}/ {exit} p && /; }$/ {exit}' "$WORKER"; }
+{ echo 'set -euo pipefail'; grep -E '^(ROOT_DIR|SSH|HOST)=' "$WORKER"; fn remote; fn q1; fn q; fn fetch_job
+  echo 'fetch_failed=0; stop_on_exit=1; fetch_job j1 "$PWD"; echo "failed=$fetch_failed stop=$stop_on_exit"'; } > "$T/fetch.sh"
+(cd "$T/dl" && PATH="$T/rbin:$PATH" bash "$T/fetch.sh" > "$T/fetch.out" 2>&1)
+check "fetch copies the normal artifact" "$(cat "$T/dl/out/r.txt" 2>/dev/null)" ok
+check "fetch continues after a refused path (ssh does not eat the list)" "$(cat "$T/dl/out/s.txt" 2>/dev/null)" ok2
+check "fetch does not read through a symlinked directory" "$(grep -rl OUTSIDE_SENTINEL "$T/dl" 2>/dev/null | wc -l | tr -d ' ')" 0
+check "fetch reports the failure and keeps the job" "$(grep -c 'failed=1 stop=0' "$T/fetch.out")" 1
+# A fetched archive with a .GIT member (any case) is refused, nothing extracted.
+mkdir -p "$T/r/worker/jobs/j1/src/art/.GIT" && echo evil > "$T/r/worker/jobs/j1/src/art/.GIT/config" && echo fine > "$T/r/worker/jobs/j1/src/art/f"
+printf 'art\n' > "$T/r/worker/jobs/j1/.worker/fetch"; rm -rf "$T/dl3"; mkdir -p "$T/dl3"
+(cd "$T/dl3" && PATH="$T/rbin:$PATH" bash "$T/fetch.sh" > "$T/fetch3.out" 2>&1)
+check "fetch refuses an archive with a mixed-case .GIT member" "$(grep -c 'failed=1' "$T/fetch3.out"):$(find "$T/dl3" -type f | wc -l | tr -d ' ')" 1:0
+(cd "$T/proj" && "$WORKER" run --detach --image busybox --fetch .GIT/config -- true </dev/null >/dev/null 2>&1); check "--fetch .GIT/config refused" "$?" 2
+# Credential-looking files are refused before any ssh, tracked (even once ignored) or not.
+cp -R "$T/proj" "$T/sec"; echo TOKEN=SENTINEL_SECRET > "$T/sec/.env"; git -C "$T/sec" add -f .env && git -C "$T/sec" commit -qm env
+before=$(ssh_calls); (cd "$T/sec" && "$WORKER" run --detach --image busybox -- true </dev/null >"$T/sec.out" 2>&1); rc=$?
+check "tracked-then-ignored .env refused before ssh" "$rc:$(ssh_calls):$(grep -c '  .env$' "$T/sec.out")" "2:$before:1"
+(cd "$T/sec" && "$WORKER" run --detach --ref HEAD --image busybox -- true </dev/null >/dev/null 2>&1); check "--ref with a committed .env refused" "$?" 2
+(cd "$T/sec" && WORKER_SHIP_SECRET_FILES=1 "$WORKER" run --detach --image busybox -- true </dev/null >/dev/null 2>&1); check "WORKER_SHIP_SECRET_FILES=1 allows it" "$?" 0
+echo x > "$T/sec/.env.example"; git -C "$T/sec" rm -q --cached .env; rm "$T/sec/.env"
+(cd "$T/sec" && "$WORKER" run --detach --image busybox -- true </dev/null >/dev/null 2>&1); check ".env.example is not refused" "$?" 0
+printf 'FROM busybox\n' > "$T/server.pem"; before=$(ssh_calls)
+(cd "$T/proj" && "$WORKER" run --detach --build "$T/server.pem" -- true </dev/null >/dev/null 2>&1); rc=$?
+check "--build with a credential-looking name refused before ssh" "$rc:$(ssh_calls)" "2:$before"
+c_all=$(grep -c 'mkdir -p \$HOME/worker/jobs && mkdir \$HOME/worker/jobs/' "$T/ssh.log"); c_ok=$(grep -cE 'mkdir -p \$HOME/worker/jobs && mkdir \$HOME/worker/jobs/[a-z0-9_.-]+-[0-9]{8}-[0-9]{6}-[0-9]+-[0-9a-f]{8}$' "$T/ssh.log")
+check "job dirs are reserved exclusively with a random suffix" "$([ "$c_all" -ge 1 ] && [ "$c_all" = "$c_ok" ] && echo yes)" yes
+ln -s "$T/server.pem" "$T/l2"; ln -s l2 "$T/l1"; before=$(ssh_calls)
+(cd "$T/proj" && "$WORKER" run --detach --build "$T/l1" -- true </dev/null >/dev/null 2>&1); rc=$?
+check "--build through a symlink chain to a credential name refused" "$rc:$(ssh_calls)" "2:$before"
+# A corrupt index stops the run before the launch (no partial tree).
+cp -R "$T/proj" "$T/bad"; printf 'garbage' > "$T/bad/.git/index"
+before=$(grep -c 'systemd-run' "$T/ssh.log"); (cd "$T/bad" && "$WORKER" run --detach --image busybox -- true </dev/null >"$T/bad.out" 2>&1); rc=$?
+check "corrupt git index: run fails without launching" "$([ $rc -ne 0 ] && echo fail):$(grep -c 'systemd-run' "$T/ssh.log")" "fail:$before"
+# A lost manifest is a failure, not "nothing to fetch".
+mv "$T/r/worker/jobs/j1/.worker/fetch" "$T/r/fetch.bak"; rm -rf "$T/dl2"; mkdir -p "$T/dl2"
+(cd "$T/dl2" && PATH="$T/rbin:$PATH" bash "$T/fetch.sh" > "$T/fetch2.out" 2>&1)
+check "missing fetch manifest fails and keeps the job" "$(grep -c 'failed=1 stop=0' "$T/fetch2.out")" 1
+for f in . .. ../x .git/config a/../../b /abs out/./x; do
+  before=$(ssh_calls); (cd "$T/proj" && "$WORKER" run --image busybox --fetch "$f" -- true </dev/null >/dev/null 2>&1); rc=$?
+  check "--fetch '$f' refused before ssh" "$rc $(ssh_calls)" "2 $before"
+done
+
+"$FLEET" foo >/dev/null 2>&1; check "unknown mode exits 2" "$?" 2
+check "unknown mode keeps state" "$("$FLEET" get)" mac+worker
+for a in both worker on; do "$FLEET" mac >/dev/null; "$FLEET" "$a" >/dev/null; check "alias $a" "$("$FLEET" get)" mac+worker; done
+"$FLEET" off >/dev/null; check "off -> mac" "$("$FLEET" get)" mac
+"$WORKER" run -- true >/dev/null 2>&1; check "back to mac: run refused" "$?" 3
+
+echo garbage > "$FLEET_MODE_FILE"; check "garbage file reads as mac" "$("$FLEET" get)" mac
+"$WORKER" exec -- true >/dev/null 2>&1; check "garbage file: worker refuses" "$?" 3
+printf 'mac+ worker\n' > "$FLEET_MODE_FILE"; check "embedded space reads as mac" "$("$FLEET" get)" mac
+before=$(ssh_calls); "$WORKER" exec -- uname >/dev/null 2>&1; check "embedded space: worker exec refuses" "$?" 3
+check "embedded space: no ssh" "$(ssh_calls)" "$before"
+printf ' mac+worker\n' > "$FLEET_MODE_FILE"; check "leading space reads as mac" "$("$FLEET" get)" mac
+printf 'mac+worker\n' > "$FLEET_MODE_FILE"; check "canonical file with newline" "$("$FLEET" get)" mac+worker
+printf 'mac+worker\n\n' > "$FLEET_MODE_FILE"; check "two final newlines read as mac" "$("$FLEET" get)" mac
+before=$(ssh_calls); "$WORKER" exec -- uname >/dev/null 2>&1; check "two final newlines: worker exec refuses" "$?" 3
+check "two final newlines: no ssh" "$(ssh_calls)" "$before"
+{ printf 'mac+worker\n'; head -c 100 /dev/zero | tr '\0' x; } > "$FLEET_MODE_FILE"; check "trailing data reads as mac" "$("$FLEET" get)" mac
+"$WORKER" exec -- uname >/dev/null 2>&1; check "trailing data: worker exec refuses" "$?" 3
+rm -f "$FLEET_MODE_FILE"; mkdir "$FLEET_MODE_FILE"
+"$FLEET" mac+worker >/dev/null 2>&1; check "directory mode path: set fails" "$?" 2
+check "directory mode path reads as mac" "$("$FLEET" get)" mac
+rmdir "$FLEET_MODE_FILE"; mkfifo "$FLEET_MODE_FILE"
+( "$FLEET" get > "$T/fifo.out" 2>&1 & p=$!; sleep 3; kill $p 2>/dev/null && echo hung > "$T/fifo.out"; wait $p 2>/dev/null ) 2>/dev/null
+check "FIFO mode path does not hang, reads as mac" "$(cat "$T/fifo.out")" mac
+( "$WORKER" jobs >/dev/null 2>&1 & p=$!; sleep 3; if kill $p 2>/dev/null; then echo hung; else echo ok; fi > "$T/fifo.w"; wait $p 2>/dev/null ) 2>/dev/null
+check "FIFO mode path: worker jobs does not hang" "$(cat "$T/fifo.w")" ok
+rm -f "$FLEET_MODE_FILE"; printf 'mac+worker\n' > "$T/enabled"; ln -s "$T/enabled" "$FLEET_MODE_FILE"
+check "symlinked mode file reads as mac" "$("$FLEET" get)" mac
+"$WORKER" exec -- true >/dev/null 2>&1; check "symlinked mode file: worker exec refuses" "$?" 3
+rm -f "$FLEET_MODE_FILE"
+cd "$T"
+printf 'mac+worker\n' > ./-; check "file named - with mac+worker" "$(FLEET_MODE_FILE=- "$FLEET" get)" mac+worker
+printf 'junk\n' > ./-; check "file named - with junk" "$(FLEET_MODE_FILE=- "$FLEET" get)" mac
+FLEET_MODE_FILE=- "$WORKER" exec -- true </dev/null >/dev/null 2>&1; check "file named - with junk: worker exec refuses" "$?" 3
+FLEET_MODE_FILE=- "$FLEET" mac+worker >/dev/null 2>&1; check "switch file named - on" "$? $(FLEET_MODE_FILE=- "$FLEET" get)" "0 mac+worker"
+FLEET_MODE_FILE=- "$FLEET" mac >/dev/null 2>&1; check "switch file named - off" "$? $(FLEET_MODE_FILE=- "$FLEET" get)" "0 mac"
+FLEET_MODE_FILE=- "$WORKER" exec -- true </dev/null >/dev/null 2>&1; check "file named - switched off: worker exec refuses" "$?" 3
+cd - >/dev/null
+before=$(ssh_calls); WORKER_HOST=bro@localhost "$WORKER" exec -- true >/dev/null 2>&1
+check "loopback-looking HOST is still gated on the Mac" "$?" 3
+check "loopback-looking HOST: no ssh" "$(ssh_calls)" "$before"
+printf '#!/bin/sh\necho Linux\n' > "$T/bin/uname"; chmod +x "$T/bin/uname"
+"$WORKER" exec -- true >/dev/null 2>&1; check "a Linux caller is gated too (no OS exemption)" "$?" 3
+rm -f "$T/bin/uname"
+
+echo "$n checks, $([ $fail = 0 ] && echo PASS || echo FAIL)"; exit $fail

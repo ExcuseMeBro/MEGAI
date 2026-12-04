@@ -1,0 +1,7 @@
+# Checks
+
+Standing checks for the Pi config snapshot (`pi` branch). One line per mistake caught once.
+
+- `node agent/extensions/megai-lean-prompt/prompt-probe.mjs --require mcp_servers` on the installed config prints `PASS`: the system prompt has `<skill_catalog>` and `<mcp_servers>`, names every model-visible skill, lists at most 12 skills in full, and stays under 80,000 chars (source: megai#1668)
+- No extension under `agent/extensions/` returns `systemPrompt` from `before_agent_start` when the prompt is not already forced; prompt text is added through `systemPromptOptions.sections` (source: megai#1668)
+- `extras/bin/fleet.test.sh` prints `PASS` (fake ssh): in the default `mac` mode `worker run`/`exec`/`agent start` exit 3 without connecting, and `install.sh` installs `fleet` + `worker` only as a verified pair (source: megai#1665)

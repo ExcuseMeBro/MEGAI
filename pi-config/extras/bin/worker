@@ -1,0 +1,671 @@
+#!/usr/bin/env bash
+# worker — run heavy tests/builds on the shared worker PC instead of this Mac.
+#
+# Any project, any agent (Claude Code, Codex, Pi). The current repository is
+# shipped to the worker, the command runs in a bounded, throwaway Kiri
+# container there, output streams back, and the exit code is the command's.
+#
+#   worker status                         reachability, load, running jobs
+#   worker run [options] -- CMD [ARG...]  run CMD inside a container on the worker
+#   worker exec -- CMD [ARG...]           run CMD on the worker host (no container, no source)
+#   worker shell                          interactive ssh
+#   worker prune                          remove finished job dirs older than a day
+#
+# Fleet mode: `fleet mac` (default) refuses run, exec and agent start with exit 3;
+# `fleet mac+worker` turns them on. Existing jobs can always be inspected and stopped.
+#
+# Hybrid jobs: every `worker run` job is owned by a systemd user unit on the worker
+# (user lingering is on), not by the ssh connection. A normal run streams output and
+# returns the exit code as usual; if this Mac sleeps, closes its lid or changes network,
+# the job keeps running, and the run reconnects by itself and resumes the output where
+# it stopped (for up to $WORKER_RECONNECT_FOR seconds of unreachability, default 1800).
+# Ctrl-C (or SIGTERM) still stops the job; a closed terminal (SIGHUP) leaves it running.
+#   worker run --detach [options] -- CMD  start, print the job name, return at once
+#   worker jobs                           list jobs and their state
+#   worker logs JOB [-f]                  print (or follow) a job's output
+#   worker wait JOB [--keep]              attach to a job like a normal run: stream, reconnect,
+#                                         --fetch its files, clean up, exit with its code
+#   worker stop JOB                       stop a job and remove its dir
+#
+# Agent sessions (Pi, Claude, Codex) live in tmux on the worker and keep working
+# while this Mac is closed:
+#   worker agent start NAME [--dir DIR] [--cmd CMD] [-- PROMPT...]
+#                                         DIR on the worker (default ~), CMD default pi
+#   worker agent ls                       list agent sessions
+#   worker agent attach NAME              open it here (detach: Ctrl-b d; the agent keeps going)
+#   worker agent log NAME [LINES]         print the last LINES of its screen (default 80)
+#   worker agent send NAME -- TEXT...     type TEXT into it and press Enter
+#   worker agent stop NAME                end the session
+#
+# run options:
+#   --image IMG        container image (e.g. python:3.12-slim-bookworm, node:24-bookworm-slim)
+#   --build FILE       build the image from this local Dockerfile; build context is the
+#                      shipped tree, layers are cached on the worker (use for deps images)
+#   --ref REF          ship the committed REF (git archive) instead of the working tree;
+#                      use it for acceptance/delivery evidence on an exact SHA
+#   --cd DIR           working directory inside the tree (default: repository root)
+#   -e KEY=VALUE       environment variable (repeatable)
+#   --env-file FILE    local env file passed to the container (dummy/test values only)
+#   --cache NAME:PATH  persistent cache dir on the worker mounted at PATH (repeatable),
+#                      e.g. --cache pip:/tmp/pip -e PIP_CACHE_DIR=/tmp/pip
+#   --cpus N           CPU cap (default 18 of 20; running jobs share CPU fairly, so a
+#                      lone job gets almost the whole machine). $WORKER_CPUS holds it.
+#   --memory SIZE      memory cap (default 16g, +8g zram swap; with
+#                      --memory the cap is exact and the job gets no swap)
+#   --offline          no network inside the container
+#   --root             run as root inside the container (default: the worker user's uid)
+#   --ram SIZE         size of the RAM disk every job gets at /ram ($WORKER_RAM): default 6g,
+#                      at most half of --memory; 0 turns it off. Put disposable test databases
+#                      there: CREATE/DROP DATABASE on the worker's SSD is ~50x slower. Only
+#                      used space takes memory, and it counts towards --memory.
+#                      Go build scratch (GOTMPDIR) goes there too when it is at least 4g.
+#   --once             skip the run when this exact commit, image, environment and command
+#                      already passed on the worker in the last 24 h: prints that run's job
+#                      name and last lines and exits 0. A second identical run started
+#                      meanwhile waits for the first. Failures are never remembered.
+#                      Needs --ref; not with --fetch, --env-file or --light.
+#   --engine ENGINE    kiri (the only engine on the worker). "docker" is still accepted from
+#                      old scripts and runs on Kiri. Kiri has no --memory-reservation, and all
+#                      jobs share the CPU weight of kiri.service.
+#   --light            small, long job (a browser run, a crawl): uses its own pool of
+#                      $WORKER_LIGHT_SLOTS slots (default 3) instead of a build slot,
+#                      capped at 2 CPUs and 3g unless --cpus/--memory say otherwise
+#   --timeout SEC      kill the job after SEC seconds (default 3600)
+#   --fetch PATH       copy PATH (relative to the tree) back here after a successful run
+#   --keep             keep the job dir on the worker (printed path) for debugging
+#   --detach           start and return at once (see above); default --timeout becomes 14400
+#
+# Slots adapt to the machine: WORKER_BASE_SLOTS (default 3) build slots are always open;
+# the rest, up to WORKER_SLOTS (default 6), open one a minute while CPU, memory and disk
+# have room, so a few light jobs still fill the worker and heavy ones do not thrash it.
+#
+# Environment: WORKER_HOST (default bro@100.118.29.6), WORKER_SLOTS, WORKER_BASE_SLOTS,
+# WORKER_RECONNECT_FOR (default 1800).
+set -euo pipefail
+export COPYFILE_DISABLE=1  # no macOS xattr headers in shipped tarballs
+
+HOST="${WORKER_HOST:-bro@100.118.29.6}"
+SLOTS="${WORKER_SLOTS:-6}"
+BASE_SLOTS="${WORKER_BASE_SLOTS:-3}"
+SSH=(ssh -o BatchMode=yes -o ConnectTimeout=10 -o ServerAliveInterval=30 "$HOST")
+ROOT_DIR='$HOME/worker'
+# The worker has no Docker engine: the docker CLI there is only a client, always pointed at Kiri.
+KIRI=unix:///run/kiri/docker.sock
+RECONNECT_FOR="${WORKER_RECONNECT_FOR:-1800}"
+# Output stream: -q keeps ssh's own disconnect notices out of the job's stderr byte count.
+SSH_Q=(ssh -q -o BatchMode=yes -o ConnectTimeout=10 -o ServerAliveInterval=15 -o ServerAliveCountMax=3 "$HOST")
+
+die() { echo "worker: $*" >&2; exit 2; }
+q() { printf '%q ' "$@"; }
+q1() { printf '%q' "$1"; }
+
+usage() { awk 'NR==1{next} /^#/{sub(/^# ?/,""); print; next} {exit}' "$0"; }
+
+remote() { "${SSH[@]}" "$@"; }
+
+valid_name() { [[ "$1" =~ ^[A-Za-z0-9][A-Za-z0-9_.-]*$ ]] || die "invalid name '$1'"; }
+# Remote shell snippet that stops job $1 and removes its container and dir (dir may hold root-owned files).
+rm_job_cmd() {
+  local j; j=$(q1 "$1")
+  echo "systemctl --user stop worker-$j >/dev/null 2>&1; timeout 30 docker -H $KIRI rm -f $j >/dev/null 2>&1; rm -rf $ROOT_DIR/jobs/$j 2>/dev/null || docker -H $KIRI run --rm --user 0 -v $ROOT_DIR/jobs:/jobs busybox:1.37 rm -rf /jobs/$j"
+}
+# Remote snippet: state of job $1 (running | exit N | stopped | missing).
+state_cmd() {
+  local j; j=$(q1 "$1")
+  echo "d=$ROOT_DIR/jobs/$j/.worker; if systemctl --user is-active -q worker-$j; then echo running; elif [ -f \"\$d/rc\" ]; then echo \"exit \$(cat \"\$d/rc\")\"; elif [ -f \"\$d/started\" ]; then echo stopped; else echo missing; fi"
+}
+# Remote snippet: job $1's stdout from byte offset $2 and stderr from offset $3;
+# with $4=1 keep following until the job ends.
+stream_cmd() {
+  local j; j=$(q1 "$1")
+  echo "d=$ROOT_DIR/jobs/$j/.worker; [ -f \"\$d/out\" ] || { echo \"worker: no output for $j\" >&2; exit 4; }
+    pid=\$(systemctl --user show -p MainPID --value worker-$j 2>/dev/null); pid=\${pid:-0}
+    if [ $4 = 1 ] && [ \"\$pid\" != 0 ]; then
+      tail -c +$(( $2 + 1 )) -f --pid=\"\$pid\" \"\$d/out\" & tail -c +$(( $3 + 1 )) -f --pid=\"\$pid\" \"\$d/err\" >&2; wait
+    else tail -c +$(( $2 + 1 )) \"\$d/out\"; tail -c +$(( $3 + 1 )) \"\$d/err\" >&2; fi"
+}
+
+stream_dir="" job="" stop_on_exit=0 keep=0 LIST=""
+# Local copies of what already arrived, so a resumed stream starts at the right byte.
+new_stream_dir() { stream_dir=$(mktemp -d "${TMPDIR:-/tmp}/worker-stream.XXXXXX"); : > "$stream_dir/o"; : > "$stream_dir/e"; }
+on_exit() {
+  [ -z "$stream_dir" ] || rm -rf "$stream_dir"
+  [ -z "$LIST" ] || rm -f "$LIST"
+  [ "$stop_on_exit" = 1 ] && [ -n "$job" ] || return 0
+  [ "$keep" = 1 ] && { remote "systemctl --user stop worker-$(q1 "$job")" >/dev/null 2>&1 || true; echo "worker: kept $HOST:~/worker/jobs/$job" >&2; return 0; }
+  remote "$(rm_job_cmd "$job")" >/dev/null 2>&1 || true
+}
+trap on_exit EXIT
+
+# Stream job $1 to stdout/stderr until it ends, reconnecting after a lost connection
+# (Mac sleep, lid closed, network change). Sets job_rc; sets stop_on_exit=0 when giving up.
+follow_job() {
+  local j="$1" st oo eo now down_since=""
+  [ -n "$stream_dir" ] || new_stream_dir
+  while :; do
+    oo=$(wc -c < "$stream_dir/o" | tr -d ' '); eo=$(wc -c < "$stream_dir/e" | tr -d ' ')
+    { "${SSH_Q[@]}" "$(stream_cmd "$j" "$oo" "$eo" 1)" 2>&1 1>&3 3>&- | tee -a "$stream_dir/e" >&2; } 3>&1 | tee -a "$stream_dir/o" || true
+    if st=$(remote "$(state_cmd "$j")" 2>/dev/null); then
+      [ -z "$down_since" ] || echo "worker: reconnected to $j" >&2
+      down_since=""
+      case "$st" in
+        running) sleep 1; continue ;;
+        missing) echo "worker: no such job: $j" >&2; job_rc=2; return ;;
+        stopped) echo "worker: $j was stopped before it finished" >&2; job_rc=137; return ;;
+        exit*) job_rc=${st#exit }; return ;;
+      esac
+    fi
+    now=$(date +%s)
+    [ -n "$down_since" ] || { down_since=$now; echo "worker: connection lost; $j keeps running on the worker, reconnecting" >&2; }
+    if [ $((now - down_since)) -ge "$RECONNECT_FOR" ]; then
+      echo "worker: worker unreachable for ${RECONNECT_FOR}s; $j may still be running, resume with: worker wait $j" >&2
+      stop_on_exit=0; job_rc=255; return
+    fi
+    sleep 5
+  done
+}
+
+# Copy job $1's --fetch paths (recorded on the worker) into $2.
+fetch_job() {
+  local p manifest
+  # Every job gets a manifest at submission (empty without --fetch); a missing, non-regular
+  # or unreadable one is a failure, so a lost list never reads as "nothing to fetch".
+  if ! manifest=$(remote "f=$ROOT_DIR/jobs/$(q1 "$1")/.worker/fetch; [ -f \"\$f\" ] && [ ! -L \"\$f\" ] && cat \"\$f\"" </dev/null); then
+    echo "worker: could not read $1's fetch list" >&2; fetch_failed=1; stop_on_exit=0
+    echo "worker: kept $1 so its files can be fetched again: worker wait $1" >&2; return
+  fi
+  local arch members
+  if ! arch=$(mktemp); then
+    echo "worker: no local temp file for $1's artifacts" >&2; fetch_failed=1; stop_on_exit=0
+    echo "worker: kept $1 so its files can be fetched again: worker wait $1" >&2; return
+  fi
+  while IFS= read -r p; do
+    [ -n "$p" ] || continue
+    # </dev/null: the ssh must not eat the rest of the path list from the loop's stdin.
+    # Paths were checked at submission; extraction still refuses Git metadata and parents.
+    case "$(printf '%s' "/$p/" | tr '[:upper:]' '[:lower:]')" in */../*|*/.git/*|//|/./) echo "worker: refusing fetch path $p" >&2; fetch_failed=1; continue ;; esac
+    # On the worker: refuse when a parent of the path is a symlink (tar would read through it,
+    # outside the job's source); a leaf symlink is archived as a link, not followed.
+    if remote "cd $ROOT_DIR/jobs/$(q1 "$1")/src && p=$(q1 "$p") && d=\$(dirname -- \"\$p\") && r=\$(pwd -P) && \
+      { [ \"\$d\" = . ] && t=\$r || t=\$r/\$d; } && [ \"\$(cd -- \"\$d\" 2>/dev/null && pwd -P)\" = \"\$t\" ] || \
+      { echo \"worker: \$p is under a symlinked directory; not fetched\" >&2; exit 9; }; tar -cf - -- \"\$p\"" </dev/null >"$arch" &&
+      # Refuse any member with a Git metadata component, in any letter case (case-insensitive
+      # Mac volumes map .GIT onto .git), or a parent/absolute path; then extract.
+      members=$(tar -tf "$arch") && ! LC_ALL=C grep -qiE '(^|/)\.git(/|$)|(^|/)\.\.(/|$)|^/' <<< "$members" &&
+      (cd "$2" && tar -xf "$arch"); then
+      echo "worker: fetched $p" >&2
+    else
+      echo "worker: could not fetch $p" >&2; fetch_failed=1
+    fi
+  done <<< "$manifest"
+  rm -f "$arch"
+  if [ "${fetch_failed:-0}" = 1 ]; then stop_on_exit=0; echo "worker: kept $1 so its files can be fetched again: worker wait $1" >&2; fi
+}
+
+cmd="${1:-}"; [ $# -gt 0 ] && shift
+
+# Fleet mode (megai#1665): `fleet mac` (the default) keeps all new work on this Mac.
+# Managing jobs that already exist (status, jobs, logs, wait, stop, prune, agent ls/log/
+# attach/send/stop) and the interactive `shell` still work; new work on the worker is refused.
+fleet_mode() {
+  local f="${FLEET_MODE_FILE:-$HOME/.config/fleet/mode}"
+  case "$f" in /*) ;; *) f="./$f" ;; esac
+  # Same rule as `fleet`: only a regular file (not a symlink) whose bytes are exactly
+  # "mac+worker" (optionally plus one final newline) turns the worker on; else `mac`.
+  if [ -f "$f" ] && [ ! -L "$f" ] && [ -r "$f" ] && { printf 'mac+worker' | cmp -s - "$f" || printf 'mac+worker\n' | cmp -s - "$f"; }; then
+    echo mac+worker
+  else
+    echo mac
+  fi
+}
+# This wrapper is the Mac's; the gate always applies here. The worker PC has its own
+# wrapper (HOST bro@127.0.0.1) without a gate, so jobs started on the worker itself are
+# never affected. No exemption is inferred from the OS or the HOST string.
+FLEET_MODE=$(fleet_mode)
+if [ "$FLEET_MODE" = mac ]; then
+  case "$cmd" in
+    run|exec) blocked="$cmd" ;;
+    agent) [ "${1:-}" = start ] && blocked="agent start" || blocked="" ;;
+    *) blocked="" ;;
+  esac
+  if [ -n "$blocked" ]; then
+    echo "worker: fleet mode is 'mac' (Mac only), so \`worker $blocked\` is off." >&2
+    echo "worker: run it on this Mac (local heavy-job rules apply), or switch with: fleet mac+worker" >&2
+    exit 3
+  fi
+fi
+
+case "$cmd" in
+  ""|-h|--help|help) usage; exit 0 ;;
+  shell) exec ssh -o ConnectTimeout=10 "$HOST" ;;
+  status)
+    echo "fleet: $FLEET_MODE"
+    remote 'echo "host: $(hostname)  cpus: $(nproc)  load: $(cut -d" " -f1-3 /proc/loadavg)"
+      free -h | awk "NR<=2"
+      df -h "$HOME" | awk "NR==2{print \"disk: \"\$4\" free of \"\$2}"
+      echo "jobs:"; timeout 10 docker -H unix:///run/kiri/docker.sock ps --filter label=worker.job --format "  {{.Label \"worker.job\"}}  {{.Image}}  {{.RunningFor}}" 2>/dev/null || echo "  (Kiri does not answer)"
+      echo "job dirs: $(ls "$HOME/worker/jobs" 2>/dev/null | wc -l)"'
+    exit $? ;;
+  prune)
+    remote 'set -e; d="$HOME/worker/jobs"; [ -d "$d" ] || exit 0
+      find "$d" -mindepth 1 -maxdepth 1 -mmin +1440 -print | while read -r j; do
+        systemctl --user is-active -q "worker-$(basename "$j")" && continue
+        rm -rf "$j" 2>/dev/null || docker -H unix:///run/kiri/docker.sock run --rm --user 0 -v "$d:/jobs" busybox:1.37 rm -rf "/jobs/$(basename "$j")"; echo "removed $j"; done'
+    exit $? ;;
+  exec)
+    [ "${1:-}" = "--" ] && shift
+    [ $# -gt 0 ] || die "exec needs a command"
+    remote "$(q "$@")"
+    exit $? ;;
+  jobs)
+    remote 'cd "$HOME/worker/jobs" 2>/dev/null || exit 0; n=0
+      for j in *; do [ -f "$j/.worker/started" ] || continue; n=1; d="$j/.worker"
+        if systemctl --user is-active -q "worker-$j"; then s=running; elif [ -f "$d/rc" ]; then s="exit $(cat "$d/rc")"; else s=stopped; fi
+        printf "  %-50s %-9s %s\n" "$j" "$s" "$(cat "$d/started")"; done
+      [ $n = 1 ] || echo "no jobs"'
+    exit $? ;;
+  logs)
+    j="${1:-}"; [ -n "$j" ] || die "logs needs a job name (see: worker jobs)"; valid_name "$j"
+    follow=0; [ "${2:-}" = "-f" ] && follow=1
+    remote "$(stream_cmd "$j" 0 0 "$follow")"
+    exit $? ;;
+  stop)
+    j="${1:-}"; [ -n "$j" ] || die "stop needs a job name (see: worker jobs)"; valid_name "$j"
+    remote "$(rm_job_cmd "$j")" && echo "worker: stopped $j" >&2
+    exit $? ;;
+  wait)
+    j="${1:-}"; [ -n "$j" ] || die "wait needs a job name (see: worker jobs)"; valid_name "$j"
+    [ "${2:-}" = "--keep" ] && keep=1
+    # Ctrl-C here only stops waiting; the job keeps running.
+    trap 'echo "worker: stopped waiting; $j keeps running (worker wait $j)" >&2; exit 130' INT TERM HUP
+    follow_job "$j"
+    [ "$job_rc" = 255 ] && exit 255
+    [ "$job_rc" != 0 ] || fetch_job "$j" "$(git rev-parse --show-toplevel 2>/dev/null || pwd)"
+    [ "$job_rc" = 2 ] || [ "${fetch_failed:-0}" = 1 ] || { job="$j"; stop_on_exit=1; }
+    [ "${fetch_failed:-0}" = 0 ] || [ "$job_rc" != 0 ] || job_rc=1
+    exit "$job_rc" ;;
+  agent)
+    sub="${1:-}"; [ $# -gt 0 ] && shift
+    TM='tmux -L agents'
+    case "$sub" in
+      ls|list)
+        remote "$TM ls -F '  #{session_name}  #{?session_attached,attached,detached}  since #{t:session_created}' 2>/dev/null || echo 'no agent sessions'"
+        exit $? ;;
+      start)
+        n="${1:-}"; [ -n "$n" ] || die "agent start needs a NAME"; valid_name "$n"; shift
+        adir='~' acmd=pi
+        while [ $# -gt 0 ]; do
+          case "$1" in
+            --dir) adir="$2"; shift 2 ;;
+            --cmd) acmd="$2"; shift 2 ;;
+            --) shift; break ;;
+            *) die "unknown agent start option '$1'" ;;
+          esac
+        done
+        # A local shell may have expanded ~ to this Mac's home; mean the worker's home instead.
+        case "$adir" in "$HOME") adir='~' ;; "$HOME"/*) adir="~/${adir#"$HOME"/}" ;; esac
+        line="$acmd"; [ $# -gt 0 ] && line="$acmd $(q1 "$*")"
+        # The pane keeps a login shell after the agent exits so its last output stays readable.
+        inner="$line; echo; echo \"[agent exited: \$?]\"; exec bash -l"
+        case "$adir" in "~") rdir='$HOME' ;; "~/"*) rdir="\"\$HOME\"/$(q1 "${adir#\~/}")" ;; *) rdir=$(q1 "$adir") ;; esac
+        # systemd-run --scope puts a new tmux server under the user manager (lingering), not the ssh session.
+        remote "bash -lc $(q1 "set -e; d=$rdir; [ -d \"\$d\" ] || { echo \"worker: no directory \$d on the worker\" >&2; exit 2; }
+          if $TM has-session -t =$(q1 "$n") 2>/dev/null; then echo \"worker: agent session $n already exists\" >&2; exit 2; fi
+          systemd-run --user --scope --quiet --collect -u worker-agent-$(q1 "$n")-\$(date +%s) \
+            $TM new-session -d -s $(q1 "$n") -c \"\$d\" -x 220 -y 50 bash -lc $(q1 "$inner")")" || exit $?
+        echo "worker: agent '$n' started on the worker ($acmd in $adir)" >&2
+        echo "  watch: worker agent log $n    open: worker agent attach $n    end: worker agent stop $n" >&2
+        exit 0 ;;
+      attach)
+        n="${1:-}"; [ -n "$n" ] || die "agent attach needs a NAME"; valid_name "$n"
+        exec ssh -t -o ConnectTimeout=10 "$HOST" "$TM attach -t =$(q1 "$n")" ;;
+      log)
+        n="${1:-}"; [ -n "$n" ] || die "agent log needs a NAME"; valid_name "$n"
+        lines="${2:-80}"; [[ "$lines" =~ ^[0-9]+$ ]] || die "LINES must be a number"
+        remote "$TM capture-pane -p -J -t =$(q1 "$n"): -S -$lines | sed -e :a -e '/^\n*\$/{\$d;N;ba' -e '}' | tail -n $lines"
+        exit $? ;;
+      send)
+        n="${1:-}"; [ -n "$n" ] || die "agent send needs a NAME"; valid_name "$n"; shift
+        [ "${1:-}" = "--" ] && shift
+        [ $# -gt 0 ] || die "agent send needs TEXT"
+        remote "$TM send-keys -t =$(q1 "$n"): -l -- $(q1 "$*") && sleep 0.3 && $TM send-keys -t =$(q1 "$n"): Enter"
+        exit $? ;;
+      stop)
+        n="${1:-}"; [ -n "$n" ] || die "agent stop needs a NAME"; valid_name "$n"
+        remote "$TM kill-session -t =$(q1 "$n")" && echo "worker: agent '$n' stopped" >&2
+        exit $? ;;
+      *) die "unknown agent command '${sub}' (start, ls, attach, log, send, stop)" ;;
+    esac ;;
+  run) ;;
+  *) die "unknown command '$cmd' (see: worker --help)" ;;
+esac
+
+image="" build="" ref="" cd_dir="" env_file="" cpus=18 memory=16g memory_set=0 network=bridge
+as_root=0 timeout_s=3600 timeout_set=0 ram="" once=0 light=0 cpus_set=0 pool=slot detach=0 engine=kiri
+envs=() caches=() fetches=() nfetch=0
+while [ $# -gt 0 ]; do
+  case "$1" in
+    --image) image="$2"; shift 2 ;;
+    --build) build="$2"; shift 2 ;;
+    --ref) ref="$2"; shift 2 ;;
+    --cd) cd_dir="$2"; shift 2 ;;
+    -e) envs+=("$2"); shift 2 ;;
+    --env-file) env_file="$2"; shift 2 ;;
+    --cache) cname="${2%%:*}"; cpath="${2#*:}"
+      [ -n "$cname" ] && [ "$cpath" != "$2" ] || die "--cache expects NAME:PATH"
+      # NAME is one path component under ~/worker/cache; PATH must not carry mount delimiters.
+      [[ "$cname" =~ ^[A-Za-z0-9][A-Za-z0-9_.-]*$ ]] && [[ "$cname" != *..* ]] || die "--cache NAME must be letters, digits, '.', '_' or '-' (got '$cname')"
+      [[ "$cpath" == /* ]] && [[ "$cpath" != *[:,]* ]] || die "--cache PATH must be absolute without ':' or ',' (got '$cpath')"
+      caches+=("$2"); shift 2 ;;
+    --cpus) cpus="$2"; cpus_set=1; shift 2 ;;
+    --memory) memory="$2"; memory_set=1; shift 2 ;;
+    --offline) network=none; shift ;;
+    --root) as_root=1; shift ;;
+    --ram) ram="$2"; shift 2 ;;
+    --light) light=1; shift ;;
+    --once) once=1; shift ;;
+    --engine) engine="$2"; shift 2 ;;
+    --timeout) timeout_s="$2"; timeout_set=1; shift 2 ;;
+    --fetch) # A relative path inside the checkout, never Git metadata or a parent.
+      case "$2" in *$'\n'*|*$'\r'*) die "--fetch path must not contain a line break" ;; esac
+      fp="$2"; while [ "${fp%/}" != "$fp" ]; do fp="${fp%/}"; done
+      case "$(printf '%s' "/$fp/" | tr '[:upper:]' '[:lower:]')" in //|/./|*/../*|*/./*|*/.git/*|*//*) die "--fetch needs a relative path inside the repository, not '.', '..', '.git' or absolute (got '$2')" ;; esac
+      [ "${2#/}" = "$2" ] || die "--fetch needs a relative path (got '$2')"
+      fetches+=("$fp"); nfetch=$((nfetch+1)); shift 2 ;;
+    --keep) keep=1; shift ;;
+    --detach) detach=1; shift ;;
+    --) shift; break ;;
+    *) die "unknown run option '$1'" ;;
+  esac
+done
+[ $# -gt 0 ] || die "run needs a command after --"
+run_cmd=("$@")
+if [ "$once" = 1 ]; then
+  [ -n "$ref" ] || die "--once needs --ref"
+  [ "$nfetch" = 0 ] && [ -z "$env_file" ] && [ "$light" = 0 ] || die "--once cannot be combined with --fetch, --env-file or --light"
+fi
+[[ "$timeout_s" =~ ^[0-9]+$ ]] || die "--timeout needs seconds"
+[ "$detach" = 0 ] || [ "$timeout_set" = 1 ] || timeout_s=14400
+# Light jobs wait in their own pool so a long browser run never holds a build slot.
+if [ "$light" = 1 ]; then
+  pool=light; SLOTS="${WORKER_LIGHT_SLOTS:-3}"; BASE_SLOTS="$SLOTS"
+  [ "$cpus_set" = 1 ] || cpus=2
+  [ "$memory_set" = 1 ] || { memory=3g; memory_set=1; }
+fi
+case "$engine" in
+  kiri) ;;
+  docker) engine=kiri; echo "worker: there is no Docker on the worker any more; running on Kiri" >&2 ;;
+  *) die "--engine is kiri" ;;
+esac
+# RAM disk for throwaway data, at most half of the job's memory unless asked for explicitly.
+if [ -z "$ram" ]; then
+  mem_m=0
+  case "$memory" in
+    *[!0-9]*[!0-9]*) ;;
+    *[gG]) mem_m=$(( 10#${memory%?} * 1024 )) ;;
+    *[mM]) mem_m=$(( 10#${memory%?} )) ;;
+  esac
+  ram_m=$(( mem_m / 2 )); [ "$ram_m" -le 6144 ] || ram_m=6144
+  ram=0; [ "$ram_m" -le 0 ] || ram="${ram_m}m"
+fi
+[[ "$ram" =~ ^(0|[1-9][0-9]*[mg])$ ]] || die "--ram needs a size such as 512m or 4g, or 0"
+[ -n "$image$build" ] || die "run needs --image or --build"
+[ -z "$image" ] || [ -z "$build" ] || die "use --image or --build, not both"
+[ -z "$env_file" ] || [ -f "$env_file" ] || die "env file not found: $env_file"
+[ -z "$build" ] || [ -f "$build" ] || die "Dockerfile not found: $build"
+
+# The NUL-separated list of files to ship, written to $1 (nothing is read or sent here).
+list_files() {
+  if [ -n "$ref" ]; then
+    git -C "$top" ls-tree -r -z --name-only "$rev" > "$1" ||
+      { echo "worker: git could not list $rev; nothing sent" >&2; return 1; }
+    return 0
+  fi
+  # Tracked + untracked-but-not-ignored files that exist on disk (uncommitted edits included),
+  # in the repository and in each checked-out submodule under its own ignore rules. Each
+  # listing is checked: a failing git (corrupt index) stops the run instead of shipping a
+  # partial tree.
+  (cd "$top" && git ls-files -z --cached --others --exclude-standard --deduplicate > "$1" &&
+    git submodule foreach --recursive --quiet \
+      'f=$(mktemp) && git ls-files -z --cached --others --exclude-standard --deduplicate > "$f" && displaypath="$displaypath" perl -0 -pe '\''s#^#$ENV{displaypath}/#'\'' < "$f"; rc=$?; rm -f "$f"; exit $rc' >> "$1") ||
+    { echo "worker: git could not list the files of $top (or a submodule); nothing sent" >&2; return 1; }
+}
+
+# Refuse files that usually hold credentials, tracked or not, before anything is sent: Git
+# ignore rules are not a secret filter (a tracked .env stays listed after it is ignored).
+secret_paths() {
+  tr '\0' '\n' < "$1" | LC_ALL=C grep -iE '(^|/)(\.env|\.env\.[^/]*|[^/]*\.(pem|key|p12|pfx|jks|keystore)|id_(rsa|dsa|ecdsa|ed25519)|\.netrc|\.npmrc|\.pypirc|credentials(\.json)?|service-account[^/]*\.json)$' |
+    LC_ALL=C grep -viE '(^|/)\.env\.(example|sample|template|dist)$' || true
+}
+
+ship() {
+  if [ -n "$ref" ]; then
+    git -C "$top" archive --format=tar "$rev"
+  else
+    # tar does not recurse, so a listed directory (a submodule's gitlink) never pulls in
+    # ignored files.
+    (cd "$top" && while IFS= read -r -d '' f; do
+          # Skip deleted entries, and anything under a symlinked directory: tar would read
+          # through the link, outside the checkout. A leaf symlink ships as a link.
+          if { [ -L "$f" ] || [ -f "$f" ]; } && ! under_link "$f"; then printf '%s\0' "$f"; fi
+        done < "$LIST" \
+      | tar --null --no-recursion -T - -cf -)
+  fi
+}
+
+# What to ship.
+if top=$(git rev-parse --show-toplevel 2>/dev/null); then
+  name=$(basename "$(git -C "$top" rev-parse --path-format=absolute --git-common-dir 2>/dev/null | sed 's#/\.git$##')" 2>/dev/null || basename "$top")
+  [ -n "$name" ] || name=$(basename "$top")
+  if [ -n "$ref" ]; then
+    rev=$(git -C "$top" rev-parse --verify "$ref^{commit}") || die "unknown ref $ref"
+    label="$rev"
+  else
+    rev=$(git -C "$top" rev-parse --short=12 HEAD 2>/dev/null || echo nohead)
+    label="$rev+worktree"
+  fi
+else
+  # Without Git there is no ignore list, so the upload could carry local secrets.
+  die "run needs a Git repository (Git decides what ships: tracked and not-ignored files); run \`git init\` and ignore secrets first"
+fi
+name=$(printf '%s' "$name" | tr -c 'A-Za-z0-9_.-' '-' | tr 'A-Z' 'a-z' | sed 's/-*$//')
+LIST=$(mktemp)  # removed by on_exit
+list_files "$LIST" || exit 1
+secrets=$(secret_paths "$LIST")
+if [ -n "$secrets" ] && [ "${WORKER_SHIP_SECRET_FILES:-0}" != 1 ]; then
+  { echo "worker: refusing to send files that usually hold credentials:"; printf '%s\n' "$secrets" | sed 's/^/  /'
+    echo "worker: remove them from the checkout (or from $([ -n "$ref" ] && echo "$ref" || echo "Git")), or, for test fixtures only, rerun with WORKER_SHIP_SECRET_FILES=1"; } >&2
+  exit 2
+fi
+# --build is sent as-is: the same credential-name check applies to it (and its link target).
+if [ -n "$build" ] && [ "${WORKER_SHIP_SECRET_FILES:-0}" != 1 ]; then
+  # Every name on the way: the path itself and each link in a chain (up to 40 hops).
+  chain="$build"; b="$build"; hops=0
+  while [ -L "$b" ] && [ $hops -lt 40 ]; do
+    t=$(readlink "$b"); case "$t" in /*) b="$t" ;; *) b="$(dirname "$b")/$t" ;; esac
+    chain="$chain"$'\n'"$b"; hops=$((hops+1))
+  done
+  [ ! -L "$b" ] || die "refusing --build $build: too many symlinks"
+  while IFS= read -r b; do
+    [ -n "$b" ] || continue
+    if [ -n "$(printf '%s\0' "${b##*/}" > "$LIST.b" && secret_paths "$LIST.b")" ]; then
+      rm -f "$LIST.b"; die "refusing --build $build: its name (or a link target, $b) looks like a credential file (WORKER_SHIP_SECRET_FILES=1 for test fixtures)"
+    fi
+  done <<< "$chain"
+  rm -f "$LIST.b"
+fi
+# Unique per submission (name, time, pid and a random part); the worker-side mkdir below is
+# exclusive, so a clash fails instead of sharing another client's job directory.
+job="$name-$(date +%Y%m%d-%H%M%S)-$$-$(od -An -N4 -tx4 /dev/urandom | tr -d ' \n')"
+jobdir="$ROOT_DIR/jobs/$job"
+echo "worker: $job ($label) -> $HOST" >&2
+
+# under_link PATH: true when a parent directory of PATH (relative) is a symlink. Remembers the
+# last clean parent, since Git lists files of one directory together.
+clean_dir=""
+under_link() {
+  local d="${1%/*}"
+  [ "$d" != "$1" ] || return 1
+  [ "$d" = "$clean_dir" ] && return 1
+  local p="$d"
+  while :; do
+    [ -L "$p" ] && return 0
+    case "$p" in */*) p="${p%/*}" ;; *) break ;; esac
+  done
+  clean_dir="$d"; return 1
+}
+
+# Reserve the job dir (exclusive mkdir: a clash fails, never shares another job), then the
+# job dir is ours: remove it if anything fails before the unit owns it.
+remote "mkdir -p $ROOT_DIR/jobs && mkdir $jobdir" </dev/null || die "could not reserve $jobdir on $HOST"
+stop_on_exit=1
+ship | remote "mkdir $jobdir/src $jobdir/.worker && tar --warning=no-unknown-keyword -xf - -C $jobdir/src"
+if [ -n "$env_file" ]; then remote "cat > $jobdir/.worker/env" < "$env_file"; fi
+if [ -n "$build" ]; then remote "cat > $jobdir/.worker/Dockerfile" < "$build"; fi
+trap 'echo "worker: interrupted, stopping $job" >&2; exit 130' INT TERM
+
+# Identity of a --once run: everything that decides its result, except the machine.
+once_key=""
+if [ "$once" = 1 ]; then
+  once_key=$({ printf '%s\n' "$name" "$rev" "$cd_dir" "$network" "$as_root" "$engine" "$ram" "$memory_set:$memory" "timeout:$timeout_s" "cpus:$cpus"
+    [ -z "$build" ] || cat "$build"
+    q "$image" ${envs[@]+"${envs[@]}"} -- ${caches[@]+"${caches[@]}"} -- "${run_cmd[@]}"; } | shasum -a 256 | cut -c1-40)
+fi
+
+# Remote job script, run by bash on the worker. Values are %q-quoted locally.
+job_script() {
+  echo 'set -uo pipefail'
+  echo "job=$(q1 "$job"); jobdir=$jobdir; slots=$(q1 "$SLOTS"); base=$(q1 "$BASE_SLOTS"); pool=$(q1 "$pool")"
+  echo 'mkdir -p "$HOME/worker/locks" "$HOME/worker/cache"'
+  echo 'queue="$HOME/worker/locks/queue"; [ "$pool" = slot ] || queue="$queue-$pool"; mkdir -p "$queue"; ticket=""'
+  local d="docker -H $KIRI"
+  echo "d=$(q1 "$d")"
+  echo 'trap "rm -f \"\$ticket\"; $d rm -f \"$job\" >/dev/null 2>&1; exit 143" HUP INT TERM'
+  if [ -n "$once_key" ]; then
+    echo "once_key=$once_key; once_image=$(q1 "$image")"
+    cat <<'ONCE'
+mkdir -p "$HOME/worker/passed"; passed="$HOME/worker/passed/$once_key"
+exec 5>"$HOME/worker/locks/once-$once_key"; flock 5
+# An image tag can move: the record only counts for the image it was made with.
+# A --build image is only known after the build, so its record is checked there (once_check).
+once_check() {
+  [ -n "$1" ] && [ -n "$(find "$passed" -mmin -1440 2>/dev/null)" ] && [ "$(sed -n 2p "$passed")" = "image $1" ] || return 0
+  echo "worker: not run again, this commit and command already passed: $(sed -n 1p "$passed")" >&2
+  tail -n +3 "$passed"; exit 0
+}
+[ -z "$once_image" ] || once_check "$($d image inspect -f '{{.Id}}' "$once_image" 2>/dev/null)"
+ONCE
+  fi
+  # Slots above $base open only while the machine has room, and one a minute, because
+  # pressure averages lag: without that every waiter would start on the same quiet reading.
+  # Idle CPU is sampled directly: PSI reads low on a fully busy machine whose tasks rarely queue.
+  cat <<'ROOM'
+room() {
+  [ "$1" -le "$base" ] && return 0
+  local mem idle io last a b
+  last=$(stat -c %Y "$HOME/worker/locks/overflow-last" 2>/dev/null || echo 0)
+  [ $(( $(date +%s) - last )) -ge 60 ] || return 1
+  mem=$(awk '/^MemAvailable:/{print int($2/1024)}' /proc/meminfo)
+  io=$(awk -F'[= ]' '/^full/{print int($5)}' /proc/pressure/io)
+  [ "${mem:-0}" -ge 10240 ] && [ "${io:-99}" -lt 30 ] || return 1
+  a=$(awk '/^cpu /{print $2+$3+$4+$5+$6+$7+$8+$9, $5+$6}' /proc/stat); sleep 3
+  b=$(awk '/^cpu /{print $2+$3+$4+$5+$6+$7+$8+$9, $5+$6}' /proc/stat)
+  idle=$(echo "$a $b" | awk '{t=$3-$1; if(t>0) print int(100*($4-$2)/t); else print 0}')
+  [ "${idle:-0}" -ge 25 ]
+}
+# Take slot $1, waiting up to $2 seconds (fd 9 keeps it for the life of the job).
+take() {
+  exec 9>"$HOME/worker/locks/$pool$1"
+  if [ "$1" -le "$base" ]; then flock -w "$2" 9; return; fi
+  exec 7>"$HOME/worker/locks/overflow"
+  if flock -n 7 && room "$1" && flock -n 9; then touch "$HOME/worker/locks/overflow-last"; exec 7>&-; return 0; fi
+  exec 7>&-; return 1
+}
+ROOM
+  # Take a free slot, or wait for one (fd 9 stays locked while the job runs).
+  # A newcomer takes a free slot at once only when nobody is queued; otherwise it queues behind them.
+  echo 'slot=""; if [ -z "$(ls -A "$queue" 2>/dev/null)" ]; then for i in $(seq 1 "$slots"); do if take "$i" 0; then slot=$i; break; fi; done; fi'
+  # First come, first served: each waiter holds a timestamped ticket and only the oldest $slots live
+  # tickets try for a slot. Without this a job could starve for an hour while newer ones got in.
+  echo 'if [ -z "$slot" ]; then echo "worker: all $slots $pool slots busy, waiting" >&2; ticket="$queue/$(date +%s%N)-$$"; echo $$ > "$ticket"'
+  echo '  while [ -z "$slot" ]; do rank=0; mine=0'
+  echo '    for t in $(ls "$queue" 2>/dev/null | sort); do p=$(cat "$queue/$t" 2>/dev/null); if [ -n "$p" ] && kill -0 "$p" 2>/dev/null; then rank=$((rank+1)); if [ "$queue/$t" = "$ticket" ]; then mine=$rank; break; fi; else rm -f "$queue/$t"; fi; done'
+  echo '    if [ "$mine" -ge 1 ] && [ "$mine" -le "$slots" ]; then for i in $(seq 1 "$slots"); do if take "$i" 2; then slot=$i; break; fi; done; else sleep 5; fi'
+  echo '  done; rm -f "$ticket"; ticket=""; fi'
+  echo 'echo "worker: $pool $slot" >&2'
+  if [ -n "$build" ]; then
+    echo "tag=$(q1 "worker/$name"):\$(sha256sum \"\$jobdir/.worker/Dockerfile\" | cut -c1-12)"
+    # Run the immutable image ID this build produced, not the shared tag: a concurrent build
+    # of another candidate with the same Dockerfile could move the tag in between.
+    echo 'iid=$(kiri build -q --label worker.managed=true -f "$jobdir/.worker/Dockerfile" -t "$tag" "$jobdir/src") && [ -n "$iid" ] || { echo "worker: image build failed" >&2; exit 3; }; tag=$(printf "%s\n" "$iid" | tail -1)'
+  else
+    echo "tag=$(q1 "$image")"
+  fi
+  # Pull by itself, not inside `run`, so a pull does not use up --timeout.
+  cat <<'PULL'
+timeout 20 $d version >/dev/null 2>&1 || { echo "worker: Kiri does not answer on this worker" >&2; exit 3; }
+$d image inspect "$tag" >/dev/null 2>&1 || $d pull -q "$tag" >/dev/null || { echo "worker: no image $tag" >&2; exit 3; }
+# Run (and record for --once) the immutable image ID, so a tag moved by another job meanwhile
+# cannot change what this job runs or what its pass record names.
+run_id=$($d image inspect -f '{{.Id}}' "$tag" 2>/dev/null) && [ -n "$run_id" ] || { echo "worker: cannot resolve image $tag" >&2; exit 3; }
+tag=$run_id
+[ -z "${once_key:-}" ] || once_check "$run_id"
+PULL
+  # Default: 16g cap, 8g zram swap so three big jobs degrade instead of dying.
+  if [ "$memory_set" = 1 ]; then mem_args=(--memory "$memory" --memory-swap "$memory")
+  else mem_args=(--memory 16g --memory-swap 24g); fi
+  args=(--rm --init --name "$job" --label "worker.job=$job" --cpus "$cpus" "${mem_args[@]}"
+        --oom-score-adj 500 --pids-limit 8192 --network "$network" --log-driver none
+        -e HOME=/tmp -e CI=1 -e WORKER_CPUS="${cpus%.*}")
+  [ "$ram" = 0 ] || args+=(--tmpfs "/ram:rw,exec,nosuid,nodev,mode=1777,size=$ram" -e WORKER_RAM=/ram)
+  # Linking test binaries would write them to the SSD. -e GOTMPDIR=... still overrides this.
+  case "$ram" in 0) ;; *m) [ "${ram%m}" -lt 4096 ] || args+=(-e GOTMPDIR=/ram) ;; *g) [ "${ram%g}" -lt 4 ] || args+=(-e GOTMPDIR=/ram) ;; esac
+  for e in ${envs[@]+"${envs[@]}"}; do args+=(-e "$e"); done
+  echo "args=($(q "${args[@]}"))"
+  [ "$as_root" = 1 ] || echo 'args+=(--user "$(id -u):$(id -g)")'
+  [ -z "$env_file" ] || echo 'args+=(--env-file "$jobdir/.worker/env")'
+  for c in ${caches[@]+"${caches[@]}"}; do
+    cname="${c%%:*}"; cpath="${c#*:}"
+    [ -n "$cname" ] && [ "$cpath" != "$c" ] || die "--cache expects NAME:PATH"
+    echo "mkdir -p \"\$HOME/worker/cache/\"$(q1 "$cname"); args+=(-v \"\$HOME/worker/cache/\"$(q1 "$cname"):$(q1 "$cpath"))"
+  done
+  echo "args+=(-v \"\$jobdir/src:/work\" -w $(q1 "/work${cd_dir:+/$cd_dir}"))"
+  local c=("${run_cmd[@]}")
+  # Kiri ignores --oom-score-adj, so the command raises its own.
+  c=(sh -c 'echo 500 > /proc/self/oom_score_adj; exec "$@"' sh "${run_cmd[@]}")
+  echo "timeout --signal=TERM --kill-after=30 $(q1 "$timeout_s") \$d run \"\${args[@]}\" \"\$tag\" $(q "${c[@]}")"
+  echo 'rc=$?; [ $rc -eq 124 ] && echo "worker: timed out" >&2'
+  [ -z "$once_key" ] || cat <<'ONCE'
+if [ "$rc" = 0 ]; then
+  { echo "$job $(date '+%F %T')"; echo "image $run_id"; tail -n 60 "$jobdir/.worker/out" | cut -c1-1000; } > "$passed.$$" && mv "$passed.$$" "$passed"
+fi
+ONCE
+  echo 'exit $rc'
+}
+
+# Launch: a systemd user unit on the worker owns the job, so it does not depend on this
+# ssh connection. stdout and stderr go to files there and are streamed back from them.
+job_script | remote "cat > $jobdir/.worker/job.sh"
+printf '%s\n' ${fetches[@]+"${fetches[@]}"} | remote "cat > $jobdir/.worker/fetch"
+mode=sync; [ "$detach" = 1 ] && mode=detached
+remote "w=$jobdir/.worker; : > \$w/out; : > \$w/err; echo \"\$(date '+%F %T') $mode\" > \$w/started && \
+  systemd-run --user --quiet --collect --unit=worker-$job --description='worker job $job' \
+  bash -c 'bash \"\$1/job.sh\" > \"\$1/out\" 2> \"\$1/err\"; echo \$? > \"\$1/rc\"' _ \$w" \
+  || die "could not start the job on the worker"
+
+if [ "$detach" = 1 ]; then
+  stop_on_exit=0
+  echo "worker: detached job $job started; it keeps running if this Mac sleeps" >&2
+  echo "  follow: worker logs $job -f    result: worker wait $job    stop: worker stop $job" >&2
+  echo "$job"
+  exit 0
+fi
+
+# A closed terminal is not a request to stop: leave the job running for `worker wait`.
+trap 'stop_on_exit=0; echo "worker: terminal closed; $job keeps running (worker wait $job)" >&2; exit 129' HUP
+follow_job "$job"
+rc=$job_rc
+[ "$rc" != 0 ] || fetch_job "$job" "$top"
+# The command passed but a requested artifact did not arrive: do not report success.
+[ "${fetch_failed:-0}" = 0 ] || [ "$rc" != 0 ] || rc=1
+exit $rc

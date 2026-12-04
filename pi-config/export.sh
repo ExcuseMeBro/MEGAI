@@ -12,6 +12,17 @@ HERE=$(cd "$(dirname "$0")" && pwd)
 A="${PI_AGENT_DIR:-$HOME/.pi/agent}"
 cd "$HERE"
 
+# The fleet switch ships only as a verified pair (megai#1665): copy the live pair and its test
+# into a private dir, test those copies, and export exactly them; check before anything in the
+# snapshot is deleted.
+fleet_stage=$(mktemp -d); trap 'rm -rf "$fleet_stage"' EXIT
+for f in "$HOME/.local/bin/fleet" "$HOME/.local/bin/worker" "$HOME/.local/share/fleet/fleet.test.sh"; do
+	[ -f "$f" ] || { echo "export: $f is missing; the fleet pair cannot be exported (snapshot left as it was)" >&2; exit 1; }
+	install -m 755 "$f" "$fleet_stage/"
+done
+FLEET_BIN="$fleet_stage/fleet" WORKER_BIN="$fleet_stage/worker" "$fleet_stage/fleet.test.sh" </dev/null >/dev/null 2>&1 ||
+	{ echo "export: the installed fleet/worker pair fails fleet.test.sh; fix it and export again (snapshot left as it was)" >&2; exit 1; }
+
 rm -rf agent extras codex
 mkdir -p agent/npm agent/uh-kernel extras
 
@@ -37,6 +48,12 @@ for f in billion-context/billion-context.json; do
 		cp "$HOME/.config/$f" "extras/config/$f"
 	fi
 done
+
+# Fleet switch (megai#1665): `fleet mac` (default) or `fleet mac+worker`. The mode file
+# (~/.config/fleet/mode) stays per machine and is not exported. The pair and its test were
+# verified at the top of this script.
+mkdir -p extras/bin
+cp "$fleet_stage/fleet" "$fleet_stage/worker" "$fleet_stage/fleet.test.sh" extras/bin/
 
 KPY="$A/uh-kernel/venv/bin/python"
 "$KPY" -m pip freeze --exclude-editable | grep -v -i '^unharnessed-runtime' >agent/uh-kernel/requirements.txt
