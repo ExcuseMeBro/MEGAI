@@ -214,7 +214,9 @@ test('judge: files written through shell tools are not reported as "no edits" (m
     streamSimple: (_m, req) => { input = req.messages[0].content[0].text; return { result: async () => ({ stopReason: 'stop', content: [{ type: 'text', text: '{"verdict":"done","missing":""}' }] }) }; } };
   const ctx = { model: gpt, modelRegistry: registry };
   const judged = async (name, args) => {
+    input = null;
     await decideWithJudge(settle([user('Create fizzbuzz.py'), { ...tool(name), content: [{ type: 'toolCall', id: 'c1', name, arguments: args }] }, said('DONE')]), ctx, {});
+    assert.notEqual(input, null, `judge not asked for ${JSON.stringify(args)}`);
     return input;
   };
   const writes = [
@@ -234,6 +236,9 @@ test('judge: files written through shell tools are not reported as "no edits" (m
     ['ipython', { code: '%%bash\necho hi > f.txt' }],
     ['bash', { command: `python3 -c "open('x','w').write('1')"` }],
     ['bash', { command: "sed -i 's/a/b/' f.txt" }],
+    ['ipython', { code: "open(os.path.join(out, 'fizzbuzz.py'), 'w').write(src)" }],
+    ['ipython', { code: "with Path('fizzbuzz.py').open('w') as f:\n    f.write(src)" }],
+    ['ipython', { code: "subprocess.run('cat > f', shell=True)" }],
   ];
   for (const [name, args] of writes) assert.match(await judged(name, args), /files edited: unknown/, JSON.stringify(args));
   const reads = [

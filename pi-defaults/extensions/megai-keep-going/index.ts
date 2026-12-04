@@ -19,7 +19,7 @@ const unquote = (s: string): string => s.replace(/'[^']*'|"(?:\\.|[^"\\])*"/g, "
 const SH_WRITE = /(?:^|[;&|(`]|&&|\|\|)\s*(?:sudo\s+)?(?:mv|cp|rm|touch|mkdir|tee|ln|install|truncate|patch|apply_patch|sed\s+-i|perl\s+-p?i|git\s+(?:commit|apply|checkout|restore|mv|rm|am|stash))\b|\|\s*tee\b|\*\*\* Begin Patch|(?<![\d&>=<-])>>?\s*(?!&|\/dev\/null\b)[^\s;&|<>]/m;
 const INTERP = /(?:^|[;&|(\s])(?:python3?|node|ruby|perl)\s+(?:-[ce]\b|-\s*<<)/m;
 const W = String.raw`(?<![\w.])`;
-const PY_WRITE = new RegExp(String.raw`%%writefile|${W}open\([^)]*,\s*(?:mode\s*=\s*)?["'][wax]|\.write_(?:text|bytes)\(|\.to_(?:csv|json|parquet|excel|pickle|feather)\(|${W}(?:json|pickle)\.dump\(|${W}np\.save|${W}shutil\.(?:copy|move|rmtree)|${W}os\.(?:rename|replace|remove|unlink|makedirs|mkdir)\(|writeFile`, 'i');
+const PY_WRITE = new RegExp(String.raw`%%writefile|\.open\(\s*(?:mode\s*=\s*)?["'][wax]|(?<![\w])open\((?:[^()]|\([^()]*\))*,\s*(?:mode\s*=\s*)?["'][wax]|\.write_(?:text|bytes)\(|\.to_(?:csv|json|parquet|excel|pickle|feather)\(|${W}(?:json|pickle)\.dump\(|${W}np\.save|${W}shutil\.(?:copy|move|rmtree)|${W}os\.(?:rename|replace|remove|unlink|makedirs|mkdir)\(|writeFile`, 'i');
 const shWrites = (cmd: string): boolean =>
   SH_WRITE.test(unquote(cmd).replace(/\d?>&\d/g, ' ')) || (INTERP.test(cmd) && PY_WRITE.test(cmd));
 const pyShell = (code: string): string[] => {
@@ -27,7 +27,7 @@ const pyShell = (code: string): string[] => {
   const cell = /^%%(?:bash|sh|script\s+\w+)\s*\n([\s\S]*)/.exec(code);
   if (cell) return [cell[1]];
   for (const m of code.matchAll(/^\s*!(.*)$/gm)) out.push(m[1]);
-  for (const m of code.matchAll(/\bbash\(\s*[rf]?(?:"""([\s\S]*?)"""|'''([\s\S]*?)'''|"((?:\\.|[^"\\])*)"|'((?:\\.|[^'\\])*)')/g))
+  for (const m of code.matchAll(/\b(?:bash|os\.system|subprocess\.\w+|check_output)\(\s*[rf]?(?:"""([\s\S]*?)"""|'''([\s\S]*?)'''|"((?:\\.|[^"\\])*)"|'((?:\\.|[^'\\])*)')/g))
     out.push((m[1] ?? m[2] ?? m[3] ?? m[4] ?? '').replace(/\\(["'\\])/g, '$1'));
   return out;
 };
