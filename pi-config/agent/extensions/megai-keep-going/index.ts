@@ -11,15 +11,25 @@ import { buildJudgeInput, pickJudge, runJudge } from './judge.mjs';
 // The budget is derived from the transcript, so it survives reloads and restarts.
 const EDIT_TOOLS = new Set(['edit', 'write', 'multi_edit', 'apply_patch', 'codemode']);
 // Shell tools may also write files; only the judge is told, the regex stays strict.
-// A shell call counts when its body looks like a write (patterns as in the codex hook's
-// EDIT_BODY, plus Python file writes), so read-only runs still report "no" (megai#1684).
+// A shell call counts when its body looks like a write (the codex hook's EDIT_BODY idea,
+// with command verbs anchored so a quoted grep pattern does not count), so read-only
+// runs still report "no" (megai#1684). Bodies are JSON, so a newline is a literal \n.
 const SHELL_TOOLS = new Set(['bash', 'ipython']);
-const WRITE_BODY = /\*\*\* Begin Patch|apply_patch|sed -i|perl -pi|cat\s*>|\btee\s|writeFile|write_text|write_bytes|git (?:commit|apply|checkout|restore|mv|rm)\b|\b(?:mv|cp|rm|touch|mkdir)\s|shutil\.|os\.(?:rename|replace|remove|unlink|makedirs|mkdir)\b|\bopen\([^)]*,\s*(?:mode\s*=\s*)?\\?["'][wax]|>\s*["']?[\w./~-]+\.[A-Za-z]{1,6}\b/;
+const CMD = String.raw`(?:^|[;&|(\x60]|\\n|":"|bash\(\\?["'])\s*`;
+const SH_WRITE = new RegExp(String.raw`\*\*\* Begin Patch|apply_patch|sed -i|perl -pi|cat\s*>|\|\s*tee\s|git (?:commit|apply|checkout|restore|mv|rm)\b|`
+  + CMD + String.raw`(?:mv|cp|rm|touch|mkdir|tee|ln|install)\s`);
+const SH_REDIRECT = /(?<![\d&>-])>>?\s*(?!\/dev\/null)["']?[~\w./][\w./~-]*/;
+const W = String.raw`(?:(?<![\w.])|(?<=\\n))`; // word start; a JSON-escaped newline counts as a boundary
+const PY_WRITE = new RegExp(String.raw`%%writefile|${W}open\([^)]*,\s*(?:mode\s*=\s*)?\\?["'][wax]|\.write_(?:text|bytes)\(|\.to_(?:csv|json|parquet|excel|pickle|feather)\(|${W}(?:json|pickle)\.dump\(|${W}np\.save|${W}shutil\.(?:copy|move|rmtree)|${W}os\.(?:rename|replace|remove|unlink|makedirs|mkdir)\(|writeFile`, 'i');
 const shellWrite = (c: any): boolean => {
-  if (!SHELL_TOOLS.has(String(c?.name ?? '').toLowerCase())) return false;
+  const name = String(c?.name ?? '').toLowerCase();
+  if (!SHELL_TOOLS.has(name)) return false;
   let body = '';
   try { body = typeof c.arguments === 'string' ? c.arguments : JSON.stringify(c.arguments ?? {}); } catch { return true; }
-  return WRITE_BODY.test(body);
+  if (SH_WRITE.test(body)) return true;
+  if (name === 'bash') return SH_REDIRECT.test(body);
+  // Python: '>' is a comparison, so a redirect only counts inside a bash("...") call.
+  return PY_WRITE.test(body) || /bash\([^)]*/.exec(body)?.[0].match(SH_REDIRECT) != null;
 };
 // Custom messages that start a new unit of work, with a fresh budget (a Factory task).
 const SEGMENT_TYPES = new Set(['megai-factory']);

@@ -223,12 +223,24 @@ test('judge: files written through shell tools are not reported as "no edits" (m
     ['ipython', { code: "Path('fizzbuzz.py').write_text(src)" }],
     ['bash', { command: "cat > fizzbuzz.py <<'EOF'\nprint(1)\nEOF" }],
     ['bash', { command: 'printf x > out.txt' }],
+    ['bash', { command: 'echo all: > Makefile' }],
+    ['bash', { command: 'cd src && mv a.py b.py' }],
+    ['ipython', { code: '%%writefile fizzbuzz.py\nprint(1)' }],
+    ['ipython', { code: "df.to_csv('out.csv')" }],
+    ['ipython', { code: 'json.dump(obj, f)' }],
+    ['ipython', { code: "r = await bash('printf x > out.txt')" }],
+    ['ipython', { code: "import os\nos.remove('old.txt')" }],
   ];
   for (const [name, args] of writes) assert.match(await judged(name, args), /files edited: unknown/, JSON.stringify(args));
   const reads = [
     ['bash', { command: 'npm test' }],
     ['bash', { command: 'git status && ls -la' }],
     ['ipython', { code: "print(open('fizzbuzz.py').read())" }],
+    ['bash', { command: 'grep -rn "os.remove" src' }],
+    ['bash', { command: 'grep -rn "mkdir " scripts; ls 2>/dev/null' }],
+    ['bash', { command: 'make test 2>&1 | tail -5' }],
+    ['ipython', { code: 'if len(rows) > limit:\n    print(rows)' }],
+    ['ipython', { code: "r = await bash('grep -rn \"tee \" src 2>/dev/null')" }],
     ['read', { path: 'fizzbuzz.py' }],
   ];
   for (const [name, args] of reads) assert.match(await judged(name, args), /files edited: no\)/, JSON.stringify(args));

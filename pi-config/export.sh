@@ -23,6 +23,12 @@ done
 FLEET_BIN="$fleet_stage/fleet" WORKER_BIN="$fleet_stage/worker" "$fleet_stage/fleet.test.sh" </dev/null >/dev/null 2>&1 ||
 	{ echo "export: the installed fleet/worker pair fails fleet.test.sh; fix it and export again (snapshot left as it was)" >&2; exit 1; }
 
+# The billion-context pi inline lane must survive an export (megai#1684).
+bc="$HOME/.config/billion-context/billion-context.json"
+if [ -f "$bc" ] && ! python3 -I -c 'import json,sys; sys.exit(0 if json.load(open(sys.argv[1])).get("pi", {}).get("inline") is True else 1)' "$bc" 2>/dev/null; then
+	echo "export: $bc needs \"pi\": {\"inline\": true}; add it and export again (snapshot left as it was)" >&2
+	exit 1
+fi
 rm -rf agent extras codex
 mkdir -p agent/npm agent/uh-kernel extras
 
@@ -49,10 +55,6 @@ for f in billion-context/billion-context.json; do
 		cp "$HOME/.config/$f" "extras/config/$f"
 	fi
 done
-if ! python3 -I -c 'import json,sys; sys.exit(0 if json.load(open(sys.argv[1])).get("pi", {}).get("inline") is True else 1)' extras/config/billion-context/billion-context.json 2>/dev/null; then
-	echo "export.sh: ~/.config/billion-context/billion-context.json needs \"pi\": {\"inline\": true} (megai#1684)" >&2
-	exit 1
-fi
 
 # Fleet switch (megai#1665): `fleet mac` (default) or `fleet mac+worker`. The mode file
 # (~/.config/fleet/mode) stays per machine and is not exported. The pair and its test were
