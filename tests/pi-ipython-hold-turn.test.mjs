@@ -54,7 +54,7 @@ const settle = (s, extra = {}) => s.h.agent_before_settle({ entries: [], continu
 const settled = (s) => s.h.agent_settled({ aborted: false }, s.ctx);
 async function settleAfterEnd(s) {
   // Wait for the job to end on its own; its end activity and completion notice arrive asynchronously.
-  for (let i = 0; i < 60; i++) {
+  for (let i = 0; i < 120; i++) {
     const r = await settle(s);
     if (r?.entries?.[0]?.customType === 'async_bash_completion') return r;
     await settled(s);
@@ -72,20 +72,24 @@ test('prompt: rpc and PI_IPYTHON_HOLD_TURN=1 swap the end-turn rule; tui, print 
     assert.equal(prompt.includes(END_RULE), !held, `${mode} env=${env}`);
   }
   const { mod } = await load('tui');
-  const reworded = mod.promptFor('# x\n- finish the turn and wait for a notice', true);
+  const reworded = mod.promptFor('# x\n- keep this\n- Sleeping is bad: end the turn and wait for notifications.\n- and this', true);
   assert.ok(reworded.includes(HOLD_RULE), 'reworded core.md still gets the hold rule');
-  assert.match(reworded, /overrides any rule above/);
+  assert.ok(reworded.includes('- keep this') && reworded.includes('- and this'));
+  assert.doesNotMatch(reworded.replace(HOLD_RULE, ''), /end the turn/i, 'no leftover end-the-turn advice');
 });
 
-test('settle: rpc with no job started never holds', { skip: noTypebox }, async () => {
+test('settle: rpc with no running job never holds', { skip: noKernel, timeout: 30000 }, async () => {
   const s = await load('rpc');
-  assert.equal(await settle(s), undefined);
+  await s.tool.execute('t0', { code: "r = await bash('true')\nprint(r.exit_code)" }, undefined, undefined, s.ctx);
+  await new Promise((r) => setTimeout(r, 300)); // let the job's end activity arrive
+  const r = await settle(s);
+  assert.equal(r, undefined, JSON.stringify(r?.entries?.[0]?.customType));
 });
 
 test('settle: rpc holds a running job with capped visible nudges; tui unchanged', { skip: noKernel, timeout: 60000 }, async () => {
   for (const mode of ['rpc', 'tui']) {
     const s = await load(mode);
-    await s.tool.execute('t1', { code: "h = bash('sleep 3')\nprint('started')" }, undefined, undefined, s.ctx);
+    await s.tool.execute('t1', { code: "h = bash('sleep 8')\nprint('started')" }, undefined, undefined, s.ctx);
     if (mode === 'rpc') {
       assert.equal(await settle(s, { continue: true }), undefined, 'no nudge when a continuation is already proposed');
       s.ctx.hasPendingMessages = () => true;
@@ -101,6 +105,8 @@ test('settle: rpc holds a running job with capped visible nudges; tui unchanged'
       assert.equal(await settle(s), undefined, 'nudges in a row without a cell are capped');
       await s.tool.execute('t3', { code: 'print(h.poll())' }, undefined, undefined, s.ctx);
       assert.equal((await settle(s))?.continue, true, 'a cell in between (polling) is progress and restores the budget');
+      await settled(s);
+      assert.equal(await settle(s), undefined, 'a settled run clears the jobs that held it');
     } else {
       for (let i = 0; i < 4; i++) assert.equal(await settle(s), undefined);
     }

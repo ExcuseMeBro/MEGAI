@@ -15,7 +15,7 @@
  * - rpc hosts (T3 Code) only show work done inside a run, and a turn the extension starts later
  *   never reaches them: there core.md's "end the turn" rule becomes "await in the turn", and a run
  *   that tries to settle while a bash() job still runs is continued with a visible reminder
- *   (HOLD_NUDGES_PER_RUN in a row without a cell, HOLD_NUDGES_MAX per run), so the host keeps
+ *   (HOLD_NUDGES_IN_A_ROW in a row without a cell, HOLD_NUDGES_MAX per run), so the host keeps
  *   showing it as working. Only jobs started in the current run hold it: a server deliberately
  *   left running from an earlier request does not hold every later run.
  *   PI_IPYTHON_HOLD_TURN=1/0 forces this on/off in any mode;
@@ -40,7 +40,7 @@ const OUTPUT_CAP_CHARS = 100_000;
 const NOTICE_BATCH_MS = 2 * 60 * 1000;
 const INTERRUPT_GRACE_MS = 15_000;
 // Nudges in a row with no ipython cell in between; a cell (await/poll) is progress and resets it.
-const HOLD_NUDGES_PER_RUN = 3;
+const HOLD_NUDGES_IN_A_ROW = 3;
 // Hard ceiling per run, so a job polled forever cannot keep a run open without end.
 const HOLD_NUDGES_MAX = 30;
 const END_TURN_RULE = /^- .*end the turn and wait for the notification.*$/m;
@@ -51,8 +51,9 @@ const HOLD_TURN_RULE =
 export function promptFor(coreMd: string, holdTurn: boolean): string {
 	if (!holdTurn) return coreMd;
 	if (END_TURN_RULE.test(coreMd)) return coreMd.replace(END_TURN_RULE, HOLD_TURN_RULE);
-	// core.md was reworded: still add the rule, and make it win over any older end-the-turn advice.
-	return `${coreMd}\n\n${HOLD_TURN_RULE} This overrides any rule above that says to end the turn and wait for a notification.`;
+	// core.md was reworded: drop any bullet that still says to end the turn, then add the rule.
+	const kept = coreMd.replace(/^- .*\bend (?:the|your) turn\b.*\n?/gim, "").trimEnd();
+	return `${kept}\n\n${HOLD_TURN_RULE}`;
 }
 const BASH_ACTIVITY_MIME = "application/vnd.unharnessed.bash-activity+json";
 const IMAGE_MIME_TYPES = ["image/jpeg", "image/png", "image/gif", "image/webp"];
@@ -590,7 +591,7 @@ export default function (pi: ExtensionAPI) {
 		const running = kernel.runningOf(runJobs);
 		if (running === 0) return;
 		if (kernel.stats.cells !== cellsAtNudge) holdNudges = 0;
-		if (holdNudges >= HOLD_NUDGES_PER_RUN || holdTotal >= HOLD_NUDGES_MAX) return;
+		if (holdNudges >= HOLD_NUDGES_IN_A_ROW || holdTotal >= HOLD_NUDGES_MAX) return;
 		holdNudges++;
 		holdTotal++;
 		cellsAtNudge = kernel.stats.cells;
