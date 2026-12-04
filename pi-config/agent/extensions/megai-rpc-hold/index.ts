@@ -18,15 +18,24 @@ export const NUDGES_IN_A_ROW = 3;
 export const NUDGES_MAX = 120; // 120 waits of 300 s = 10 h
 const RUNNING = new Set(['running', 'queued']);
 const DELEGATE_TOOLS = new Set(['acp_delegate', 'acp_delegate_wait', 'acp_delegate_cancel']);
+// Shapes from billion-context 0.1.217 (acp_delegate tools): details = makeResultMeta(run) =
+// { kind: "delegate", agent, runId: "del_<base36>_<rand>", task, status }; the completion
+// notice starts "[acp_delegate completed] **<agent>** (runId `<id>`" or "[acp_delegate FAILED".
 const NOTICE = /\[acp_delegate (?:completed|FAILED|cancelled|timed out)[^\n]*?runId `?(del_[\w-]+)/gi;
 
-export const HOLD_RULE = [
-  'This host shows only work done inside the current run; a turn started later by a notification is invisible to the user.',
-  'So never end the turn while work you started for this request is still running:',
-  '- acp_delegate async runs: call acp_delegate_wait({ runId, timeout: 300000 }) and call it again on a wait timeout until the run finishes (this overrides "do not keep waiting"), or acp_delegate_cancel a run you no longer need;',
-  '- a busy shared lock or slot (e.g. the heavy-test lock): wait for it inside the turn with a blocking command (lockf -t <seconds>) instead of ending the turn with "queued";',
-  'End the turn only with the finished result, a reserved blocker, or a long-lived server you say you left running.',
-].join('\n');
+const DELEGATE_RULE = '- acp_delegate async runs: call acp_delegate_wait({ runId, timeout: 300000 }) and call it again on a wait timeout until the run finishes (this overrides "do not keep waiting"), or acp_delegate_cancel a run you no longer need;';
+
+/** The rpc_host prompt section; the delegate line only when the acp_delegate tool is active. */
+export function holdRule(tools: unknown): string {
+  const delegates = !Array.isArray(tools) || tools.includes('acp_delegate');
+  return [
+    'This host shows only work done inside the current run; a turn started later by a notification is invisible to the user.',
+    'So never end the turn while work you started for this request is still running:',
+    ...(delegates ? [DELEGATE_RULE] : []),
+    '- a busy shared lock or slot (e.g. the heavy-test lock): wait for it inside the turn with a blocking command (lockf -t <seconds>, with a tool timeout above wait plus run) instead of ending the turn with "queued";',
+    'End the turn only with the finished result, a reserved blocker, or a long-lived server you say you left running.',
+  ].join('\n');
+}
 
 export function holdFromEnv(mode: string | undefined, env: NodeJS.ProcessEnv = process.env): boolean {
   const v = String(env.MEGAI_RPC_HOLD ?? '').trim();
@@ -86,11 +95,12 @@ export default function (pi: ExtensionAPI) {
     reset();
   });
 
+  // Edits sections in place; returning systemPrompt would freeze the prompt (pi-config/CHECKS.md).
   pi.on('before_agent_start', async (event: any) => {
-    if (!hold) return;
-    const sections = event?.systemPromptOptions?.sections;
-    if (sections && typeof sections === 'object') sections.rpc_host = HOLD_RULE;
-    else if (typeof event?.systemPrompt === 'string') return { systemPrompt: `${event.systemPrompt}\n\n<rpc_host>\n${HOLD_RULE}\n</rpc_host>` };
+    if (!hold || !event) return;
+    const opts = (event.systemPromptOptions ??= {});
+    const sections = (opts.sections ??= {});
+    sections.rpc_host = holdRule(opts.selectedTools);
   });
 
   pi.on('tool_result', async (event: any) => {

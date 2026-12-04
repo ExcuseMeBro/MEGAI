@@ -32,6 +32,28 @@ test('prompt: rpc and MEGAI_RPC_HOLD=1 add the rule; tui, print and =0 do not', 
     assert.equal(Boolean(opts.sections.rpc_host), held, `${mode} env=${env}`);
     if (held) assert.match(opts.sections.rpc_host, /acp_delegate_wait/);
   }
+  const s = await load('rpc');
+  const bare = {};
+  assert.equal(await s.h.before_agent_start(bare, s.ctx), undefined, 'never returns systemPrompt');
+  assert.match(bare.systemPromptOptions.sections.rpc_host, /lockf -t/, 'missing sections are created in place');
+  const noDelegate = { systemPromptOptions: { sections: {}, selectedTools: ['read', 'ipython'] } };
+  await s.h.before_agent_start(noDelegate, s.ctx);
+  assert.doesNotMatch(noDelegate.systemPromptOptions.sections.rpc_host, /acp_delegate/, 'no delegate advice without the tool');
+  assert.match(noDelegate.systemPromptOptions.sections.rpc_host, /lockf -t/);
+});
+
+// Captured from a real `pi --mode rpc` run with billion-context 0.1.217 (megai#1686 E2E).
+const REAL_LAUNCH = { toolName: 'acp_delegate', input: { agent: 'oracle', async: true, task: 'Reply with exactly the word PONG and nothing else.' },
+  content: [{ type: 'text', text: 'Delegated to **oracle** (runId `del_mx8z1pfy_fwam`).\nTask: Reply with exactly the word PONG and nothing else.\nRunning in the background at `/tmp`.' }],
+  details: { kind: 'delegate', agent: 'oracle', runId: 'del_mx8z1pfy_fwam', task: 'Reply with exactly the word PONG and nothing else.', status: 'running' } };
+const REAL_NOTICE = { role: 'user', content: [{ type: 'text', text: '[acp_delegate completed] **oracle** (runId `del_mx8z1pfy_fwam`) — usage summary\n── Session delegate usage (excluded from main totals) ──' }] };
+
+test('rpc: real acp_delegate launch result and completion notice', async () => {
+  const s = await load('rpc');
+  await s.h.tool_result(REAL_LAUNCH, s.ctx);
+  assert.match((await settle(s)).entries[0].content, /del_mx8z1pfy_fwam/);
+  await s.h.message_end({ message: REAL_NOTICE }, s.ctx);
+  assert.equal(await settle(s), undefined);
 });
 
 test('rpc: a running async delegate continues the run with a visible message until it ends', async () => {
@@ -86,11 +108,11 @@ test('rpc: bounded, yields to other continuations and errors; tui unchanged; set
   const max = await load('rpc');
   await delegate(max, 'del_m_1', 'running');
   let n = 0;
-  for (let i = 0; i < max.mod.NUDGES_MAX + 10; i++) {
+  for (let i = 0; i < 130; i++) {
     await delegate(max, 'del_m_1', 'running', { runId: 'del_m_1' }, 'acp_delegate_wait');
     if ((await settle(max))?.continue) n++;
   }
-  assert.equal(n, max.mod.NUDGES_MAX, 'per-run maximum');
+  assert.equal(n, 120, 'per-run maximum (120 waits of 300 s)');
 
   const tui = await load('tui');
   await delegate(tui, 'del_t_1', 'running');

@@ -55,6 +55,10 @@ test('classifier: finished reports and real blockers are left alone', () => {
   for (const [text, opts] of quiet) assert.equal(classifyFinal(text, opts), null, text);
   assert.ok(isReservedBlock('Need the production database password to continue.'));
   assert.equal(isReservedBlock('Delivered to dev.'), false);
+  // megai#1686: a busy heavy-test slot is waited for in the turn; only a slot still busy after the wait is a gate.
+  assert.equal(isReservedBlock("Tests are queued: the heavy-test lock is held by another session, I'll deliver when it frees."), false);
+  assert.equal(isReservedBlock("Testlar navbatda: umumiy heavy-test lock'ini boshqa sessiya ushlab turibdi."), false);
+  assert.ok(isReservedBlock('The heavy-test slot was still busy after a 60 minute wait; the gate is recorded in Brokan.'));
 });
 
 test('nudge text escalates and keeps the reserved boundary', () => {

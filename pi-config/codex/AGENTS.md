@@ -237,8 +237,8 @@ is never full-suite evidence. Never auto-install it or edit unrelated projects.
   replace the defaults under Memory and process bounds; unavailable memory data means
   defer. The job runs in the foreground under
   `/usr/bin/lockf -k -t 3600 ~/.pi/agent/.mac-heavy-test.lock` (waits up to an hour for
-  a busy slot inside the turn; give the tool call a timeout above wait plus run); keep
-  the lock file. Never end the turn with the job "queued": hosts such as T3 Code show
+  a busy slot inside the turn; the tool timeout must exceed wait plus run, e.g. ipython
+  `bash(..., timeout=None)`, whose 600 s default ends it early); keep the lock file. Never end the turn with the job "queued": hosts such as T3 Code show
   only work inside the current run.
 - Slot still busy after that wait, or failed preflight: do not poll or retry unchanged.
   Record the exact pending gate in Brokan without moving it to `review`. No reduced

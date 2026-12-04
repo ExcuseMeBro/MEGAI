@@ -142,8 +142,9 @@ const RESERVED = [
   w("(?:host|server|machine|device)[^.\\n]{0,40}(?:offline|unreachable|not reachable|down)|host key|permission denied \\(publickey"),
   w("parol\\p{L}*|maxfiy kalit|sir(?:li)? kalit|token kerak|main(?:ga)? push|prod(?:uction)?(?:'?(?:ga|da|ni))? (?:ma'lumot|baza)"),
   w("(?:production|prod)\\p{L}*'?\\p{L}* [^.\\n]{0,40}(?:tasdig|ruxsat)|biznes qarori|provayder ruxsati"),
-  // Shared-resource gates and running delegates (AGENTS.md: record the pending gate, do not poll).
-  w("(?:memory|ram|xotira)[^.\\n]{0,60}(?:block|defer|blok)\\p{L}*|heavy-test (?:lock|slot)|slot (?:is )?busy"),
+  // Shared-resource gates and running delegates. A busy heavy-test slot is waited for inside
+  // the turn (lockf -t 3600, megai#1686); only a slot still busy after that wait is a gate.
+  w("(?:memory|ram|xotira)[^.\\n]{0,60}(?:block|defer|blok)\\p{L}*|(?:still )?busy after[^.\\n]{0,40}(?:wait|hour|minutes)|(?:soat|daqiqa)[^.\\n]{0,40}kutib ham"),
   w("agent(?:i|lari)?[*_]*\\s+(?:hali\\s+)?(?:ishlamoqda|ishlayapti|ishlashda davom)|(?:delegates?|subagents?|workers?|lanes?) (?:are |is )?still running"),
   w("пароль|секрет|токен (?:нужен|требуется)|прод(?:акшн)? (?:баз|данн)"),
 ];

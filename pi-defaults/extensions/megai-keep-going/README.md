@@ -38,7 +38,7 @@ unparsable answer means no nudge.
   repeats the same reply, or gives two text-only answers in a row after nudges.
 - It does not nudge when the final message names something only the user can clear:
   a needed secret, password or token; a main/release/tag/force push; production data;
-  real money; an offline host; a memory/heavy-test gate; delegates still running; or
+  real money; an offline host; a memory gate or a heavy-test slot still busy after the in-turn wait; delegates still running; or
   `FACTORY_PAUSE`.
 - It does not nudge after an aborted or errored run, when input is already queued,
   when another extension (Factory) already continued, or when the user's prompt
