@@ -41,7 +41,8 @@ for d in agentmemory-package figma-console-mcp; do
 done
 
 # Package config homes outside ~/.pi/agent that change Pi's behaviour.
-# billion-context.json: subagents (acp_delegate tools) off, no auto-update.
+# billion-context.json: subagents (acp_delegate tools) off, no auto-update, pi.inline on so a
+# pi started inside pi (it inherits BILLION_CONTEXT_PROXY) skips the slow attach/spawn (megai#1684).
 for f in billion-context/billion-context.json; do
 	if [ -f "$HOME/.config/$f" ]; then
 		mkdir -p "extras/config/$(dirname "$f")"

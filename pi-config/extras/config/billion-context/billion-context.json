@@ -4,6 +4,7 @@
   "advisoryCheck": false,
   "pi": {
     "subagents": false,
-    "commands": true
+    "commands": true,
+    "inline": true
   }
 }

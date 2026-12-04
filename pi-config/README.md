@@ -297,7 +297,7 @@ agent/                 → ~/.pi/agent
 extras/
 ├── agentmemory-package/   lockfile for the retired agentmemory MCP (export.sh still copies it)
 ├── figma-console-mcp/     lockfile for the Figma MCP
-└── config/billion-context/billion-context.json   subagents off, no auto-update
+└── config/billion-context/billion-context.json   subagents off, no auto-update, pi inline lane (megai#1684)
 codex/                 → ~/.codex: config.toml (tokens as ${VAR}), AGENTS.md, keep-going Stop hook
                          (Claude Code's ~/.claude/CLAUDE.md is generated from agent/ by `megai-agent-sync`, MEGAI dev)
 crit/                  💬 install-crit.sh (pinned crit CLI, sharing off, per-agent skills) · megai-crit-findings · tests

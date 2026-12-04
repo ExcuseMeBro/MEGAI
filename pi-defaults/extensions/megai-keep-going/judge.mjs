@@ -30,12 +30,15 @@ function summarizeCall(call) {
 }
 
 /** The judge's user message. */
-export function buildJudgeInput({ request, reply, calls = [], edited = false }) {
+export function buildJudgeInput({ request, reply, calls = [], edited = false, shell = false }) {
+  // A shell tool (ipython, bash) can write files the edit-tool check cannot see, so a
+  // flat "no" would make the judge demand edits that already happened (megai#1684).
+  const edits = edited ? 'yes' : shell ? 'unknown, shell tools ran and may have written files' : 'no';
   const list = calls.slice(-LIMIT.calls).map(summarizeCall);
   const skipped = Math.max(0, calls.length - LIMIT.calls);
   return [
     '## User request', cut(request, LIMIT.request),
-    `## Tool calls in this run (${calls.length}${skipped ? `, first ${skipped} omitted` : ''}; files edited: ${edited ? 'yes' : 'no'})`,
+    `## Tool calls in this run (${calls.length}${skipped ? `, first ${skipped} omitted` : ''}; files edited: ${edits})`,
     list.length ? list.join('\n') : '(none)',
     '## Agent\'s final reply', cut(reply, LIMIT.reply),
   ].join('\n\n');

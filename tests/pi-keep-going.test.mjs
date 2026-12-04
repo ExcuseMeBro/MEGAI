@@ -203,6 +203,23 @@ test('judge: input is bounded, verdicts parse strictly, model stays on the sessi
   assert.equal(pickJudge(noAuth, { provider: 'openai', id: 'x' }, { MEGAI_KEEP_GOING_JUDGE: 'opencode-go/claude-haiku-5-5' }), undefined);
 });
 
+test('judge: files written through shell tools are not reported as "no edits" (megai#1684)', async () => {
+  const fizz = { name: 'ipython', arguments: { code: "open('fizzbuzz.py','w').write(src)" } };
+  const plain = buildJudgeInput({ request: 'Create fizzbuzz.py', reply: 'DONE', calls: [fizz], edited: false, shell: true });
+  assert.doesNotMatch(plain, /files edited: no/);
+  assert.match(plain, /files edited: unknown/);
+  assert.match(buildJudgeInput({ request: 'r', reply: 'DONE', calls: [], edited: false }), /files edited: no\)/);
+  let input = '';
+  const registry = { find: () => ({ provider: 'openai', id: 'gpt-6-luna' }), hasConfiguredAuth: () => true,
+    streamSimple: (_m, req) => { input = req.messages[0].content[0].text; return { result: async () => ({ stopReason: 'stop', content: [{ type: 'text', text: '{"verdict":"done","missing":""}' }] }) }; } };
+  for (const name of ['ipython', 'bash']) {
+    assert.equal(await decideWithJudge(settle([user('Create fizzbuzz.py'), tool(name), said('DONE')]), { model: gpt, modelRegistry: registry }, {}), null);
+    assert.match(input, /files edited: unknown/, name);
+  }
+  await decideWithJudge(settle([user('Create fizzbuzz.py'), tool('read'), said('DONE')]), { model: gpt, modelRegistry: registry }, {});
+  assert.match(input, /files edited: no\)/, 'read-only runs still say no');
+});
+
 test('judge: skipped for regex hits, reserved blockers, Factory markers and question prompts', async () => {
   let asked = 0;
   const registry = { find: () => ({ provider: 'openai', id: 'gpt-6-luna' }), hasConfiguredAuth: () => true,

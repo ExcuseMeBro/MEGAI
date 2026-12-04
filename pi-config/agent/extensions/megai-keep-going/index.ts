@@ -10,6 +10,8 @@ import { buildJudgeInput, pickJudge, runJudge } from './judge.mjs';
 // short "decide and finish" nudge. It never runs tools, changes settings or the model.
 // The budget is derived from the transcript, so it survives reloads and restarts.
 const EDIT_TOOLS = new Set(['edit', 'write', 'multi_edit', 'apply_patch', 'codemode']);
+// Shell tools may also write files; only the judge is told, the regex stays strict.
+const SHELL_TOOLS = new Set(['bash', 'ipython']);
 // Custom messages that start a new unit of work, with a fresh budget (a Factory task).
 const SEGMENT_TYPES = new Set(['megai-factory']);
 
@@ -29,7 +31,7 @@ const isOwn = (m: any) => m?.role === 'custom' && m.customType === CUSTOM_TYPE;
 const FACTORY_MARKER = /^(?:FACTORY_PAUSE|FACTORY_READY|FACTORY_DELIVERED\b.*)$/m;
 
 type Verdict = { reason: string; round: number; max: number; missing?: string };
-type JudgeCase = { judge: { request: string; reply: string; calls: any[]; edited: boolean; round: number; max: number } };
+type JudgeCase = { judge: { request: string; reply: string; calls: any[]; edited: boolean; shell: boolean; round: number; max: number } };
 
 /** Regex verdict only (no model call). Exported for tests. */
 export function decide(event: any, model: any, env: NodeJS.ProcessEnv = process.env): Verdict | null {
@@ -87,10 +89,11 @@ export function assess(event: any, model: any, env: NodeJS.ProcessEnv = process.
 
   const calls = assistants.flatMap(toolCalls);
   const edited = calls.some((c: any) => EDIT_TOOLS.has(String(c.name ?? '').toLowerCase()));
+  const shell = calls.some((c: any) => SHELL_TOOLS.has(String(c.name ?? '').toLowerCase()));
   const reason = classifyFinal(finalText, { edited, toolsRan: calls.length > 0 });
   if (reason) return { reason, round: nudges + 1, max };
   if (!finalText.trim() || isReservedBlock(finalText) || FACTORY_MARKER.test(finalText)) return null;
-  return { judge: { request: textOf(messages[start].content), reply: finalText, calls, edited, round: nudges + 1, max } };
+  return { judge: { request: textOf(messages[start].content), reply: finalText, calls, edited, shell, round: nudges + 1, max } };
 }
 
 /** Full decision: regex first, then the independent judge. Exported for tests. */
