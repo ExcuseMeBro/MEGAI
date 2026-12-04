@@ -49,6 +49,10 @@ for f in billion-context/billion-context.json; do
 		cp "$HOME/.config/$f" "extras/config/$f"
 	fi
 done
+if ! python3 -I -c 'import json,sys; sys.exit(0 if json.load(open(sys.argv[1])).get("pi", {}).get("inline") is True else 1)' extras/config/billion-context/billion-context.json 2>/dev/null; then
+	echo "export.sh: ~/.config/billion-context/billion-context.json needs \"pi\": {\"inline\": true} (megai#1684)" >&2
+	exit 1
+fi
 
 # Fleet switch (megai#1665): `fleet mac` (default) or `fleet mac+worker`. The mode file
 # (~/.config/fleet/mode) stays per machine and is not exported. The pair and its test were

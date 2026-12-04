@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, mkdirSync, realpathSync, rmSync } from 'node:fs';
+import { mkdtempSync, mkdirSync, readFileSync, readdirSync, realpathSync, rmSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { fileURLToPath, pathToFileURL } from 'node:url';
@@ -212,12 +212,39 @@ test('judge: files written through shell tools are not reported as "no edits" (m
   let input = '';
   const registry = { find: () => ({ provider: 'openai', id: 'gpt-6-luna' }), hasConfiguredAuth: () => true,
     streamSimple: (_m, req) => { input = req.messages[0].content[0].text; return { result: async () => ({ stopReason: 'stop', content: [{ type: 'text', text: '{"verdict":"done","missing":""}' }] }) }; } };
-  for (const name of ['ipython', 'bash']) {
-    assert.equal(await decideWithJudge(settle([user('Create fizzbuzz.py'), tool(name), said('DONE')]), { model: gpt, modelRegistry: registry }, {}), null);
-    assert.match(input, /files edited: unknown/, name);
-  }
-  await decideWithJudge(settle([user('Create fizzbuzz.py'), tool('read'), said('DONE')]), { model: gpt, modelRegistry: registry }, {});
-  assert.match(input, /files edited: no\)/, 'read-only runs still say no');
+  const ctx = { model: gpt, modelRegistry: registry };
+  const judged = async (name, args) => {
+    await decideWithJudge(settle([user('Create fizzbuzz.py'), { ...tool(name), content: [{ type: 'toolCall', id: 'c1', name, arguments: args }] }, said('DONE')]), ctx, {});
+    return input;
+  };
+  const writes = [
+    ['ipython', { code: "with open('fizzbuzz.py', 'w') as f:\n    f.write(src)" }],
+    ['ipython', { code: 'open("fizzbuzz.py", mode="w").write(src)' }],
+    ['ipython', { code: "Path('fizzbuzz.py').write_text(src)" }],
+    ['bash', { command: "cat > fizzbuzz.py <<'EOF'\nprint(1)\nEOF" }],
+    ['bash', { command: 'printf x > out.txt' }],
+  ];
+  for (const [name, args] of writes) assert.match(await judged(name, args), /files edited: unknown/, JSON.stringify(args));
+  const reads = [
+    ['bash', { command: 'npm test' }],
+    ['bash', { command: 'git status && ls -la' }],
+    ['ipython', { code: "print(open('fizzbuzz.py').read())" }],
+    ['read', { path: 'fizzbuzz.py' }],
+  ];
+  for (const [name, args] of reads) assert.match(await judged(name, args), /files edited: no\)/, JSON.stringify(args));
+});
+
+test('keep-going: pi-config snapshot and pi-defaults copies are identical (megai#1684)', () => {
+  const root = fileURLToPath(new URL('..', import.meta.url));
+  const a = join(root, 'pi-defaults/extensions/megai-keep-going'), b = join(root, 'pi-config/agent/extensions/megai-keep-going');
+  const names = readdirSync(a).sort();
+  assert.deepEqual(readdirSync(b).sort(), names);
+  for (const n of names) assert.equal(readFileSync(join(b, n), 'utf8'), readFileSync(join(a, n), 'utf8'), n);
+});
+
+test('billion-context snapshot keeps the pi inline lane (megai#1684)', () => {
+  const cfg = JSON.parse(readFileSync(fileURLToPath(new URL('../pi-config/extras/config/billion-context/billion-context.json', import.meta.url)), 'utf8'));
+  assert.equal(cfg.pi?.inline, true);
 });
 
 test('judge: skipped for regex hits, reserved blockers, Factory markers and question prompts', async () => {

@@ -11,7 +11,16 @@ import { buildJudgeInput, pickJudge, runJudge } from './judge.mjs';
 // The budget is derived from the transcript, so it survives reloads and restarts.
 const EDIT_TOOLS = new Set(['edit', 'write', 'multi_edit', 'apply_patch', 'codemode']);
 // Shell tools may also write files; only the judge is told, the regex stays strict.
+// A shell call counts when its body looks like a write (patterns as in the codex hook's
+// EDIT_BODY, plus Python file writes), so read-only runs still report "no" (megai#1684).
 const SHELL_TOOLS = new Set(['bash', 'ipython']);
+const WRITE_BODY = /\*\*\* Begin Patch|apply_patch|sed -i|perl -pi|cat\s*>|\btee\s|writeFile|write_text|write_bytes|git (?:commit|apply|checkout|restore|mv|rm)\b|\b(?:mv|cp|rm|touch|mkdir)\s|shutil\.|os\.(?:rename|replace|remove|unlink|makedirs|mkdir)\b|\bopen\([^)]*,\s*(?:mode\s*=\s*)?\\?["'][wax]|>\s*["']?[\w./~-]+\.[A-Za-z]{1,6}\b/;
+const shellWrite = (c: any): boolean => {
+  if (!SHELL_TOOLS.has(String(c?.name ?? '').toLowerCase())) return false;
+  let body = '';
+  try { body = typeof c.arguments === 'string' ? c.arguments : JSON.stringify(c.arguments ?? {}); } catch { return true; }
+  return WRITE_BODY.test(body);
+};
 // Custom messages that start a new unit of work, with a fresh budget (a Factory task).
 const SEGMENT_TYPES = new Set(['megai-factory']);
 
@@ -89,7 +98,7 @@ export function assess(event: any, model: any, env: NodeJS.ProcessEnv = process.
 
   const calls = assistants.flatMap(toolCalls);
   const edited = calls.some((c: any) => EDIT_TOOLS.has(String(c.name ?? '').toLowerCase()));
-  const shell = calls.some((c: any) => SHELL_TOOLS.has(String(c.name ?? '').toLowerCase()));
+  const shell = calls.some(shellWrite);
   const reason = classifyFinal(finalText, { edited, toolsRan: calls.length > 0 });
   if (reason) return { reason, round: nudges + 1, max };
   if (!finalText.trim() || isReservedBlock(finalText) || FACTORY_MARKER.test(finalText)) return null;
