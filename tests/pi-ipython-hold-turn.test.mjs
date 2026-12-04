@@ -72,7 +72,9 @@ test('prompt: rpc and PI_IPYTHON_HOLD_TURN=1 swap the end-turn rule; tui, print 
     assert.equal(prompt.includes(END_RULE), !held, `${mode} env=${env}`);
   }
   const { mod } = await load('tui');
-  assert.ok(mod.promptFor('# x\n- other rule', true).endsWith(mod.promptFor('', true).trim()), 'reworded core.md still gets the hold rule');
+  const reworded = mod.promptFor('# x\n- finish the turn and wait for a notice', true);
+  assert.ok(reworded.includes(HOLD_RULE), 'reworded core.md still gets the hold rule');
+  assert.match(reworded, /overrides any rule above/);
 });
 
 test('settle: rpc with no job started never holds', { skip: noTypebox }, async () => {
@@ -96,7 +98,9 @@ test('settle: rpc holds a running job with capped visible nudges; tui unchanged'
         assert.equal(r.entries[0].display, true);
         assert.match(r.entries[0].content, /count:1/);
       }
-      assert.equal(await settle(s), undefined, 'nudges are capped per run');
+      assert.equal(await settle(s), undefined, 'nudges in a row without a cell are capped');
+      await s.tool.execute('t3', { code: 'print(h.poll())' }, undefined, undefined, s.ctx);
+      assert.equal((await settle(s))?.continue, true, 'a cell in between (polling) is progress and restores the budget');
     } else {
       for (let i = 0; i < 4; i++) assert.equal(await settle(s), undefined);
     }

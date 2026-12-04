@@ -15,7 +15,9 @@
  * - rpc hosts (T3 Code) only show work done inside a run, and a turn the extension starts later
  *   never reaches them: there core.md's "end the turn" rule becomes "await in the turn", and a run
  *   that tries to settle while a bash() job still runs is continued with a visible reminder
- *   (at most HOLD_NUDGES_PER_RUN times per run), so the host keeps showing it as working.
+ *   (HOLD_NUDGES_PER_RUN in a row without a cell, HOLD_NUDGES_MAX per run), so the host keeps
+ *   showing it as working. Only jobs started in the current run hold it: a server deliberately
+ *   left running from an earlier request does not hold every later run.
  *   PI_IPYTHON_HOLD_TURN=1/0 forces this on/off in any mode;
  * - tool text is capped at OUTPUT_CAP_CHARS (tail kept). Unharnessed applies no cap.
  *
@@ -37,7 +39,10 @@ const HERE = dirname(fileURLToPath(import.meta.url));
 const OUTPUT_CAP_CHARS = 100_000;
 const NOTICE_BATCH_MS = 2 * 60 * 1000;
 const INTERRUPT_GRACE_MS = 15_000;
+// Nudges in a row with no ipython cell in between; a cell (await/poll) is progress and resets it.
 const HOLD_NUDGES_PER_RUN = 3;
+// Hard ceiling per run, so a job polled forever cannot keep a run open without end.
+const HOLD_NUDGES_MAX = 30;
 const END_TURN_RULE = /^- .*end the turn and wait for the notification.*$/m;
 const HOLD_TURN_RULE =
 	"- This host shows only work done inside the turn, and a turn ended with a running job is never resumed visibly. Keep long jobs (tests, builds, lock waits) in the turn: `await handle` in a cell (the user can stop it from the UI), or poll `.poll()`/`.tail()` across cells. Never end the turn while a `bash()` job you started for this request still runs (a long-lived server the user asked to keep is the exception: say so), and never end it with a promise to continue later. Do not use `sleep` loops.";
@@ -45,7 +50,9 @@ const HOLD_TURN_RULE =
 /** core.md for the session: in hold mode the end-the-turn rule becomes the await-in-the-turn rule. */
 export function promptFor(coreMd: string, holdTurn: boolean): string {
 	if (!holdTurn) return coreMd;
-	return END_TURN_RULE.test(coreMd) ? coreMd.replace(END_TURN_RULE, HOLD_TURN_RULE) : `${coreMd}\n\n${HOLD_TURN_RULE}`;
+	if (END_TURN_RULE.test(coreMd)) return coreMd.replace(END_TURN_RULE, HOLD_TURN_RULE);
+	// core.md was reworded: still add the rule, and make it win over any older end-the-turn advice.
+	return `${coreMd}\n\n${HOLD_TURN_RULE} This overrides any rule above that says to end the turn and wait for a notification.`;
 }
 const BASH_ACTIVITY_MIME = "application/vnd.unharnessed.bash-activity+json";
 const IMAGE_MIME_TYPES = ["image/jpeg", "image/png", "image/gif", "image/webp"];
@@ -403,6 +410,8 @@ export default function (pi: ExtensionAPI) {
 	// rpc hosts (T3 Code): keep background work inside the visible run.
 	let holdTurn = false;
 	let holdNudges = 0;
+	let holdTotal = 0;
+	let cellsAtNudge = -1;
 	// bash() jobs started since the last settled run; only these hold the turn.
 	const runJobs = new Set<string>();
 	kernel.onActivityStart = (id) => runJobs.add(id);
@@ -577,15 +586,21 @@ export default function (pi: ExtensionAPI) {
 		if (notices.length > 0) {
 			return { entries: [...(event.entries ?? []), { type: "custom_message", ...noticeMessage(notices) }], continue: true };
 		}
-		if (!holdTurn || event.continue || ctx?.hasPendingMessages?.() || holdNudges >= HOLD_NUDGES_PER_RUN) return;
+		if (!holdTurn || event.continue || ctx?.hasPendingMessages?.()) return;
 		const running = kernel.runningOf(runJobs);
 		if (running === 0) return;
+		if (kernel.stats.cells !== cellsAtNudge) holdNudges = 0;
+		if (holdNudges >= HOLD_NUDGES_PER_RUN || holdTotal >= HOLD_NUDGES_MAX) return;
 		holdNudges++;
+		holdTotal++;
+		cellsAtNudge = kernel.stats.cells;
 		return { entries: [...(event.entries ?? []), { type: "custom_message", ...holdMessage(running) }], continue: true };
 	});
 
 	pi.on("agent_settled", async () => {
 		holdNudges = 0;
+		holdTotal = 0;
+		cellsAtNudge = -1;
 		runJobs.clear();
 	});
 
