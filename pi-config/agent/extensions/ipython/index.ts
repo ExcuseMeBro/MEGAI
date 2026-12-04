@@ -12,6 +12,11 @@
  * - interactive modes never hold a run open for background jobs: a completion notice that becomes
  *   due while the agent is idle starts a turn (`sendMessage` + `triggerTurn`), like Unharnessed;
  *   print/json mode keeps the batch wait at the settle boundary so one-shot runs see the result;
+ * - rpc hosts (T3 Code) only show work done inside a run, and a turn the extension starts later
+ *   never reaches them: there core.md's "end the turn" rule becomes "await in the turn", and a run
+ *   that tries to settle while a bash() job still runs is continued with a visible reminder
+ *   (at most HOLD_NUDGES_PER_RUN times per run), so the host keeps showing it as working.
+ *   PI_IPYTHON_HOLD_TURN=1/0 forces this on/off in any mode;
  * - tool text is capped at OUTPUT_CAP_CHARS (tail kept). Unharnessed applies no cap.
  *
  * Kernel: PI_IPYTHON_PYTHON or ~/.pi/agent/uh-kernel/venv/bin/python.
@@ -32,6 +37,10 @@ const HERE = dirname(fileURLToPath(import.meta.url));
 const OUTPUT_CAP_CHARS = 100_000;
 const NOTICE_BATCH_MS = 2 * 60 * 1000;
 const INTERRUPT_GRACE_MS = 15_000;
+const HOLD_NUDGES_PER_RUN = 3;
+const END_TURN_RULE = "- Do not hold the turn with `sleep` or long blocking awaits: end the turn and wait for the notification.";
+const HOLD_TURN_RULE =
+	"- This host shows only work done inside the turn, and a turn ended with a running job is never resumed visibly. Keep long jobs (tests, builds, lock waits) in the turn: `await handle` in a cell (the user can stop it from the UI), or poll `.poll()`/`.tail()` across cells. Never end the turn while a `bash()` job still runs, and never end it with a promise to continue later. Do not use `sleep` loops.";
 const BASH_ACTIVITY_MIME = "application/vnd.unharnessed.bash-activity+json";
 const IMAGE_MIME_TYPES = ["image/jpeg", "image/png", "image/gif", "image/webp"];
 
@@ -329,6 +338,12 @@ class Kernel {
 		return false;
 	}
 
+	get runningCount(): number {
+		let n = 0;
+		for (const active of this.activities.values()) if (active) n++;
+		return n;
+	}
+
 	/**
 	 * At the settle boundary: wait until a notice is due (immediately when no command is still
 	 * running, otherwise after the 2-minute batch window), or until nothing can wake the session.
@@ -376,6 +391,9 @@ export default function (pi: ExtensionAPI) {
 	const CORE_SECTION = "unharnessed";
 	let lastCtx: any;
 	let interactive = false;
+	// rpc hosts (T3 Code): keep background work inside the visible run.
+	let holdTurn = false;
+	let holdNudges = 0;
 	let wakeTimer: ReturnType<typeof setTimeout> | undefined;
 
 	// Load the boundary's classifier. No boundary installed: no gate. Installed but unloadable:
@@ -403,6 +421,13 @@ export default function (pi: ExtensionAPI) {
 		details: notices.map((n) => ({ pid: n.pid, command: n.command, exitCode: n.exitCode, timeoutSeconds: n.timeoutSeconds })),
 	});
 
+	const holdMessage = (running: number) => ({
+		customType: "async_bash_running",
+		content: `[bash-running count:${running}]\n\n${running} bash() job(s) started in this session are still running. This host shows only work done inside the turn, so do not end it yet: await the job handle in a cell (or check it with .poll()/.tail()), then report the result. If the job is a long-lived server you meant to keep, stop it or say so explicitly.`,
+		display: true,
+		details: { running },
+	});
+
 	// Interactive wake: deliver due notices to an idle session; a busy one picks them up at settle.
 	const scheduleWake = () => {
 		if (!interactive) return;
@@ -424,6 +449,8 @@ export default function (pi: ExtensionAPI) {
 	pi.on("session_start", async (_event, ctx) => {
 		lastCtx = ctx;
 		interactive = ctx.mode === "tui" || ctx.mode === "rpc";
+		const holdEnv = process.env.PI_IPYTHON_HOLD_TURN;
+		holdTurn = holdEnv === "1" ? true : holdEnv === "0" ? false : ctx.mode === "rpc";
 		kernel.cwd = ctx.cwd ?? process.cwd();
 	});
 
@@ -432,14 +459,15 @@ export default function (pi: ExtensionAPI) {
 		const opts = event.systemPromptOptions;
 		const tools: string[] = opts?.selectedTools ?? pi.getActiveTools();
 		if (!tools.includes("ipython") || !coreMd) return;
+		const prompt = holdTurn ? coreMd.replace(END_TURN_RULE, HOLD_TURN_RULE) : coreMd;
 		// Add core.md as a prompt section. Returning `systemPrompt` would freeze the whole
 		// prompt (Pi's forceSystemPrompt), and every later extension that edits
 		// systemPromptOptions, megai-lean-prompt above all, would silently do nothing.
 		if (opts && opts.forceSystemPrompt === undefined) {
-			opts.sections = { ...(opts.sections ?? {}), [CORE_SECTION]: coreMd };
+			opts.sections = { ...(opts.sections ?? {}), [CORE_SECTION]: prompt };
 			return;
 		}
-		return { systemPrompt: `${event.systemPrompt}\n\n${coreMd}` };
+		return { systemPrompt: `${event.systemPrompt}\n\n${prompt}` };
 	});
 
 	pi.on("tool_call", async (event: any, ctx) => {
@@ -534,8 +562,16 @@ export default function (pi: ExtensionAPI) {
 		// One-shot print/json runs: wait here, or the process would exit before jobs finish.
 		const notices = interactive ? kernel.takeDue() : await kernel.takeWake(deadline);
 		if (interactive) scheduleWake();
-		if (notices.length === 0) return;
-		return { entries: [...(event.entries ?? []), { type: "custom_message", ...noticeMessage(notices) }], continue: true };
+		if (notices.length > 0) {
+			return { entries: [...(event.entries ?? []), { type: "custom_message", ...noticeMessage(notices) }], continue: true };
+		}
+		if (!holdTurn || !kernel.commandRunning || holdNudges >= HOLD_NUDGES_PER_RUN) return;
+		holdNudges++;
+		return { entries: [...(event.entries ?? []), { type: "custom_message", ...holdMessage(kernel.runningCount) }], continue: true };
+	});
+
+	pi.on("agent_settled", async () => {
+		holdNudges = 0;
 	});
 
 	pi.on("session_shutdown", async () => {
