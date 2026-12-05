@@ -12,7 +12,11 @@
 #   worker prune                          remove finished job dirs older than a day
 #
 # Fleet mode: `fleet mac` (default) refuses run, exec and agent start with exit 3;
-# `fleet mac+worker` turns them on. Existing jobs can always be inspected and stopped.
+# `fleet mac+worker` turns them on; `fleet auto` allows them only while the worker
+# answers `worker probe` (cached FLEET_PROBE_TTL seconds, default 30) and otherwise exits 3
+# so the caller runs the job on this Mac. Existing jobs can always be inspected and stopped.
+#
+#   worker probe                          exit 0 when the worker answers ssh, 1 when not
 #
 # Hybrid jobs: every `worker run` job is owned by a systemd user unit on the worker
 # (user lingering is on), not by the ssh connection. A normal run streams output and
@@ -211,17 +215,53 @@ fleet_mode() {
   local f="${FLEET_MODE_FILE:-$HOME/.config/fleet/mode}"
   case "$f" in /*) ;; *) f="./$f" ;; esac
   # Same rule as `fleet`: only a regular file (not a symlink) whose bytes are exactly
-  # "mac+worker" (optionally plus one final newline) turns the worker on; else `mac`.
-  if [ -f "$f" ] && [ ! -L "$f" ] && [ -r "$f" ] && { printf 'mac+worker' | cmp -s - "$f" || printf 'mac+worker\n' | cmp -s - "$f"; }; then
-    echo mac+worker
-  else
-    echo mac
+  # "mac+worker" or "auto" (optionally plus one final newline) selects that mode; else `mac`.
+  local m
+  if [ -f "$f" ] && [ ! -L "$f" ] && [ -r "$f" ]; then
+    for m in mac+worker auto; do
+      if printf '%s' "$m" | cmp -s - "$f" || printf '%s\n' "$m" | cmp -s - "$f"; then echo "$m"; return; fi
+    done
   fi
+  echo mac
+}
+# Is the worker answering? One short ssh round trip, cached for FLEET_PROBE_TTL seconds
+# (default 30) so a down worker costs one ConnectTimeout, not one per call. The cache is
+# only a hint: a regular file (not a symlink) holding "up|down EPOCH"; anything else is ignored.
+probe_worker() {
+  local cache="${FLEET_PROBE_CACHE:-$HOME/.cache/fleet/probe}" ttl="${FLEET_PROBE_TTL:-30}" now state at tmp
+  case "$ttl" in ''|*[!0-9]*) ttl=30 ;; esac
+  now=$(date +%s)
+  if [ -f "$cache" ] && [ ! -L "$cache" ] && read -r state at < "$cache" 2>/dev/null &&
+     [[ "$state" =~ ^(up|down)$ && "$at" =~ ^[0-9]+$ ]] && [ $((now - at)) -ge 0 ] && [ $((now - at)) -lt "$ttl" ]; then
+    [ "$state" = up ]; return
+  fi
+  if ssh -o BatchMode=yes -o ConnectTimeout="${FLEET_PROBE_TIMEOUT:-3}" -o ServerAliveInterval=2 -o ServerAliveCountMax=1 "$HOST" true </dev/null >/dev/null 2>&1; then
+    state=up; else state=down; fi
+  if mkdir -p "$(dirname "$cache")" 2>/dev/null && tmp=$(mktemp "$cache.XXXXXX" 2>/dev/null); then
+    printf '%s %s\n' "$state" "$now" > "$tmp" && mv -f "$tmp" "$cache" || rm -f "$tmp"
+  fi
+  [ "$state" = up ]
 }
 # This wrapper is the Mac's; the gate always applies here. The worker PC has its own
 # wrapper (HOST bro@127.0.0.1) without a gate, so jobs started on the worker itself are
 # never affected. No exemption is inferred from the OS or the HOST string.
 FLEET_MODE=$(fleet_mode)
+if [ "$cmd" = probe ]; then
+  if probe_worker; then echo "worker: $HOST answers"; exit 0; fi
+  echo "worker: $HOST does not answer"; exit 1
+fi
+if [ "$FLEET_MODE" = auto ]; then
+  case "$cmd" in
+    run|exec) needs_worker=1 ;;
+    agent) [ "${1:-}" = start ] && needs_worker=1 || needs_worker=0 ;;
+    *) needs_worker=0 ;;
+  esac
+  if [ "$needs_worker" = 1 ] && ! probe_worker; then
+    echo "worker: fleet mode is 'auto' and $HOST does not answer, so this job runs on this Mac." >&2
+    echo "worker: run it on this Mac now (local heavy-job rules apply); exit 3 means fall back." >&2
+    exit 3
+  fi
+fi
 if [ "$FLEET_MODE" = mac ]; then
   case "$cmd" in
     run|exec) blocked="$cmd" ;;

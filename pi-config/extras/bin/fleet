@@ -5,7 +5,12 @@
 #   fleet mac             Mac only (default): `worker` refuses new jobs, run everything here
 #   fleet mac+worker      Mac + the shared worker PC: `worker run`/`exec`/`agent start` work
 #                         (aliases: both, worker, on)
+#   fleet auto            the worker when it answers, else this Mac (megai#1740): `worker
+#                         run`/`exec`/`agent start` probe it first (`worker probe`, cached)
+#                         and exit 3 when it is down, so the job runs here instead
 #   fleet off             alias for `fleet mac`
+#   fleet get             the effective mode: mac or mac+worker (auto resolves by probing)
+#   fleet mode            the configured mode: mac, mac+worker or auto
 #
 # The mode lives in ~/.config/fleet/mode ($FLEET_MODE_FILE overrides it). No file, or
 # anything unreadable, means `mac`.
@@ -14,21 +19,34 @@ FILE="${FLEET_MODE_FILE:-$HOME/.config/fleet/mode}"
 # A relative override becomes ./NAME so no tool reads it as an option (e.g. "-").
 case "$FILE" in /*) ;; *) FILE="./$FILE" ;; esac
 
-# Only a regular file whose bytes are exactly "mac+worker" (optionally plus one final
-# newline) turns the worker on; anything else, including a symlink, FIFO or directory, is `mac`.
+# Only a regular file whose bytes are exactly "mac+worker" or "auto" (optionally plus one
+# final newline) selects that mode; anything else, including a symlink, FIFO or directory, is `mac`.
+is_mode() { printf '%s' "$1" | cmp -s - "$FILE" || printf '%s\n' "$1" | cmp -s - "$FILE"; }
 current() {
-  local f="$FILE"
-  if [ -f "$f" ] && [ ! -L "$f" ] && [ -r "$f" ] && { printf 'mac+worker' | cmp -s - "$f" || printf 'mac+worker\n' | cmp -s - "$f"; }; then
-    echo mac+worker
-  else
-    echo mac
+  local m
+  if [ -f "$FILE" ] && [ ! -L "$FILE" ] && [ -r "$FILE" ]; then
+    for m in mac+worker auto; do is_mode "$m" && { echo "$m"; return; }; done
   fi
+  echo mac
+}
+
+# The worker wrapper next to this script (a staged pair), else the installed one.
+WORKER="${FLEET_WORKER_BIN:-$(dirname "$0")/worker}"
+[ -x "$WORKER" ] || WORKER="$HOME/.local/bin/worker"
+reachable() { [ -x "$WORKER" ] && "$WORKER" probe >/dev/null 2>&1; }
+effective() {
+  case "$(current)" in
+    auto) if reachable; then echo mac+worker; else echo mac; fi ;;
+    *) current ;;
+  esac
 }
 
 describe() {
   case "$1" in
     mac) echo "fleet: mac (default) - only this Mac; \`worker\` refuses new jobs. Switch: fleet mac+worker" ;;
     mac+worker) echo "fleet: mac+worker - heavy tests/builds go to the shared worker via \`worker\`. Switch back: fleet mac" ;;
+    auto) if reachable; then echo "fleet: auto (worker reachable) - heavy tests/builds go to the worker via \`worker\`; if it drops, \`worker\` exits 3 and they run on this Mac"
+          else echo "fleet: auto (worker unreachable) - heavy tests/builds run on this Mac; \`worker\` takes them again once it answers"; fi ;;
   esac
 }
 
@@ -45,9 +63,11 @@ set_mode() {
 
 case "${1:-status}" in
   status|"") describe "$(current)" ;;
-  -q|--quiet|get) current ;;
+  -q|--quiet|get) effective ;;
+  mode) current ;;
   mac|off|mac-only|local) set_mode mac ;;
   mac+worker|both|worker|on|mac-worker) set_mode mac+worker ;;
+  auto|fallback) set_mode auto ;;
   -h|--help|help) awk 'NR==1{next} /^#/{sub(/^# ?/,""); print; next} {exit}' "$0" ;;
-  *) echo "fleet: unknown mode '$1' (use: mac | mac+worker | status)" >&2; exit 2 ;;
+  *) echo "fleet: unknown mode '$1' (use: mac | mac+worker | auto | status)" >&2; exit 2 ;;
 esac

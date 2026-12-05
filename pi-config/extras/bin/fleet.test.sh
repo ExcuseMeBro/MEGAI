@@ -11,7 +11,7 @@ grep -q fleet_mode "$WORKER" || { echo "FAIL $WORKER has no fleet gate"; exit 1;
 T=$(mktemp -d); trap 'rm -rf "$T"' EXIT
 mkdir -p "$T/bin"
 printf '#!/bin/sh\necho "ssh $*" >> "%s/ssh.log"\n[ -t 0 ] || cat >/dev/null\necho FAKE_REMOTE_OUT\nexit 0\n' "$T" > "$T/bin/ssh"; chmod +x "$T/bin/ssh"
-export PATH="$T/bin:$PATH" FLEET_MODE_FILE="$T/fleet/mode"
+export PATH="$T/bin:$PATH" FLEET_MODE_FILE="$T/fleet/mode" FLEET_PROBE_CACHE="$T/probe-cache"
 unset WORKER_HOST WORKER_SHIP_SECRET_FILES
 # Fixture Git ignores the developer's config (signing, hooks, templates).
 export GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1 GIT_AUTHOR_NAME=t GIT_AUTHOR_EMAIL=t@t GIT_COMMITTER_NAME=t GIT_COMMITTER_EMAIL=t@t
@@ -145,6 +145,37 @@ for f in . .. ../x .git/config a/../../b /abs out/./x; do
   check "--fetch '$f' refused before ssh" "$rc $(ssh_calls)" "2 $before"
 done
 
+# auto (megai#1740): the worker when it answers, else this Mac (exit 3, no hanging).
+printf '#!/bin/sh\necho "ssh $*" >> "%s/ssh.log"\n[ -t 0 ] || cat >/dev/null\nexit 255\n' "$T" > "$T/bin/ssh.down"; chmod +x "$T/bin/ssh.down"
+cp "$T/bin/ssh" "$T/bin/ssh.up"
+"$FLEET" auto >/dev/null; check "fleet auto writes auto" "$(cat "$FLEET_MODE_FILE")" auto
+check "fleet mode prints the configured mode" "$("$FLEET" mode)" auto
+rm -f "$FLEET_PROBE_CACHE"
+check "auto + worker up: get is mac+worker" "$("$FLEET" get)" mac+worker
+check "auto + worker up: status says reachable" "$("$FLEET" | grep -c 'auto (worker reachable)')" 1
+"$WORKER" exec -- uname >/dev/null 2>&1; check "auto + worker up: exec runs" "$?" 0
+before=$(ssh_calls); "$WORKER" probe >/dev/null 2>&1; check "probe result is cached (no second ssh)" "$?:$(ssh_calls)" "0:$before"
+cp "$T/bin/ssh.down" "$T/bin/ssh"; rm -f "$FLEET_PROBE_CACHE"
+start=$(date +%s); out=$("$WORKER" run --image busybox -- true 2>&1); rc=$?; took=$(( $(date +%s) - start ))
+check "auto + worker down: run exits 3" "$rc" 3
+check "auto + worker down: refusal says run on this Mac" "$(echo "$out" | grep -c 'run it on this Mac')" 1
+check "auto + worker down: answers within 5 s" "$([ "$took" -le 5 ] && echo yes)" yes
+"$WORKER" exec -- true >/dev/null 2>&1; check "auto + worker down: exec exits 3" "$?" 3
+"$WORKER" agent start x >/dev/null 2>&1; check "auto + worker down: agent start exits 3" "$?" 3
+check "auto + worker down: get is mac" "$("$FLEET" get)" mac
+check "auto + worker down: status says unreachable" "$("$FLEET" | grep -c 'auto (worker unreachable)')" 1
+before=$(ssh_calls); "$WORKER" exec -- true >/dev/null 2>&1; check "a down result is cached too (no new ssh)" "$(ssh_calls)" "$before"
+cp "$T/bin/ssh.up" "$T/bin/ssh"
+check "down cache still answers mac within the TTL" "$("$FLEET" get)" mac
+FLEET_PROBE_TTL=0 "$WORKER" exec -- true >/dev/null 2>&1; check "worker back + expired cache: exec runs again" "$?" 0
+echo "up notanumber" > "$FLEET_PROBE_CACHE"; cp "$T/bin/ssh.down" "$T/bin/ssh"
+"$WORKER" exec -- true >/dev/null 2>&1; check "a malformed cache is ignored (probes, finds it down)" "$?" 3
+rm -f "$FLEET_PROBE_CACHE"; printf 'up %s\n' "$(date +%s)" > "$T/fake-up"; ln -s "$T/fake-up" "$FLEET_PROBE_CACHE"
+"$WORKER" exec -- true >/dev/null 2>&1; check "a symlinked cache is not trusted" "$?" 3
+rm -f "$FLEET_PROBE_CACHE"; cp "$T/bin/ssh.up" "$T/bin/ssh"
+printf 'auto\n\n' > "$FLEET_MODE_FILE"; check "auto with two newlines reads as mac" "$("$FLEET" mode)" mac
+"$FLEET" fallback >/dev/null; check "alias fallback" "$("$FLEET" mode)" auto
+"$FLEET" mac+worker >/dev/null
 "$FLEET" foo >/dev/null 2>&1; check "unknown mode exits 2" "$?" 2
 check "unknown mode keeps state" "$("$FLEET" get)" mac+worker
 for a in both worker on; do "$FLEET" mac >/dev/null; "$FLEET" "$a" >/dev/null; check "alias $a" "$("$FLEET" get)" mac+worker; done

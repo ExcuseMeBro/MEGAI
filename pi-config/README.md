@@ -18,7 +18,11 @@
 | 🧩 Contents | 12 extensions · 118 skills · 5 prompts (4 enabled: mdev, prdev, grill, stretch) · 5 MCP servers · 0 custom providers · 1 local package |
 | 🌱 History | one commit per snapshot on `pi` |
 
-## 🆕 What changed (snapshot 2026-12-04, fleet switch)
+## 🆕 What changed (snapshot 2026-12-05, fleet auto)
+
+megai#1740. `fleet auto`: heavy jobs go to the worker while it answers and stay on this Mac when it does not, with no manual switching. In `auto`, `worker run`/`exec`/`agent start` first run `worker probe` (one ssh round trip, `ConnectTimeout` 3 s, result cached 30 s in `~/.cache/fleet/probe`, `FLEET_PROBE_TTL` overrides) and exit 3 when the worker is down, the same signal as `mac` mode, so agents fall back to the Mac at once. `fleet get` prints the effective mode (`mac+worker` or `mac`), `fleet mode` the configured one. `fleet.test.sh` covers worker up, worker down (exit 3 within 5 s), cache hits, a malformed or symlinked cache, and recovery.
+
+## What changed (snapshot 2026-12-04, fleet switch)
 
 megai#1665. One switch decides where heavy work runs: `fleet mac` (**default**, only this Mac) or `fleet mac+worker` (adds the shared worker PC).
 

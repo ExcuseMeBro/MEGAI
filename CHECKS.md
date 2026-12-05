@@ -7,3 +7,4 @@
 - The isolated-job SIGKILL regression verifies the worker was reparented to PID 1 before killing the host launcher; the foreground runner must still hold the slot until the worker exits (source: megai#1692)
 - `/usr/bin/python3 -B tests/task_resources.py SlotTests.test_cancelled_runner_waits_for_isolated_worker` passes: a runner supervising a separate session handles TERM and holds the slot through worker exit (source: megai#1692)
 - `/usr/bin/python3 -B tests/task_resources.py SlotTests.test_slot_stays_held_when_group_signal_is_denied` passes: a kernel permission denial does not release a live group's slot (source: megai#1692)
+- `pi-config/extras/bin/fleet.test.sh </dev/null` passes, including `auto` with the worker down: `worker run`/`exec` exit 3 within 5 s so the job falls back to the Mac (source: megai#1740)

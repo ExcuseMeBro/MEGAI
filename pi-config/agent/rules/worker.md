@@ -1,7 +1,8 @@
 # Shared worker PC: options, GPU, parallelism, images
 
-- On the Mac: only in fleet mode `mac+worker` (`fleet` shows it; default `mac` refuses
-  `worker run`/`exec`/`agent start` with exit 3, so run the job on the Mac instead).
+- On the Mac: only in fleet mode `mac+worker` or `auto` (`fleet` shows it; default `mac`
+  refuses `worker run`/`exec`/`agent start` with exit 3, and `auto` does the same while the
+  worker does not answer; on exit 3 run the job on the Mac instead).
   On the worker PC itself the switch does not apply: do not read or change `fleet` there.
 
 - `worker run [--ref SHA] (--image IMG | --build DOCKERFILE) [options] -- CMD`

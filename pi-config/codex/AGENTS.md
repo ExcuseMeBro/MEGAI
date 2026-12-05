@@ -205,7 +205,8 @@ is never full-suite evidence. Never auto-install it or edit unrelated projects.
 
 - One switch decides where heavy work runs: `fleet` shows it, `fleet mac`
   (default) keeps everything on this Mac, `fleet mac+worker` adds the shared worker
-  PC (`bro@100.118.29.6`, 20 CPU / 31 GB / Kiri, key-based SSH over Tailscale).
+  PC (`bro@100.118.29.6`, 20 CPU / 31 GB / Kiri, key-based SSH over Tailscale), and
+  `fleet auto` uses the worker while it answers and this Mac when it does not.
   Only the user switches it; agents read it (`fleet`) before heavy work and never change it.
   On bro itself the switch does not apply: agents there skip `fleet` and the Mac
   preflight and run heavy work locally under `~/.pi/agent/rules/worker.md`.
@@ -222,6 +223,10 @@ is never full-suite evidence. Never auto-install it or edit unrelated projects.
   run the required suite with `--ref <full SHA>` on the project's engine/version (a
   database the suite needs runs in the job, never shared or production data) and
   record "worker" and the job name.
+- `auto` mode: treat it as `mac+worker`, but `worker run`/`exec`/`agent start` first probe
+  the worker (cached 30 s) and exit 3 when it does not answer. On exit 3 run the same job
+  on the Mac at once under the `mac` rules, without asking or retrying the worker, and
+  record "Mac (worker unreachable)" with the evidence.
 - The Mac is the primary host: agent threads, task worktrees and the Brokan
   board live here. The board runs as the LaunchAgent
   `com.github.excusemebro.brokan` at http://localhost:1317 with data in
