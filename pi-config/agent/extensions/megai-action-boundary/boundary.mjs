@@ -124,11 +124,17 @@ function secretUpload(masked, unmask) {
   return SECRET_FILE.test(unmask(masked).replace(/(?:^|\s)(?:-i\s*|--exclude[=\s]|--exclude-from[=\s])\S+|IdentityFile[=\s]\S+/g, ' '));
 }
 
-// A direct lockf on a heavy-job slot lock (`~/.pi/agent/.mac-heavy-test[-N].lock`) takes slot 1
-// outside megai-task-resources and, with `-t 0`, fails at once while any session holds it.
-const HEAVY_SLOT_LOCK = /\.mac-heavy-test[\w-]*\.lock\b/;
+// A direct lockf on a heavy-job slot lock (`~/.pi/agent/.mac-heavy-test.lock`, slot N:
+// `.mac-heavy-test.N.lock`) takes the slot outside megai-task-resources and, with `-t 0`, fails at
+// once while any session holds it. Only lockf's own lock-file argument is judged, never quoted data.
+const HEAVY_SLOT_LOCK = /(?:^|\/)\.mac-heavy-test(?:[.-][\w-]+)?\.lock$/;
 function heavyLock(masked, unmask) {
-  return /(?:^|[\s(])(?:\/usr\/bin\/)?lockf\s/.test(masked) && HEAVY_SLOT_LOCK.test(unmask(masked));
+  const m = /(?:^|[\s(])(?:\/usr\/bin\/)?lockf\s+(.*)$/.exec(masked);
+  if (!m) return false;
+  const args = m[1].match(/\S+/g) || [];
+  let i = 0;
+  while (i < args.length && args[i].startsWith('-')) i += /^-[knsw]*t$/.test(args[i]) ? 2 : 1;   // [-knsw] [-t sec]
+  return i < args.length && HEAVY_SLOT_LOCK.test(unmask(args[i]).replace(/["']/g, ''));
 }
 const BLOCKED = new Set(['session-stop', 'heavy-lock']);
 const BLOCK_REASONS = {

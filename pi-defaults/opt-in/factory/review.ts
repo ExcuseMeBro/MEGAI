@@ -175,6 +175,21 @@ export function goalText(task: { title?: unknown; description?: unknown }, key: 
   return `Brokan ${key}: ${title}\n\n${description}`.slice(0, MAX_GOAL);
 }
 
+/** Runs `fire` once `limitMs` of awake time has passed: a wall-clock step longer than `gapMs`
+ *  between ticks is sleep (lid closed) and does not count. Returns the interval to clear. */
+export function awakeTimeout(fire: () => void, limitMs: number, { tickMs = 5_000, gapMs = 30_000, now = Date.now } = {}) {
+  let last = now();
+  let awake = 0;
+  const timer: ReturnType<typeof setInterval> = setInterval(() => {
+    const t = now();
+    const step = t - last;
+    last = t;
+    if (step > 0 && step <= gapMs) awake += step;
+    if (awake >= limitMs) { clearInterval(timer); fire(); }
+  }, tickMs);
+  return timer;
+}
+
 type RunOptions = { agentDir: string; cwd: string; base: string; model: string; config: ReviewConfig; goal: string; signal: AbortSignal };
 
 function reviewOnce({ agentDir, cwd, base, model, config, signal }: RunOptions, goalPath: string) {
@@ -191,14 +206,16 @@ function reviewOnce({ agentDir, cwd, base, model, config, signal }: RunOptions, 
       try { process.kill(-child.pid, name); } catch { child.kill(name); }
     };
     const stop = () => { group('SIGTERM'); killTimer ??= setTimeout(() => group('SIGKILL'), 2000); };
-    // review.mjs bounds the reviewer itself; this covers a hung packet build too.
-    const timer = setTimeout(stop, (config.timeoutMin + 5) * 60_000);
+    // review.mjs bounds the reviewer itself (awake time, one fresh attempt after a sleep); this
+    // covers a hung packet build too. Awake time as well, so a lid-closed sleep never stops a
+    // review on wake (megai#1731).
+    const timer = awakeTimeout(stop, (2 * config.timeoutMin + 5) * 60_000);
     signal.addEventListener('abort', stop, { once: true });
     child.stdout.setEncoding('utf8').on('data', chunk => { if (out.length < 64 * 1024) out += chunk; });
     child.stderr.setEncoding('utf8').on('data', chunk => { if (err.length < 4096) err += chunk; });
     child.on('error', () => reject(new FactoryError('Could not start the independent reviewer.')));
     child.on('close', code => {
-      clearTimeout(timer);
+      clearInterval(timer);
       clearTimeout(killTimer);
       signal.removeEventListener('abort', stop);
       if (signal.aborted) reject(new FactoryError('Review cancelled.'));
