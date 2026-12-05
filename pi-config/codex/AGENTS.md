@@ -205,7 +205,7 @@ is never full-suite evidence. Never auto-install it or edit unrelated projects.
 
 - One switch decides where heavy work runs: `fleet` shows it, `fleet mac`
   (default) keeps everything on this Mac, `fleet mac+worker` adds the shared worker
-  PC (`bro@100.118.29.6`, 20 CPU / 31 GB / Kiri, key-based SSH over Tailscale), and
+  PC (`bro@100.88.5.10`, 20 CPU / 31 GB / Kiri, key-based SSH over Tailscale), and
   `fleet auto` uses the worker while it answers and this Mac when it does not.
   Only the user switches it; agents read it (`fleet`) before heavy work and never change it.
   On bro itself the switch does not apply: agents there skip `fleet` and the Mac

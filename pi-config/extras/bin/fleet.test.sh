@@ -156,7 +156,7 @@ check "auto + worker up: status says reachable" "$("$FLEET" | grep -c 'auto (wor
 "$WORKER" exec -- uname >/dev/null 2>&1; check "auto + worker up: exec runs" "$?" 0
 before=$(ssh_calls); "$WORKER" probe >/dev/null 2>&1; check "probe result is cached (no second ssh)" "$?:$(ssh_calls)" "0:$before"
 cp "$T/bin/ssh.down" "$T/bin/ssh"; rm -f "$FLEET_PROBE_CACHE"
-start=$(date +%s); out=$("$WORKER" run --image busybox -- true 2>&1); rc=$?; took=$(( $(date +%s) - start ))
+start=$(date +%s); out=$(cd "$T/proj" && "$WORKER" run --image busybox -- true </dev/null 2>&1); rc=$?; took=$(( $(date +%s) - start ))
 check "auto + worker down: run exits 3" "$rc" 3
 check "auto + worker down: refusal says run on this Mac" "$(echo "$out" | grep -c 'run it on this Mac')" 1
 check "auto + worker down: answers within 5 s" "$([ "$took" -le 5 ] && echo yes)" yes
@@ -164,8 +164,8 @@ check "auto + worker down: answers within 5 s" "$([ "$took" -le 5 ] && echo yes)
 before=$(ssh_calls); (cd "$T/proj" && "$WORKER" run --image busybox --fetch "$(printf 'a\nb')" -- true </dev/null >/dev/null 2>&1); rc=$?
 check "auto: a usage error stays exit 2 with no probe" "$rc $(ssh_calls)" "2 $before"
 printf '#!/bin/sh\nexec sleep 30\n' > "$T/bin/ssh"; rm -f "$FLEET_PROBE_CACHE"
-start=$(date +%s); FLEET_PROBE_TIMEOUT=1 "$WORKER" exec -- true </dev/null >/dev/null 2>&1; rc=$?; took=$(( $(date +%s) - start ))
-check "auto + worker hangs after connect: exit 3 within 5 s" "$rc:$([ "$took" -le 5 ] && echo fast)" 3:fast
+start=$(date +%s); "$WORKER" exec -- true </dev/null >/dev/null 2>&1; rc=$?; took=$(( $(date +%s) - start ))
+check "auto + worker hangs after connect (default deadline): exit 3 within 5 s" "$rc:$([ "$took" -le 5 ] && echo fast)" 3:fast
 cp "$T/bin/ssh.down" "$T/bin/ssh"; rm -f "$FLEET_PROBE_CACHE"
 "$WORKER" agent start x >/dev/null 2>&1; check "auto + worker down: agent start exits 3" "$?" 3
 check "auto + worker down: get is mac" "$("$FLEET" get)" mac
@@ -174,6 +174,14 @@ before=$(ssh_calls); "$WORKER" exec -- true >/dev/null 2>&1; check "a down resul
 cp "$T/bin/ssh.up" "$T/bin/ssh"
 check "down cache still answers mac within the TTL" "$("$FLEET" get)" mac
 FLEET_PROBE_TTL=0 "$WORKER" exec -- true >/dev/null 2>&1; check "worker back + expired cache: exec runs again" "$?" 0
+printf 'up %s\n' "$(date +%s)" > "$FLEET_PROBE_CACHE"; cp "$T/bin/ssh.down" "$T/bin/ssh"
+"$WORKER" exec -- true </dev/null >/dev/null 2>&1; check "stale cached up + worker down: exec still exits 3" "$?" 3
+printf 'up %s\n' "$(date +%s)" > "$FLEET_PROBE_CACHE"
+(cd "$T/proj" && "$WORKER" run --image busybox -- true </dev/null >/dev/null 2>&1); check "stale cached up + worker down: run still exits 3" "$?" 3
+for bogus in 'up 0000000001' 'up 99999999999999999999'; do
+  echo "$bogus" > "$FLEET_PROBE_CACHE"; before=$(ssh_calls); "$WORKER" probe </dev/null >/dev/null 2>&1
+  check "cache '$bogus' is ignored (probes again)" "$?:$(( $(ssh_calls) > before ))" 1:1
+done
 echo "up notanumber" > "$FLEET_PROBE_CACHE"; cp "$T/bin/ssh.down" "$T/bin/ssh"
 "$WORKER" exec -- true >/dev/null 2>&1; check "a malformed cache is ignored (probes, finds it down)" "$?" 3
 rm -f "$FLEET_PROBE_CACHE"; printf 'up %s\n' "$(date +%s)" > "$T/fake-up"; ln -s "$T/fake-up" "$FLEET_PROBE_CACHE"

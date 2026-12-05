@@ -83,12 +83,12 @@
 # the rest, up to WORKER_SLOTS (default 6), open one a minute while CPU, memory and disk
 # have room, so a few light jobs still fill the worker and heavy ones do not thrash it.
 #
-# Environment: WORKER_HOST (default bro@100.118.29.6), WORKER_SLOTS, WORKER_BASE_SLOTS,
+# Environment: WORKER_HOST (default bro@100.88.5.10), WORKER_SLOTS, WORKER_BASE_SLOTS,
 # WORKER_RECONNECT_FOR (default 1800).
 set -euo pipefail
 export COPYFILE_DISABLE=1  # no macOS xattr headers in shipped tarballs
 
-HOST="${WORKER_HOST:-bro@100.118.29.6}"
+HOST="${WORKER_HOST:-bro@100.88.5.10}"
 SLOTS="${WORKER_SLOTS:-6}"
 BASE_SLOTS="${WORKER_BASE_SLOTS:-3}"
 SSH=(ssh -o BatchMode=yes -o ConnectTimeout=10 -o ServerAliveInterval=30 "$HOST")
@@ -228,19 +228,25 @@ fleet_mode() {
 # (default 30) so a down worker costs one ConnectTimeout, not one per call. The cache is
 # only a hint: a regular file (not a symlink) holding "up|down EPOCH"; anything else is ignored.
 probe_worker() {
+  # $1=fresh: do not trust a cached "up" (a job is about to be sent); a cached "down" still
+  # answers at once so a dead worker costs one probe per TTL, not one per call.
   local cache="${FLEET_PROBE_CACHE:-$HOME/.cache/fleet/probe}" ttl="${FLEET_PROBE_TTL:-30}" now state at tmp
   case "$ttl" in ''|*[!0-9]*) ttl=30 ;; esac
   now=$(date +%s)
   if [ -f "$cache" ] && [ ! -L "$cache" ] && read -r state at < "$cache" 2>/dev/null &&
-     [[ "$state" =~ ^(up|down)$ && "$at" =~ ^[0-9]+$ ]] && [ $((now - at)) -ge 0 ] && [ $((now - at)) -lt "$ttl" ]; then
-    [ "$state" = up ]; return
+     [[ "$state" =~ ^(up|down)$ && "$at" =~ ^[1-9][0-9]{8,10}$ ]]; then
+    at=$((10#$at))
+    if [ $((now - at)) -ge 0 ] && [ $((now - at)) -lt "$ttl" ] && { [ "$state" = down ] || [ "${1:-}" != fresh ]; }; then
+      [ "$state" = up ]; return
+    fi
   fi
   local limit="${FLEET_PROBE_TIMEOUT:-3}"
   case "$limit" in ''|*[!0-9]*|0) limit=3 ;; esac
-  # Hard deadline for the whole round trip (macOS has no `timeout`): a host that accepts
-  # the connection but never finishes `true` counts as down.
-  if perl -e 'alarm shift; exec @ARGV or exit 127' "$((limit + 2))" \
-     ssh -o BatchMode=yes -o ConnectTimeout="$limit" -o ServerAliveInterval=2 -o ServerAliveCountMax=1 "$HOST" true </dev/null >/dev/null 2>&1; then
+  # Hard deadline for the whole round trip, limit + 1 s (macOS has no `timeout`; perl ships
+  # with it): a host that accepts the connection but never finishes `true` counts as down.
+  local deadline=()
+  command -v perl >/dev/null 2>&1 && deadline=(perl -e 'alarm shift; exec @ARGV or exit 127' "$((limit + 1))")
+  if ${deadline[@]+"${deadline[@]}"} ssh -o BatchMode=yes -o ConnectTimeout="$limit" -o ServerAliveInterval=1 -o ServerAliveCountMax=1 "$HOST" true </dev/null >/dev/null 2>&1; then
     state=up; else state=down; fi
   if mkdir -p "$(dirname "$cache")" 2>/dev/null && tmp=$(mktemp "$cache.XXXXXX" 2>/dev/null); then
     printf '%s %s\n' "$state" "$now" > "$tmp" && mv -f "$tmp" "$cache" || rm -f "$tmp"
@@ -259,7 +265,7 @@ fi
 # so a usage error stays exit 2 and costs no round trip.
 auto_gate() {
   [ "$FLEET_MODE" = auto ] || return 0
-  probe_worker && return 0
+  probe_worker fresh && return 0
   echo "worker: fleet mode is 'auto' and $HOST does not answer, so this job runs on this Mac." >&2
   echo "worker: run it on this Mac now (local heavy-job rules apply); exit 3 means fall back." >&2
   exit 3
