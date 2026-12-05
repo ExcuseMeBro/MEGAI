@@ -503,6 +503,10 @@ ship() {
   fi
 }
 
+# Options are valid: in auto, a down worker sends the job back to the Mac (exit 3) before
+# any shipping precondition (Git tree, credential files) is judged for the worker.
+auto_gate
+
 # What to ship.
 if top=$(git rev-parse --show-toplevel 2>/dev/null); then
   name=$(basename "$(git -C "$top" rev-parse --path-format=absolute --git-common-dir 2>/dev/null | sed 's#/\.git$##')" 2>/dev/null || basename "$top")
@@ -567,7 +571,6 @@ under_link() {
 
 # Reserve the job dir (exclusive mkdir: a clash fails, never shares another job), then the
 # job dir is ours: remove it if anything fails before the unit owns it.
-auto_gate
 remote "mkdir -p $ROOT_DIR/jobs && mkdir $jobdir" </dev/null || die "could not reserve $jobdir on $HOST"
 stop_on_exit=1
 ship | remote "mkdir $jobdir/src $jobdir/.worker && tar --warning=no-unknown-keyword -xf - -C $jobdir/src"

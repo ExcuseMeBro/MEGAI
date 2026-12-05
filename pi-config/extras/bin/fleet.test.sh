@@ -12,7 +12,7 @@ T=$(mktemp -d); trap 'rm -rf "$T"' EXIT
 mkdir -p "$T/bin"
 printf '#!/bin/sh\necho "ssh $*" >> "%s/ssh.log"\n[ -t 0 ] || cat >/dev/null\necho FAKE_REMOTE_OUT\nexit 0\n' "$T" > "$T/bin/ssh"; chmod +x "$T/bin/ssh"
 export PATH="$T/bin:$PATH" FLEET_MODE_FILE="$T/fleet/mode" FLEET_PROBE_CACHE="$T/probe-cache"
-unset WORKER_HOST WORKER_SHIP_SECRET_FILES
+unset WORKER_HOST WORKER_SHIP_SECRET_FILES FLEET_PROBE_TTL FLEET_PROBE_TIMEOUT FLEET_WORKER_BIN
 # Fixture Git ignores the developer's config (signing, hooks, templates).
 export GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1 GIT_AUTHOR_NAME=t GIT_AUTHOR_EMAIL=t@t GIT_COMMITTER_NAME=t GIT_COMMITTER_EMAIL=t@t
 fail=0; n=0
@@ -183,9 +183,12 @@ for bogus in 'up 0000000001' 'up 99999999999999999999'; do
   check "cache '$bogus' is ignored (probes again)" "$?:$(( $(ssh_calls) > before ))" 1:1
 done
 echo "up notanumber" > "$FLEET_PROBE_CACHE"; cp "$T/bin/ssh.down" "$T/bin/ssh"
-"$WORKER" exec -- true >/dev/null 2>&1; check "a malformed cache is ignored (probes, finds it down)" "$?" 3
+before=$(ssh_calls); "$WORKER" probe </dev/null >/dev/null 2>&1; check "a malformed cache is ignored (probe asks ssh, finds it down)" "$?:$(( $(ssh_calls) > before ))" 1:1
 rm -f "$FLEET_PROBE_CACHE"; printf 'up %s\n' "$(date +%s)" > "$T/fake-up"; ln -s "$T/fake-up" "$FLEET_PROBE_CACHE"
-"$WORKER" exec -- true >/dev/null 2>&1; check "a symlinked cache is not trusted" "$?" 3
+before=$(ssh_calls); "$WORKER" probe </dev/null >/dev/null 2>&1; check "a symlinked cache is not trusted (probe asks ssh)" "$?:$(( $(ssh_calls) > before ))" 1:1
+check "a symlinked cache: fleet get reads mac" "$("$FLEET" get)" mac
+rm -f "$FLEET_PROBE_CACHE"; mkdir -p "$T/nogit2"
+(cd "$T/nogit2" && "$WORKER" run --image busybox -- true </dev/null >/dev/null 2>&1); check "auto + worker down + non-Git dir: still falls back (exit 3)" "$?" 3
 rm -f "$FLEET_PROBE_CACHE"; cp "$T/bin/ssh.up" "$T/bin/ssh"
 printf 'auto\n\n' > "$FLEET_MODE_FILE"; check "auto with two newlines reads as mac" "$("$FLEET" mode)" mac
 "$FLEET" fallback >/dev/null; check "alias fallback" "$("$FLEET" mode)" auto

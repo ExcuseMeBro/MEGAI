@@ -181,7 +181,7 @@ PY
 				[ -f "$HOME/.local/bin/fleet" ] && [ ! -L "$HOME/.local/bin/fleet" ] && cmp -s "$HOME/.local/bin/fleet" "$stage/fleet"; then
 				rm -rf "$pub"
 				install -m 755 "$stage/fleet.test.sh" "$HOME/.local/share/fleet/fleet.test.sh"
-				note "~/.local/bin/fleet + worker gate verified (mode: $("$HOME/.local/bin/fleet" get))"
+				note "~/.local/bin/fleet + worker gate verified (mode: $("$HOME/.local/bin/fleet" mode))"
 			else
 				rm -rf "${pub:-/nonexistent}"
 				rb=ok
