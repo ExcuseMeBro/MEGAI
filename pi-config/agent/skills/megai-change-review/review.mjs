@@ -124,27 +124,41 @@ catch { fail(`\`${pi} --list-models\` failed`); }
 if (!modelListed(listing, opt.model)) fail(`model ${opt.model} is not an exact entry in \`${pi} --list-models\``);
 const piArgs = ['-p', '--no-session', ...isolation, '--tools', READ_ONLY_TOOLS, '--model', opt.model, `@${packetPath}`, 'Review this change now, in the required format.'];
 // Timeout counts awake time; a reviewer the timer stopped after the Mac slept (its model
-// connection is usually dead by then) gets one fresh attempt (megai#1731).
+// connection is usually dead by then) gets one fresh attempt (megai#1731). A timed-out final
+// attempt always fails the review.
 const TICK_MS = 5_000;
 const KILL_GRACE_MS = 15_000;
 function runReviewer() {
   return new Promise(resolve => {
-    // Own process group: a reviewer's descendants holding the pipes are stopped with it.
-    const child = spawn(pi, piArgs, { cwd: tree, env, stdio: ['ignore', 'pipe', 'pipe'], detached: true });
-    const group = sig => { try { process.kill(-child.pid, sig); } catch { try { child.kill(sig); } catch { /* gone */ } } };
+    // Same process group as this wrapper, so Factory's group stop reaches the reviewer too.
+    const child = spawn(pi, piArgs, { cwd: tree, env, stdio: ['ignore', 'pipe', 'pipe'] });
     let out = '';
     let timedOut = false;
+    let sleptAtTimeout = 0;
     child.stdout.on('data', d => { if (out.length < 400_000) out += d; });
     child.stderr.on('data', () => { /* drained so the reviewer never blocks on a full pipe */ });
     const clock = awakeClock();
     const timer = setInterval(() => {
       if (timedOut || clock.tick() < opt.timeoutMin * 60_000) return;
       timedOut = true;
-      group('SIGTERM');
-      setTimeout(() => group('SIGKILL'), KILL_GRACE_MS).unref();
+      sleptAtTimeout = clock.sleptMs;   // a sleep during shutdown does not earn a retry
+      child.kill('SIGTERM');
+      setTimeout(() => child.kill('SIGKILL'), KILL_GRACE_MS).unref();
     }, TICK_MS);
     child.on('error', e => fail(`cannot start ${pi}: ${e.message}`));
-    child.on('close', code => { clearInterval(timer); clock.tick(); resolve({ code, out, timedOut, sleptMs: clock.sleptMs }); });
+    let done = false;
+    const finish = code => {
+      if (done) return;
+      done = true;
+      clearInterval(timer);
+      resolve({ code, out, timedOut, sleptMs: sleptAtTimeout });
+    };
+    child.on('close', finish);
+    // A descendant that outlives a timed-out reviewer can hold the pipes open; do not wait for it.
+    child.on('exit', code => {
+      if (!timedOut) return;
+      setTimeout(() => { child.stdout.destroy(); child.stderr.destroy(); finish(code); }, KILL_GRACE_MS).unref();
+    });
   });
 }
 let attempt = 1;
@@ -155,7 +169,9 @@ while (retryAfterSleep({ ...run, attempt })) {
   run = await runReviewer();
 }
 {
-  const { code, out } = run;
+  // A timed-out attempt never approves, whatever it printed or exited with.
+  const { out } = run;
+  const code = run.timedOut ? 'timeout' : run.code;
   try { rmSync(tree, { recursive: true, force: true }); } catch { /* temp */ }
   const reportPath = join(dir, 'report.md');
   writeFileSync(reportPath, out, { mode: 0o600 });

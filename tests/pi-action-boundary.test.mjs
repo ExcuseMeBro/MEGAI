@@ -230,13 +230,16 @@ test('a direct lockf on a heavy-job slot lock is blocked and points to the slot 
     'lockf -k /Users/bro/.pi/agent/.mac-heavy-test.2.lock ./gradlew test',
     'lockf -kn -t 3600 ~/.pi/agent/.mac-heavy-test.3.lock make',
     'lockf -k -t 0 ${HOME}/.pi/agent/.mac-heavy-test.lock make',
+    '"/usr/bin/lockf" -k "$HOME/.pi/agent/.mac-heavy-test.lock" true',
+    'FOO=1 timeout 600 lockf -k -t 0 ~/.pi/agent/.mac-heavy-test.lock make',
     "bash -c 'lockf -k -t 0 ~/.pi/agent/.mac-heavy-test.lock make test'"]) {
     assert.deepEqual(classify(bash(command)), { risk: 'block', category: 'heavy-lock' }, command);
   }
   for (const command of ['~/.local/bin/megai-task-resources slot -t 3600 -- npm test', 'lockf -k /tmp/my-own.lock make',
     'rg -n "lockf -k -t 0 ~/.pi/agent/.mac-heavy-test.lock" docs', 'ls -l ~/.pi/agent/.mac-heavy-test.lock',
     "ssh bro 'lockf -k -t 0 ~/.pi/agent/.mac-heavy-test.lock make'",
-    'lockf -k /tmp/mine.lock grep -n ".mac-heavy-test.lock" notes.md', 'lockf -k /tmp/.mac-heavy-test.lock make']) {
+    'lockf -k /tmp/mine.lock grep -n ".mac-heavy-test.lock" notes.md', 'lockf -k /tmp/.mac-heavy-test.lock make',
+    'echo lockf ~/.pi/agent/.mac-heavy-test.lock']) {
     assert.equal(classify(bash(command)).risk, 'normal', command);
   }
   // Remote: the lock passes but every other step is still judged.

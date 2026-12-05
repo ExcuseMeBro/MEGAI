@@ -126,15 +126,20 @@ function secretUpload(masked, unmask) {
 
 // A direct lockf on a heavy-job slot lock (`~/.pi/agent/.mac-heavy-test.lock`, slot N:
 // `.mac-heavy-test.N.lock`) takes the slot outside megai-task-resources and, with `-t 0`, fails at
-// once while any session holds it. Only lockf's own lock-file operand is judged (quoted data never
-// is), on the whole local command so `${HOME}` and other expansions stay one word.
+// once while any session holds it. Only a lockf in command position counts (also quoted, as
+// `"/usr/bin/lockf"`), judged by its own lock-file operand; `${HOME}` is kept as one word.
 const HEAVY_SLOT_LOCK = /(?:^|\/)\.pi\/agent\/\.mac-heavy-test(?:\.\d+)?\.lock$/;
+const bare = (word) => word.replace(/["']/g, '');
+const LAUNCHER_WORD = /^(?:[A-Za-z_]\w*=\S*|timeout|env|nohup|exec|command|builtin|time|sudo|nice|-\S+|\d[\w.]*)$/;
 function heavyLock(masked, unmask) {
-  for (const m of masked.matchAll(/(?:^|[\s;&|(\x60])(?:\/usr\/bin\/)?lockf\s+([^;&|\n)]*)/g)) {
-    const args = m[1].match(/\S+/g) || [];
-    let i = 0;
-    while (i < args.length && args[i].startsWith('-')) i += /^-[knsw]*t$/.test(args[i]) ? 2 : 1;   // [-knsw] [-t sec]
-    if (i < args.length && HEAVY_SLOT_LOCK.test(unmask(args[i]).replace(/["']/g, ''))) return true;
+  for (const part of segments(masked.replace(/\$\{(\w+)\}/g, '$$$1'))) {
+    const words = part.match(/\S+/g) || [];
+    const at = words.findIndex(word => /(?:^|\/)lockf$/.test(bare(unmask(word))));
+    // Only wrappers, assignments and their options/durations may come before it.
+    if (at < 0 || !words.slice(0, at).every(word => LAUNCHER_WORD.test(word))) continue;
+    let i = at + 1;
+    while (i < words.length && words[i].startsWith('-')) i += /^-[knsw]*t$/.test(words[i]) ? 2 : 1;   // [-knsw] [-t sec]
+    if (i < words.length && HEAVY_SLOT_LOCK.test(bare(unmask(words[i])))) return true;
   }
   return false;
 }

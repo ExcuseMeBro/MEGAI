@@ -1,8 +1,9 @@
 #!/bin/bash
 # End-to-end check of the reviewer timer (megai#1731) with a fake `pi` (MEGAI_REVIEW_PI):
 # 1. a reviewer that answers is reported normally, in one attempt;
-# 2. a hung reviewer (whose descendant also holds its stdout) is stopped after --timeout-min of
-#    awake time, its whole process group included, without a retry;
+# 2. a hung reviewer that printed a ship report, ignores TERM's group and leaves a descendant
+#    holding its stdout is stopped after --timeout-min of awake time, the wrapper does not wait
+#    for that descendant, and the review fails (a timed-out attempt never approves), no retry;
 # 3. the same hung reviewer after a sleep is stopped and gets exactly one fresh attempt, which
 #    answers. Sleep is simulated by a preload that moves the wall clock (Date.now) one hour ahead
 #    of the monotonic clock three seconds in, which is what a sleeping Mac looks like to Node.
@@ -10,7 +11,9 @@
 set -u
 HERE=$(cd "$(dirname "$0")" && pwd)
 R=$HERE/review.mjs
-T=$(mktemp -d); trap 'pkill -P $$ 2>/dev/null; rm -rf "$T"' EXIT
+T=$(mktemp -d)
+cleanup() { [[ -f $T/count.orphans ]] && xargs kill < "$T/count.orphans" 2>/dev/null; rm -rf "$T"; }
+trap cleanup EXIT
 pass=0; failn=0
 ok() { echo "PASS $1"; pass=$((pass+1)); }
 bad() { echo "FAIL $1 :: $2"; failn=$((failn+1)); }
@@ -20,7 +23,10 @@ cat > "$T/pi" <<'PI'
 for a in "$@"; do [[ $a == --list-models ]] && { echo "fake reviewer"; exit 0; }; done
 n=$(( $(cat "$FAKE_COUNT" 2>/dev/null || echo 0) + 1 )); echo $n > "$FAKE_COUNT"
 mode=${FAKE_MODES%%,*}; [[ $n -ge 2 ]] && mode=${FAKE_MODES##*,}
-if [[ $mode == hang ]]; then (exec sleep 600) & echo $! > "$FAKE_COUNT.child"; wait; exit 0; fi
+if [[ $mode == hang ]]; then
+  printf 'Risk: Low\n\n## Change stack\n- a\n\n## Blast radius\n- none\n\n## Findings\n### none\n\nVerdict: ship\n'
+  sleep 600 & echo $! >> "$FAKE_COUNT.orphans"; trap 'exit 0' TERM; wait; exit 0
+fi
 printf 'Risk: Low\n\n## Change stack\n- a\n\n## Blast radius\n- none\n\n## Findings\n### none\n\nVerdict: ship\n'
 PI
 chmod +x "$T/pi"
@@ -35,18 +41,17 @@ echo a > "$D/a.txt"; git -C "$D" add -A; git -C "$D" commit -qm base; git -C "$D
 echo b >> "$D/a.txt"; git -C "$D" commit -qam change
 # Bounded: a review that does not end within 150 s is killed and fails its check.
 review() {
-  rm -f "$T/count" "$T/count.child"; start=$SECONDS
+  rm -f "$T/count"; start=$SECONDS
   (cd "$D" && MEGAI_REVIEW_PI="$T/pi" FAKE_COUNT="$T/count" node "$R" --base base --model fake/reviewer --timeout-min 1 --impact off > "$T/out" 2>&1) & local pid=$!
   ( sleep 150; kill $pid 2>/dev/null ) & local dog=$!
   wait $pid; rc=$?; kill $dog 2>/dev/null; wait $dog 2>/dev/null; took=$((SECONDS-start))
 }
-child_gone() { local c; c=$(cat "$T/count.child" 2>/dev/null) || return 0; ! kill -0 "$c" 2>/dev/null; }
 
 FAKE_MODES=ok,ok review
 [[ $rc == 0 && $(cat "$T/count") == 1 ]] && grep -q 'verdict: ship' "$T/out" && ok "answering reviewer: one attempt, exit 0" || bad "answering reviewer" "rc=$rc $(cat "$T/out")"
 
 FAKE_MODES=hang,ok review
-[[ $rc == 2 && $(cat "$T/count") == 1 && $took -ge 60 && $took -lt 100 ]] && child_gone && ! grep -q 'fresh attempt' "$T/out" && ok "hung reviewer without sleep: group stopped after ${took}s, no retry" || bad "hung reviewer" "rc=$rc took=$took count=$(cat "$T/count") $(cat "$T/out")"
+[[ $rc == 2 && $(cat "$T/count") == 1 && $took -ge 60 && $took -lt 100 ]] && grep -q 'reviewer exited timeout' "$T/out" && ! grep -q 'fresh attempt' "$T/out" && ok "hung reviewer without sleep: stopped after ${took}s, fails despite its ship report, no retry" || bad "hung reviewer" "rc=$rc took=$took count=$(cat "$T/count") $(cat "$T/out")"
 
 NODE_OPTIONS="--import $T/sleep-jump.mjs" FAKE_MODES=hang,ok review
 [[ $rc == 0 && $(cat "$T/count") == 2 && $took -ge 60 && $took -lt 100 ]] && grep -q 'after the Mac slept 6[0-9] min' "$T/out" && grep -q 'verdict: ship' "$T/out" && ok "hung reviewer after a sleep: retried once, report ok after ${took}s" || bad "slept reviewer" "rc=$rc took=$took count=$(cat "$T/count") $(cat "$T/out")"
