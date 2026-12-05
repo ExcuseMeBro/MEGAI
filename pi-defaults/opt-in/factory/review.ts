@@ -227,6 +227,8 @@ export async function runReview(options: RunOptions): Promise<ReviewResult> {
     for (let attempt = 0; attempt < 2; attempt++) {
       const last = await reviewOnce(options, goalPath);
       const line = (prefix: string) => last.out.split('\n').find(text => text.startsWith(prefix))?.slice(prefix.length).trim();
+      // Exit 4: the reviewer timed out, after its own fresh attempt if the Mac slept (megai#1731).
+      if (last.code === 4) throw new FactoryError(`Independent review timed out (${options.config.timeoutMin} min of awake time); candidate retained.`);
       if (last.code !== 0 && last.code !== 3) {
         reason = last.err.split('\n').find(text => text.trim())?.slice(0, 200) ?? `exit ${last.code}`;
         continue;

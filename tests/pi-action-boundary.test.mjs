@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { mkdtempSync, readFileSync, statSync, rmSync } from 'node:fs';
-import { tmpdir } from 'node:os';
+import { homedir, tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
 import { blockReason, classify, createBoundary, safeTelemetry } from '../pi-defaults/extensions/megai-action-boundary/boundary.mjs';
@@ -227,7 +227,9 @@ test('uploading a secret file over the network needs approval; templates, public
 test('a direct lockf on a heavy-job slot lock is blocked and points to the slot helper', async () => {
   for (const command of ['/usr/bin/lockf -k -t 0 ~/.pi/agent/.mac-heavy-test.lock npm test',
     'cd /repo && lockf -k -t 0 "$HOME/.pi/agent/.mac-heavy-test.lock" pytest -q 2>&1 | tail -20',
-    'lockf -k /Users/bro/.pi/agent/.mac-heavy-test.2.lock ./gradlew test',
+    `lockf -k ${homedir()}/.pi/agent/.mac-heavy-test.2.lock ./gradlew test`,
+    'env -u CI lockf ~/.pi/agent/.mac-heavy-test.lock true',
+    'make prep | lockf -k -t 0 ~/.pi/agent/.mac-heavy-test.lock cat',
     'lockf -kn -t 3600 ~/.pi/agent/.mac-heavy-test.3.lock make',
     'lockf -k -t 0 ${HOME}/.pi/agent/.mac-heavy-test.lock make',
     '"/usr/bin/lockf" -k "$HOME/.pi/agent/.mac-heavy-test.lock" true',
@@ -239,8 +241,12 @@ test('a direct lockf on a heavy-job slot lock is blocked and points to the slot 
     'rg -n "lockf -k -t 0 ~/.pi/agent/.mac-heavy-test.lock" docs', 'ls -l ~/.pi/agent/.mac-heavy-test.lock',
     "ssh bro 'lockf -k -t 0 ~/.pi/agent/.mac-heavy-test.lock make'",
     'lockf -k /tmp/mine.lock grep -n ".mac-heavy-test.lock" notes.md', 'lockf -k /tmp/.mac-heavy-test.lock make',
-    'echo lockf ~/.pi/agent/.mac-heavy-test.lock']) {
+    'echo lockf ~/.pi/agent/.mac-heavy-test.lock', 'lockf /tmp/sandbox/.pi/agent/.mac-heavy-test.lock true']) {
     assert.equal(classify(bash(command)).risk, 'normal', command);
+  }
+  // A session stop in the same command keeps its own verdict, in either order.
+  for (const command of ['pkill -f pi; lockf ~/.pi/agent/.mac-heavy-test.lock true', 'lockf ~/.pi/agent/.mac-heavy-test.lock true; pkill -f pi']) {
+    assert.deepEqual(classify(bash(command)), { risk: 'block', category: 'session-stop' }, command);
   }
   // Remote: the lock passes but every other step is still judged.
   assert.deepEqual(classify(bash("ssh worker 'lockf ~/.pi/agent/.mac-heavy-test.lock true; git push origin main'")).risk, 'approval');

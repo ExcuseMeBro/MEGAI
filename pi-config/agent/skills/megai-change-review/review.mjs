@@ -138,10 +138,15 @@ function runReviewer() {
     child.stdout.on('data', d => { if (out.length < 400_000) out += d; });
     child.stderr.on('data', () => { /* drained so the reviewer never blocks on a full pipe */ });
     const clock = awakeClock();
+    let exited = false;
+    let exitCode = null;
+    // A descendant that outlives the reviewer can hold the pipes open; after a timeout, never wait for it.
+    const abandonPipes = () => setTimeout(() => { child.stdout.destroy(); child.stderr.destroy(); finish(exitCode); }, KILL_GRACE_MS).unref();
     const timer = setInterval(() => {
       if (timedOut || clock.tick() < opt.timeoutMin * 60_000) return;
       timedOut = true;
       sleptAtTimeout = clock.sleptMs;   // a sleep during shutdown does not earn a retry
+      if (exited) { abandonPipes(); return; }
       child.kill('SIGTERM');
       setTimeout(() => child.kill('SIGKILL'), KILL_GRACE_MS).unref();
     }, TICK_MS);
@@ -154,10 +159,10 @@ function runReviewer() {
       resolve({ code, out, timedOut, sleptMs: sleptAtTimeout });
     };
     child.on('close', finish);
-    // A descendant that outlives a timed-out reviewer can hold the pipes open; do not wait for it.
     child.on('exit', code => {
-      if (!timedOut) return;
-      setTimeout(() => { child.stdout.destroy(); child.stderr.destroy(); finish(code); }, KILL_GRACE_MS).unref();
+      exited = true;
+      exitCode = code;
+      if (timedOut) abandonPipes();
     });
   });
 }
@@ -169,9 +174,7 @@ while (retryAfterSleep({ ...run, attempt })) {
   run = await runReviewer();
 }
 {
-  // A timed-out attempt never approves, whatever it printed or exited with.
-  const { out } = run;
-  const code = run.timedOut ? 'timeout' : run.code;
+  const { code, out } = run;
   try { rmSync(tree, { recursive: true, force: true }); } catch { /* temp */ }
   const reportPath = join(dir, 'report.md');
   writeFileSync(reportPath, out, { mode: 0o600 });
@@ -181,6 +184,8 @@ while (retryAfterSleep({ ...run, attempt })) {
   console.log(`reviewer: ${opt.model} (fresh session, tools ${READ_ONLY_TOOLS}); base ${base}; head ${head}`);
   console.log(`Risk: ${r.risk ?? '?'}; findings: ${r.findings.length} (${bySev}); verdict: ${r.verdict ?? '?'}`);
   if (packet.checksPresent) console.log(redact(`checks: ${r.checks.pass} pass, ${r.checks.fail} fail, ${r.checks.na} n/a of ${packet.checksExpected}${packet.checksRemoved.length ? `; removed by this change: ${packet.checksRemoved.length}${checks.approved ? ' (approved by Checks-Change)' : ''}` : ''}${r.checks.failed.length ? `; failed: ${r.checks.failed.slice(0, 5).join(' | ')}` : ''}`).text);
+  // Exit 4: the reviewer ran out of time on its last attempt; callers must not start another one.
+  if (run.timedOut) { console.error(`review: reviewer timed out after ${opt.timeoutMin} min of awake time${attempt > 1 ? ' on its fresh attempt after a sleep' : ''}; no verdict.`); process.exit(4); }
   if (code !== 0 || !r.wellFormed) { console.error(`review: reviewer exited ${code}; report ${r.wellFormed ? 'ok' : `malformed (${r.problems.slice(0, 3).join('; ') || 'missing risk, sections or verdict'})`}.`); process.exit(2); }
   if (opt.failOn && atLeast(r.findings, opt.failOn)) process.exit(3);
   // Default answer no: any failed project check blocks the gate, whatever its finding severity.

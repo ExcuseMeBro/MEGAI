@@ -1,5 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import { constants as fsFlags, mkdirSync, lstatSync, openSync, writeSync, closeSync } from 'node:fs';
+import { homedir } from 'node:os';
 import { join } from 'node:path';
 
 // A visible, best-effort Pi tool-call approval boundary, NOT an OS sandbox or a
@@ -128,18 +129,28 @@ function secretUpload(masked, unmask) {
 // `.mac-heavy-test.N.lock`) takes the slot outside megai-task-resources and, with `-t 0`, fails at
 // once while any session holds it. Only a lockf in command position counts (also quoted, as
 // `"/usr/bin/lockf"`), judged by its own lock-file operand; `${HOME}` is kept as one word.
-const HEAVY_SLOT_LOCK = /(?:^|\/)\.pi\/agent\/\.mac-heavy-test(?:\.\d+)?\.lock$/;
+const HOME_DIR = homedir().replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+const HEAVY_SLOT_LOCK = new RegExp(`^(?:~|\\$HOME|${HOME_DIR})/\\.pi/agent/\\.mac-heavy-test(?:\\.\\d+)?\\.lock$`);
 const bare = (word) => word.replace(/["']/g, '');
-const LAUNCHER_WORD = /^(?:[A-Za-z_]\w*=\S*|timeout|env|nohup|exec|command|builtin|time|sudo|nice|-\S+|\d[\w.]*)$/;
+const LAUNCHER = /^(?:env|timeout|nohup|exec|command|builtin|time|sudo|nice|caffeinate)$/;
+// lockf in command position: first word of a pipeline stage, or after a launcher (env, timeout, …)
+// and its options and operands (segments() may already have cut the launcher word, leaving its
+// options first); `echo lockf …` and `grep lockf …` are data.
+function lockfOperand(words, unmask) {
+  const first = bare(unmask(words[0] ?? ''));
+  const isLockf = (word) => /(?:^|\/)lockf$/.test(bare(unmask(word)));
+  const at = isLockf(words[0] ?? '') ? 0 : LAUNCHER.test(first.split('/').pop()) || /^[A-Za-z_]\w*=|^-/.test(first) ? words.findIndex(isLockf) : -1;
+  if (at < 0) return null;
+  let i = at + 1;
+  while (i < words.length && words[i].startsWith('-')) i += /^-[knsw]*t$/.test(words[i]) ? 2 : 1;   // [-knsw] [-t sec]
+  return i < words.length ? bare(unmask(words[i])) : null;
+}
 function heavyLock(masked, unmask) {
   for (const part of segments(masked.replace(/\$\{(\w+)\}/g, '$$$1'))) {
-    const words = part.match(/\S+/g) || [];
-    const at = words.findIndex(word => /(?:^|\/)lockf$/.test(bare(unmask(word))));
-    // Only wrappers, assignments and their options/durations may come before it.
-    if (at < 0 || !words.slice(0, at).every(word => LAUNCHER_WORD.test(word))) continue;
-    let i = at + 1;
-    while (i < words.length && words[i].startsWith('-')) i += /^-[knsw]*t$/.test(words[i]) ? 2 : 1;   // [-knsw] [-t sec]
-    if (i < words.length && HEAVY_SLOT_LOCK.test(bare(unmask(words[i])))) return true;
+    for (const stage of part.split(/\|&?/)) {
+      const operand = lockfOperand(stage.match(/\S+/g) || [], unmask);
+      if (operand && HEAVY_SLOT_LOCK.test(operand)) return true;
+    }
   }
   return false;
 }
@@ -275,8 +286,6 @@ function classifyShell(command, remote, depth) {
   const remotes = split ? [...split.remotes, ...remoteScripts] : remoteScripts;
   let worst = { risk: 'normal', category: 'unclassified' };
   const { masked, inner, unmask } = mask(remote ? local.replace(REMOTE_SUDO, '$1') : local);
-  // A remote host's own slot locks are its business (worker.md), not this Mac's.
-  if (!remote && heavyLock(masked, unmask)) worst = { risk: 'block', category: 'heavy-lock' };
   for (const part of segments(masked)) {
     const raw = unmask(part);
     const approved = STANDING_APPROVED.find(([, ok]) => ok(raw));
@@ -286,6 +295,9 @@ function classifyShell(command, remote, depth) {
   }
   for (const code of inner) worst = worse(worst, classifyShell(code, remote, depth + 1));
   for (const code of remotes) worst = worse(worst, classifyShell(code, true, depth + 1));
+  // A remote host's own slot locks are its business (worker.md), not this Mac's. A session stop
+  // found in the same command keeps its own (block) verdict and reason.
+  if (!remote && worst.risk !== 'block' && heavyLock(masked, unmask)) worst = { risk: 'block', category: 'heavy-lock' };
   return worst;
 }
 

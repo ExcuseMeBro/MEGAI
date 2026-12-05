@@ -3,11 +3,13 @@
 # 1. a reviewer that answers is reported normally, in one attempt;
 # 2. a hung reviewer that printed a ship report, ignores TERM's group and leaves a descendant
 #    holding its stdout is stopped after --timeout-min of awake time, the wrapper does not wait
-#    for that descendant, and the review fails (a timed-out attempt never approves), no retry;
+#    for that descendant, and the review exits 4 (a timed-out attempt never approves), no retry;
+# 2b. a reviewer that prints a ship report and exits at once while a descendant keeps its stdout
+#    open is settled at the deadline instead of waiting for that descendant;
 # 3. the same hung reviewer after a sleep is stopped and gets exactly one fresh attempt, which
 #    answers. Sleep is simulated by a preload that moves the wall clock (Date.now) one hour ahead
 #    of the monotonic clock three seconds in, which is what a sleeping Mac looks like to Node.
-# Takes about 2.5 minutes (two 1-minute timeouts). Run: bash test-sleep.sh
+# Takes about 4 minutes (three 1-minute timeouts). Run: bash test-sleep.sh
 set -u
 HERE=$(cd "$(dirname "$0")" && pwd)
 R=$HERE/review.mjs
@@ -23,6 +25,9 @@ cat > "$T/pi" <<'PI'
 for a in "$@"; do [[ $a == --list-models ]] && { echo "fake reviewer"; exit 0; }; done
 n=$(( $(cat "$FAKE_COUNT" 2>/dev/null || echo 0) + 1 )); echo $n > "$FAKE_COUNT"
 mode=${FAKE_MODES%%,*}; [[ $n -ge 2 ]] && mode=${FAKE_MODES##*,}
+if [[ $mode == leave ]]; then
+  sleep 600 & echo $! >> "$FAKE_COUNT.orphans"; exit 0
+fi
 if [[ $mode == hang ]]; then
   printf 'Risk: Low\n\n## Change stack\n- a\n\n## Blast radius\n- none\n\n## Findings\n### none\n\nVerdict: ship\n'
   sleep 600 & echo $! >> "$FAKE_COUNT.orphans"; trap 'exit 0' TERM; wait; exit 0
@@ -51,7 +56,10 @@ FAKE_MODES=ok,ok review
 [[ $rc == 0 && $(cat "$T/count") == 1 ]] && grep -q 'verdict: ship' "$T/out" && ok "answering reviewer: one attempt, exit 0" || bad "answering reviewer" "rc=$rc $(cat "$T/out")"
 
 FAKE_MODES=hang,ok review
-[[ $rc == 2 && $(cat "$T/count") == 1 && $took -ge 60 && $took -lt 100 ]] && grep -q 'reviewer exited timeout' "$T/out" && ! grep -q 'fresh attempt' "$T/out" && ok "hung reviewer without sleep: stopped after ${took}s, fails despite its ship report, no retry" || bad "hung reviewer" "rc=$rc took=$took count=$(cat "$T/count") $(cat "$T/out")"
+[[ $rc == 4 && $(cat "$T/count") == 1 && $took -ge 60 && $took -lt 100 ]] && grep -q 'reviewer timed out' "$T/out" && ! grep -q 'fresh attempt' "$T/out" && ok "hung reviewer without sleep: stopped after ${took}s, fails despite its ship report, no retry" || bad "hung reviewer" "rc=$rc took=$took count=$(cat "$T/count") $(cat "$T/out")"
+
+FAKE_MODES=leave,ok review
+[[ $rc == 4 && $(cat "$T/count") == 1 && $took -ge 60 && $took -lt 100 ]] && ok "reviewer gone, descendant holding stdout: settled at the deadline after ${took}s" || bad "orphan-held pipe" "rc=$rc took=$took $(cat "$T/out")"
 
 NODE_OPTIONS="--import $T/sleep-jump.mjs" FAKE_MODES=hang,ok review
 [[ $rc == 0 && $(cat "$T/count") == 2 && $took -ge 60 && $took -lt 100 ]] && grep -q 'after the Mac slept 6[0-9] min' "$T/out" && grep -q 'verdict: ship' "$T/out" && ok "hung reviewer after a sleep: retried once, report ok after ${took}s" || bad "slept reviewer" "rc=$rc took=$took count=$(cat "$T/count") $(cat "$T/out")"
