@@ -43,6 +43,9 @@ In every project, run databases, Redis, and RustFS in containers on Kiri when th
 - Before local PostgreSQL-compatible development or exploratory tests read
   `~/.pi/agent/rules/local-postgres.md` (pgrust first, isolated, synthetic data). It never
   replaces a required PostgreSQL gate and is never used for production or existing data.
+- Browser/E2E tests use Flashwright, never stock Playwright: `npm i -D -E
+  @playwright/test@npm:flashwright-test@<exact version>` (imports and `npx playwright` stay).
+  A task touching a project's Playwright suite switches it in the same change.
 
 ## Task boundaries
 
