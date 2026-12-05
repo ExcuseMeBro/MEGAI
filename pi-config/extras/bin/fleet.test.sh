@@ -161,6 +161,12 @@ check "auto + worker down: run exits 3" "$rc" 3
 check "auto + worker down: refusal says run on this Mac" "$(echo "$out" | grep -c 'run it on this Mac')" 1
 check "auto + worker down: answers within 5 s" "$([ "$took" -le 5 ] && echo yes)" yes
 "$WORKER" exec -- true >/dev/null 2>&1; check "auto + worker down: exec exits 3" "$?" 3
+before=$(ssh_calls); (cd "$T/proj" && "$WORKER" run --image busybox --fetch "$(printf 'a\nb')" -- true </dev/null >/dev/null 2>&1); rc=$?
+check "auto: a usage error stays exit 2 with no probe" "$rc $(ssh_calls)" "2 $before"
+printf '#!/bin/sh\nexec sleep 30\n' > "$T/bin/ssh"; rm -f "$FLEET_PROBE_CACHE"
+start=$(date +%s); FLEET_PROBE_TIMEOUT=1 "$WORKER" exec -- true </dev/null >/dev/null 2>&1; rc=$?; took=$(( $(date +%s) - start ))
+check "auto + worker hangs after connect: exit 3 within 5 s" "$rc:$([ "$took" -le 5 ] && echo fast)" 3:fast
+cp "$T/bin/ssh.down" "$T/bin/ssh"; rm -f "$FLEET_PROBE_CACHE"
 "$WORKER" agent start x >/dev/null 2>&1; check "auto + worker down: agent start exits 3" "$?" 3
 check "auto + worker down: get is mac" "$("$FLEET" get)" mac
 check "auto + worker down: status says unreachable" "$("$FLEET" | grep -c 'auto (worker unreachable)')" 1

@@ -9,7 +9,7 @@ Adapted from Matt Pocock's `tdd` (mattpocock/skills, MIT; see `.source`). TDD is
 this skill is what makes that loop produce tests worth keeping. Every section applies on every cycle.
 
 MEGAI fit: the user's autonomy rules apply, so nothing here waits for an answer. Heavy suites run on
-the shared worker (`worker run`) in fleet mode `mac+worker`, otherwise on the Mac under the local heavy-job rules; weakening a test to get green is never allowed (the test guard blocks
+the shared worker (`worker run`) in fleet mode `mac+worker` or `auto`, otherwise on the Mac under the local heavy-job rules; weakening a test to get green is never allowed (the test guard blocks
 it on dev pushes).
 
 When exploring the codebase, read `GLOSSARY.md`, ADRs and `CHECKS.md` if they exist, so test names

@@ -235,7 +235,12 @@ probe_worker() {
      [[ "$state" =~ ^(up|down)$ && "$at" =~ ^[0-9]+$ ]] && [ $((now - at)) -ge 0 ] && [ $((now - at)) -lt "$ttl" ]; then
     [ "$state" = up ]; return
   fi
-  if ssh -o BatchMode=yes -o ConnectTimeout="${FLEET_PROBE_TIMEOUT:-3}" -o ServerAliveInterval=2 -o ServerAliveCountMax=1 "$HOST" true </dev/null >/dev/null 2>&1; then
+  local limit="${FLEET_PROBE_TIMEOUT:-3}"
+  case "$limit" in ''|*[!0-9]*|0) limit=3 ;; esac
+  # Hard deadline for the whole round trip (macOS has no `timeout`): a host that accepts
+  # the connection but never finishes `true` counts as down.
+  if perl -e 'alarm shift; exec @ARGV or exit 127' "$((limit + 2))" \
+     ssh -o BatchMode=yes -o ConnectTimeout="$limit" -o ServerAliveInterval=2 -o ServerAliveCountMax=1 "$HOST" true </dev/null >/dev/null 2>&1; then
     state=up; else state=down; fi
   if mkdir -p "$(dirname "$cache")" 2>/dev/null && tmp=$(mktemp "$cache.XXXXXX" 2>/dev/null); then
     printf '%s %s\n' "$state" "$now" > "$tmp" && mv -f "$tmp" "$cache" || rm -f "$tmp"
@@ -250,18 +255,15 @@ if [ "$cmd" = probe ]; then
   if probe_worker; then echo "worker: $HOST answers"; exit 0; fi
   echo "worker: $HOST does not answer"; exit 1
 fi
-if [ "$FLEET_MODE" = auto ]; then
-  case "$cmd" in
-    run|exec) needs_worker=1 ;;
-    agent) [ "${1:-}" = start ] && needs_worker=1 || needs_worker=0 ;;
-    *) needs_worker=0 ;;
-  esac
-  if [ "$needs_worker" = 1 ] && ! probe_worker; then
-    echo "worker: fleet mode is 'auto' and $HOST does not answer, so this job runs on this Mac." >&2
-    echo "worker: run it on this Mac now (local heavy-job rules apply); exit 3 means fall back." >&2
-    exit 3
-  fi
-fi
+# In auto the probe runs after a command's own validation, right before its first ssh,
+# so a usage error stays exit 2 and costs no round trip.
+auto_gate() {
+  [ "$FLEET_MODE" = auto ] || return 0
+  probe_worker && return 0
+  echo "worker: fleet mode is 'auto' and $HOST does not answer, so this job runs on this Mac." >&2
+  echo "worker: run it on this Mac now (local heavy-job rules apply); exit 3 means fall back." >&2
+  exit 3
+}
 if [ "$FLEET_MODE" = mac ]; then
   case "$cmd" in
     run|exec) blocked="$cmd" ;;
@@ -295,6 +297,7 @@ case "$cmd" in
   exec)
     [ "${1:-}" = "--" ] && shift
     [ $# -gt 0 ] || die "exec needs a command"
+    auto_gate
     remote "$(q "$@")"
     exit $? ;;
   jobs)
@@ -348,6 +351,7 @@ case "$cmd" in
         # The pane keeps a login shell after the agent exits so its last output stays readable.
         inner="$line; echo; echo \"[agent exited: \$?]\"; exec bash -l"
         case "$adir" in "~") rdir='$HOME' ;; "~/"*) rdir="\"\$HOME\"/$(q1 "${adir#\~/}")" ;; *) rdir=$(q1 "$adir") ;; esac
+        auto_gate
         # systemd-run --scope puts a new tmux server under the user manager (lingering), not the ssh session.
         remote "bash -lc $(q1 "set -e; d=$rdir; [ -d \"\$d\" ] || { echo \"worker: no directory \$d on the worker\" >&2; exit 2; }
           if $TM has-session -t =$(q1 "$n") 2>/dev/null; then echo \"worker: agent session $n already exists\" >&2; exit 2; fi
@@ -557,6 +561,7 @@ under_link() {
 
 # Reserve the job dir (exclusive mkdir: a clash fails, never shares another job), then the
 # job dir is ours: remove it if anything fails before the unit owns it.
+auto_gate
 remote "mkdir -p $ROOT_DIR/jobs && mkdir $jobdir" </dev/null || die "could not reserve $jobdir on $HOST"
 stop_on_exit=1
 ship | remote "mkdir $jobdir/src $jobdir/.worker && tar --warning=no-unknown-keyword -xf - -C $jobdir/src"
