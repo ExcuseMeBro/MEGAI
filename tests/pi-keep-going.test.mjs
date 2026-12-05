@@ -59,6 +59,9 @@ test('classifier: finished reports and real blockers are left alone', () => {
   assert.equal(isReservedBlock("Tests are queued: the heavy-test lock is held by another session, I'll deliver when it frees."), false);
   assert.equal(isReservedBlock("Testlar navbatda: umumiy heavy-test lock'ini boshqa sessiya ushlab turibdi."), false);
   assert.ok(isReservedBlock('The heavy-test slot was still busy after a 60 minute wait; the gate is recorded in Brokan.'));
+  assert.ok(isReservedBlock('The heavy-test lock was still held by another session after a 60 minute wait; the gate is recorded in Brokan.'));
+  assert.ok(isReservedBlock("Heavy-test lock 60 daqiqa kutgandan keyin ham band; gate Brokan'da qayd etildi."));
+  assert.equal(classifyFinal('The upload endpoint was busy after 2 minutes, so I retried it. Shall I proceed?', {}), 'ask');
 });
 
 test('nudge text escalates and keeps the reserved boundary', () => {

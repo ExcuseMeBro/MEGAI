@@ -16,7 +16,8 @@ import type { ExtensionAPI } from '@earendil-works/pi-coding-agent';
 export const CUSTOM_TYPE = 'megai-rpc-hold';
 export const NUDGES_IN_A_ROW = 3;
 export const NUDGES_MAX = 120; // 120 waits of 300 s = 10 h
-const RUNNING = new Set(['running', 'queued']);
+// Only a terminal status ends a hold; any other or unknown status keeps the run pending.
+const TERMINAL = new Set(['completed', 'failed', 'cancelled', 'timed out', 'timedout']);
 const DELEGATE_TOOLS = new Set(['acp_delegate', 'acp_delegate_wait', 'acp_delegate_cancel']);
 // Shapes from billion-context 0.1.217 (acp_delegate tools): details = makeResultMeta(run) =
 // { kind: "delegate", agent, runId: "del_<base36>_<rand>", task, status }; the completion
@@ -57,12 +58,12 @@ export function trackToolResult(pending: Pending, event: any): boolean {
   if (!DELEGATE_TOOLS.has(String(event?.toolName ?? ''))) return false;
   const d = event?.details;
   if (d?.kind !== 'delegate' || typeof d.runId !== 'string') return true;
-  if (RUNNING.has(String(d.status))) {
+  if (TERMINAL.has(String(d.status ?? '').toLowerCase())) {
+    pending.delete(d.runId);
+  } else {
     // A sync acp_delegate call (async:false) returns only after the run ended.
     if (event.toolName === 'acp_delegate' && event.input?.async === false) return true;
     pending.set(d.runId, String(d.agent ?? 'delegate'));
-  } else if (d.status) {
-    pending.delete(d.runId);
   }
   return true;
 }

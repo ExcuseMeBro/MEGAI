@@ -71,6 +71,8 @@ test('rpc: a running async delegate continues the run with a visible message unt
     await delegate(s, 'del_a_1', 'running', { runId: 'del_a_1' }, 'acp_delegate_wait');
     assert.equal((await settle(s))?.continue, true, `wait timeout ${i}`);
   }
+  await delegate(s, 'del_a_1', 'pending', { runId: 'del_a_1' }, 'acp_delegate_wait');
+  assert.equal((await settle(s))?.continue, true, 'an unknown status keeps the run pending');
   await delegate(s, 'del_a_1', 'completed', { runId: 'del_a_1' }, 'acp_delegate_wait');
   assert.equal(await settle(s), undefined, 'finished: the run may end');
 });
