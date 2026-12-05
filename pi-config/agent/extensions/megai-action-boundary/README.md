@@ -41,7 +41,7 @@ Claude Code and Codex use the same `classify()` through
 `docs/agent-sync.md`): Claude gets `ask`, Codex (no `ask` support) gets `deny`.
 Broad process stop (`pkill`, `killall`, `launchctl`/`systemctl` stop) is blocked; stopping
 one blocking process by exact numeric PID (`kill <PID>`) is allowed without a prompt.
-A direct `lockf` on a heavy-job slot lock (`~/.pi/agent/.mac-heavy-test.lock`, slot N `.mac-heavy-test.N.lock`) is
+A direct `lockf` on a heavy-job slot lock (`~/.pi/agent/.mac-heavy-test.lock`, slot N `~/.pi/agent/.mac-heavy-test.N.lock`) is
 blocked too (megai#1731): it takes slot 1 outside the slot helper and fails while another
 session holds it. The reason points to `megai-task-resources slot -t 3600 -- CMD`. The same
 lock inside a remote `ssh host '…'` command is the remote host's business and passes.

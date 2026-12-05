@@ -126,15 +126,17 @@ function secretUpload(masked, unmask) {
 
 // A direct lockf on a heavy-job slot lock (`~/.pi/agent/.mac-heavy-test.lock`, slot N:
 // `.mac-heavy-test.N.lock`) takes the slot outside megai-task-resources and, with `-t 0`, fails at
-// once while any session holds it. Only lockf's own lock-file argument is judged, never quoted data.
-const HEAVY_SLOT_LOCK = /(?:^|\/)\.mac-heavy-test(?:[.-][\w-]+)?\.lock$/;
+// once while any session holds it. Only lockf's own lock-file operand is judged (quoted data never
+// is), on the whole local command so `${HOME}` and other expansions stay one word.
+const HEAVY_SLOT_LOCK = /(?:^|\/)\.pi\/agent\/\.mac-heavy-test(?:\.\d+)?\.lock$/;
 function heavyLock(masked, unmask) {
-  const m = /(?:^|[\s(])(?:\/usr\/bin\/)?lockf\s+(.*)$/.exec(masked);
-  if (!m) return false;
-  const args = m[1].match(/\S+/g) || [];
-  let i = 0;
-  while (i < args.length && args[i].startsWith('-')) i += /^-[knsw]*t$/.test(args[i]) ? 2 : 1;   // [-knsw] [-t sec]
-  return i < args.length && HEAVY_SLOT_LOCK.test(unmask(args[i]).replace(/["']/g, ''));
+  for (const m of masked.matchAll(/(?:^|[\s;&|(\x60])(?:\/usr\/bin\/)?lockf\s+([^;&|\n)]*)/g)) {
+    const args = m[1].match(/\S+/g) || [];
+    let i = 0;
+    while (i < args.length && args[i].startsWith('-')) i += /^-[knsw]*t$/.test(args[i]) ? 2 : 1;   // [-knsw] [-t sec]
+    if (i < args.length && HEAVY_SLOT_LOCK.test(unmask(args[i]).replace(/["']/g, ''))) return true;
+  }
+  return false;
 }
 const BLOCKED = new Set(['session-stop', 'heavy-lock']);
 const BLOCK_REASONS = {
@@ -144,7 +146,6 @@ const BLOCK_REASONS = {
 export function blockReason(category) { return BLOCK_REASONS[category] ?? BLOCK_REASONS['session-stop']; }
 
 function dangerous(masked, unmask) {
-  if (heavyLock(masked, unmask)) return { risk: 'block', category: 'heavy-lock' };
   if (rmIsRisky(masked, unmask)) return { risk: 'approval', category: 'destructive-file' };
   if (secretUpload(masked, unmask)) return { risk: 'approval', category: 'secret-exfil' };
   for (const [category, pattern] of DANGEROUS_SHELL) {
@@ -269,12 +270,12 @@ function classifyShell(command, remote, depth) {
   const remotes = split ? [...split.remotes, ...remoteScripts] : remoteScripts;
   let worst = { risk: 'normal', category: 'unclassified' };
   const { masked, inner, unmask } = mask(remote ? local.replace(REMOTE_SUDO, '$1') : local);
+  // A remote host's own slot locks are its business (worker.md), not this Mac's.
+  if (!remote && heavyLock(masked, unmask)) worst = { risk: 'block', category: 'heavy-lock' };
   for (const part of segments(masked)) {
     const raw = unmask(part);
     const approved = STANDING_APPROVED.find(([, ok]) => ok(raw));
     let decision = approved ? { risk: 'normal', category: approved[0] } : dangerous(part, unmask);
-    // The worker's own slot locks are its business (worker.md), not this Mac's.
-    if (remote && decision.category === 'heavy-lock') decision = { risk: 'normal', category: 'remote-heavy-lock' };
     if (remote && REMOTE_ROUTINE.has(decision.category)) decision = { risk: 'normal', category: `remote-${decision.category === 'privilege' ? 'sudo' : 'process-stop'}` };
     worst = worse(worst, decision);
   }

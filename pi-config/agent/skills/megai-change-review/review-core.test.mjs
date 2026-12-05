@@ -67,21 +67,23 @@ test('buildPacket: a long "Not shown" list is charged before the packet limit', 
   assert.ok(p.text.length <= LIMITS.packet && !p.text.includes('[packet cut at its size limit'), `packet ${p.text.length}`);
 });
 
-// megai#1731: a lid-closed Mac slept for hours while reviews ran; the wall-clock timer fired on wake
-// and killed every reviewer (exit 143, no report). Only awake time counts toward the timeout.
-test('awakeClock: a wall-clock jump longer than the sleep gap is sleep, not review time', () => {
-  let t = 1_000_000;
-  const clock = awakeClock({ now: () => t });
-  for (let i = 0; i < 12; i++) { t += 5_000; clock.tick(); }       // 60 s awake
-  t += 7 * 3600_000; clock.tick();                                   // lid closed for 7 h
-  t += 5_000; clock.tick();
-  assert.equal(clock.awakeMs, 70_000);                               // the jump adds one 5 s tick
-  assert.equal(clock.sleptMs, 7 * 3600_000 - 5_000);
-  t -= 60_000; clock.tick();                                         // clock set back: neither
-  assert.equal(clock.awakeMs, 70_000);
+// megai#1731: reviews started before a lid-closed sleep were killed during the night (exit 143, no
+// report) and never retried. Budget = monotonic time; sleep = wall clock running ahead of it.
+test('awakeClock: budget follows the monotonic clock; sleep is the wall clock running ahead of it', () => {
+  let wall = 5_000_000, mono = 1_000;
+  const clock = awakeClock({ wall: () => wall, mono: () => mono });
+  wall += 20_000; mono += 20_000; clock.tick();                      // 20 s awake
+  wall += 7 * 3600_000; mono += 2_000; clock.tick();                 // 7 h asleep, 2 s of it awake
+  assert.equal(clock.awakeMs, 22_000);
+  assert.equal(clock.sleptMs, 7 * 3600_000 - 2_000);
+  wall += 35_000; mono += 35_000; clock.tick();                      // 35 s awake stall: review time
+  assert.equal(clock.awakeMs, 57_000);
+  assert.equal(clock.sleptMs, 7 * 3600_000 - 2_000);
+  wall += 20_000; mono += 0; clock.tick();                           // 20 s sleep: under the gap
+  wall -= 3600_000; mono += 1_000; clock.tick();                     // clock set back: not sleep
+  assert.equal(clock.sleptMs, 7 * 3600_000 - 2_000);
+  assert.equal(clock.awakeMs, 58_000);
   assert.equal(SLEEP_GAP_MS, 30_000);
-  for (let i = 0; i < 10; i++) { t += 35_000; clock.tick(); }       // repeated stalls still advance
-  assert.equal(clock.awakeMs, 120_000);
 });
 
 test('retryAfterSleep: one retry only for a reviewer the timer stopped after the Mac slept', () => {

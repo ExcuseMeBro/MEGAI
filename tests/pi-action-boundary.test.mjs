@@ -229,15 +229,18 @@ test('a direct lockf on a heavy-job slot lock is blocked and points to the slot 
     'cd /repo && lockf -k -t 0 "$HOME/.pi/agent/.mac-heavy-test.lock" pytest -q 2>&1 | tail -20',
     'lockf -k /Users/bro/.pi/agent/.mac-heavy-test.2.lock ./gradlew test',
     'lockf -kn -t 3600 ~/.pi/agent/.mac-heavy-test.3.lock make',
+    'lockf -k -t 0 ${HOME}/.pi/agent/.mac-heavy-test.lock make',
     "bash -c 'lockf -k -t 0 ~/.pi/agent/.mac-heavy-test.lock make test'"]) {
     assert.deepEqual(classify(bash(command)), { risk: 'block', category: 'heavy-lock' }, command);
   }
   for (const command of ['~/.local/bin/megai-task-resources slot -t 3600 -- npm test', 'lockf -k /tmp/my-own.lock make',
     'rg -n "lockf -k -t 0 ~/.pi/agent/.mac-heavy-test.lock" docs', 'ls -l ~/.pi/agent/.mac-heavy-test.lock',
     "ssh bro 'lockf -k -t 0 ~/.pi/agent/.mac-heavy-test.lock make'",
-    'lockf -k /tmp/mine.lock grep -n ".mac-heavy-test.lock" notes.md']) {
+    'lockf -k /tmp/mine.lock grep -n ".mac-heavy-test.lock" notes.md', 'lockf -k /tmp/.mac-heavy-test.lock make']) {
     assert.equal(classify(bash(command)).risk, 'normal', command);
   }
+  // Remote: the lock passes but every other step is still judged.
+  assert.deepEqual(classify(bash("ssh worker 'lockf ~/.pi/agent/.mac-heavy-test.lock true; git push origin main'")).risk, 'approval');
   const denied = await createBoundary({ traceDir: null }).onToolCall(bash('lockf -k -t 0 ~/.pi/agent/.mac-heavy-test.lock npm test'), { hasUI: true, ui: { confirm: async () => true } });
   assert.equal(denied.block, true);
   assert.equal(denied.reason, 'Direct lockf on a heavy-job slot lock blocked: it takes slot 1 outside the slot helper and fails while another session holds it. Run the job as `~/.local/bin/megai-task-resources slot -t 3600 -- CMD [ARGS...]` (it waits for a free slot and rechecks memory); see ~/.pi/agent/rules/local-heavy-jobs.md.');
