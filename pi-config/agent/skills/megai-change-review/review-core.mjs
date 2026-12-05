@@ -390,9 +390,9 @@ export function goChanges(diffU0) {
 
 // Reviewer timeout in awake time (megai#1731). A wall-clock step between ticks longer than
 // SLEEP_GAP_MS means the Mac slept (lid closed): that span is not review time. A step back
-// (clock change) counts as neither.
+// (clock change) counts as neither; a step over the gap still counts one tick as awake.
 export const SLEEP_GAP_MS = 30_000;
-export function awakeClock({ now = Date.now, gapMs = SLEEP_GAP_MS } = {}) {
+export function awakeClock({ now = Date.now, gapMs = SLEEP_GAP_MS, tickMs = 5_000 } = {}) {
   let last = now();
   let awakeMs = 0;
   let sleptMs = 0;
@@ -401,7 +401,9 @@ export function awakeClock({ now = Date.now, gapMs = SLEEP_GAP_MS } = {}) {
       const t = now();
       const step = t - last;
       last = t;
-      if (step > gapMs) sleptMs += step;
+      // A long step still counts one tick as awake, so a stall that is not sleep (swap, App Nap)
+      // cannot stretch the timeout without bound.
+      if (step > gapMs) { sleptMs += step - tickMs; awakeMs += tickMs; }
       else if (step > 0) awakeMs += step;
       return awakeMs;
     },

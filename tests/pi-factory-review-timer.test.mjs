@@ -11,11 +11,11 @@ test('awakeTimeout fires after the awake limit and ignores a sleep-sized clock j
   let fired = 0;
   const timer = awakeTimeout(() => { fired += 1; }, 30_000, { tickMs: 5, gapMs: 30_000, now: () => t });
   t += 10_000; await wait(15);                // 10 s awake
-  t += 3 * 3600_000; await wait(15);          // 3 h asleep: not counted
+  t += 3 * 3600_000; await wait(15);          // 3 h asleep: one 5 ms tick counted
   assert.equal(fired, 0);
   t += 10_000; await wait(15);                // 20 s awake
   assert.equal(fired, 0);
-  t += 10_000; await wait(15);                // 30 s awake: fires
+  t += 9_995; await wait(15);                 // 30 s awake: fires
   assert.equal(fired, 1);
   t += 10_000; await wait(15);                // fires once only
   assert.equal(fired, 1);

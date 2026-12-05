@@ -39,6 +39,7 @@ rm -f "$T/count"; start=$SECONDS
 for _ in $(seq 50); do node_pid=$(pgrep -f "node $R" | head -1); [[ -n $node_pid ]] && break; sleep 0.2; done
 sleep 3; kill -STOP "$node_pid"; sleep 40; kill -CONT "$node_pid"
 wait $runner; rc=$?; took=$((SECONDS-start))
-[[ $rc == 0 && $(cat "$T/count") == 2 ]] && grep -q 'fresh attempt' "$T/out" && grep -q 'verdict: ship' "$T/out" && ok "reviewer frozen 40s (sleep): retried once, report ok after ${took}s" || bad "frozen reviewer" "rc=$rc took=$took count=$(cat "$T/count" 2>/dev/null) $(cat "$T/out")"
+# 3 s + 40 s frozen + 60 s awake: a timer that counted the frozen span would stop it near 60 s.
+[[ $rc == 0 && $(cat "$T/count") == 2 && $took -ge 95 ]] && grep -q 'fresh attempt' "$T/out" && grep -q 'verdict: ship' "$T/out" && ok "reviewer frozen 40s (sleep): retried once, report ok after ${took}s" || bad "frozen reviewer" "rc=$rc took=$took count=$(cat "$T/count" 2>/dev/null) $(cat "$T/out")"
 
 echo "passed $pass, failed $failn"; [[ $failn == 0 ]]

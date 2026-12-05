@@ -252,3 +252,21 @@ test('an ipython cell with a direct heavy-slot lockf is blocked through the same
   assert.equal(d.category, 'heavy-lock');
   assert.equal(gateDecision('r = await bash("~/.local/bin/megai-task-resources slot -t 3600 -- npm test")', classify).risk, 'normal');
 });
+
+test('the Claude/Codex hook denies a direct heavy-slot lockf with the slot hint and stays quiet otherwise', async () => {
+  const { spawnSync } = await import('node:child_process');
+  const { cpSync, mkdirSync } = await import('node:fs');
+  const home = mkdtempSync(join(tmpdir(), 'megai-hook-'));
+  try {
+    mkdirSync(join(home, '.pi/agent/extensions'), { recursive: true });
+    cpSync(new URL('../pi-defaults/extensions/megai-action-boundary', import.meta.url), join(home, '.pi/agent/extensions/megai-action-boundary'), { recursive: true });
+    const hook = new URL('../scripts/agent-hooks/action-boundary.mjs', import.meta.url).pathname;
+    const run = (command, ...args) => spawnSync(process.execPath, [hook, ...args], { input: JSON.stringify({ tool_name: 'Bash', tool_input: { command } }), env: { ...process.env, HOME: home }, encoding: 'utf8' });
+    for (const args of [[], ['--agent', 'codex']]) {
+      const out = JSON.parse(run('lockf -k -t 0 ~/.pi/agent/.mac-heavy-test.lock make', ...args).stdout).hookSpecificOutput;
+      assert.equal(out.permissionDecision, 'deny');
+      assert.match(out.permissionDecisionReason, /megai-task-resources slot -t 3600 --/);
+      assert.equal(run('~/.local/bin/megai-task-resources slot -t 3600 -- make', ...args).stdout, '');
+    }
+  } finally { rmSync(home, { recursive: true, force: true }); }
+});

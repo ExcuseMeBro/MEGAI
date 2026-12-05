@@ -75,11 +75,13 @@ test('awakeClock: a wall-clock jump longer than the sleep gap is sleep, not revi
   for (let i = 0; i < 12; i++) { t += 5_000; clock.tick(); }       // 60 s awake
   t += 7 * 3600_000; clock.tick();                                   // lid closed for 7 h
   t += 5_000; clock.tick();
-  assert.equal(clock.awakeMs, 65_000);
-  assert.equal(clock.sleptMs, 7 * 3600_000);
+  assert.equal(clock.awakeMs, 70_000);                               // the jump adds one 5 s tick
+  assert.equal(clock.sleptMs, 7 * 3600_000 - 5_000);
   t -= 60_000; clock.tick();                                         // clock set back: neither
-  assert.equal(clock.awakeMs, 65_000);
+  assert.equal(clock.awakeMs, 70_000);
   assert.equal(SLEEP_GAP_MS, 30_000);
+  for (let i = 0; i < 10; i++) { t += 35_000; clock.tick(); }       // repeated stalls still advance
+  assert.equal(clock.awakeMs, 120_000);
 });
 
 test('retryAfterSleep: one retry only for a reviewer the timer stopped after the Mac slept', () => {

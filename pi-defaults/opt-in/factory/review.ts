@@ -176,7 +176,7 @@ export function goalText(task: { title?: unknown; description?: unknown }, key: 
 }
 
 /** Runs `fire` once `limitMs` of awake time has passed: a wall-clock step longer than `gapMs`
- *  between ticks is sleep (lid closed) and does not count. Returns the interval to clear. */
+ *  between ticks is sleep (lid closed) and counts as one tick only. Returns the interval to clear. */
 export function awakeTimeout(fire: () => void, limitMs: number, { tickMs = 5_000, gapMs = 30_000, now = Date.now } = {}) {
   let last = now();
   let awake = 0;
@@ -184,7 +184,7 @@ export function awakeTimeout(fire: () => void, limitMs: number, { tickMs = 5_000
     const t = now();
     const step = t - last;
     last = t;
-    if (step > 0 && step <= gapMs) awake += step;
+    if (step > 0) awake += Math.min(step, step > gapMs ? tickMs : step);   // a stall still counts one tick
     if (awake >= limitMs) { clearInterval(timer); fire(); }
   }, tickMs);
   return timer;
