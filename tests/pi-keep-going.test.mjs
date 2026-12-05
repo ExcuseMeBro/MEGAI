@@ -61,6 +61,9 @@ test('classifier: finished reports and real blockers are left alone', () => {
   assert.ok(isReservedBlock('The heavy-test slot was still busy after a 60 minute wait; the gate is recorded in Brokan.'));
   assert.ok(isReservedBlock('The heavy-test lock was still held by another session after a 60 minute wait; the gate is recorded in Brokan.'));
   assert.ok(isReservedBlock("Heavy-test lock 60 daqiqa kutgandan keyin ham band; gate Brokan'da qayd etildi."));
+  assert.ok(isReservedBlock('The heavy-test lock was still busy for 60 minutes; the gate is recorded in Brokan.'));
+  assert.equal(classifyFinal('The heavy-test lock was still busy for 60 minutes; shall I retry?', {}), null);
+  assert.ok(isReservedBlock("Heavy-test lock 60 daqiqa davomida band bo'ldi; gate Brokan'da qayd etildi."));
   assert.equal(classifyFinal('The upload endpoint was busy after 2 minutes, so I retried it. Shall I proceed?', {}), 'ask');
 });
 

@@ -17,8 +17,8 @@
   use `/usr/bin/lockf -k -t 3600 ~/.pi/agent/.mac-heavy-test.lock` followed by the
   foreground test/build command (or its task runner for setup, test and teardown).
   It waits up to an hour for a busy slot inside the turn, so the tool timeout must
-  exceed wait plus run (ipython `bash(..., timeout=None)`; its 600 s default ends
-  the wait early), and never end the turn with the job "queued" (hosts
+  exceed wait plus run (Pi ipython `bash(..., timeout=None)`, Codex `timeout_ms`;
+  a short default timeout ends the wait early), and never end the turn with the job "queued" (hosts
   such as T3 Code show only work inside the current run). Keep the lock file; only
   the running command holds the slot.
 - If the slot is still busy after that wait or the preflight does not pass, do not

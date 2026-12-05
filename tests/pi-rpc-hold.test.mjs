@@ -120,3 +120,35 @@ test('rpc: bounded, yields to other continuations and errors; tui unchanged; set
   await delegate(tui, 'del_t_1', 'running');
   assert.equal(await settle(tui), undefined);
 });
+
+test('rpc: a forced prompt gets the rule appended (sections are not rendered then)', async () => {
+  const s = await load('rpc');
+  const r = await s.h.before_agent_start({ systemPromptOptions: { forceSystemPrompt: 'base', sections: {} }, systemPrompt: 'base' }, s.ctx);
+  assert.match(r.systemPrompt, /^base\n\n<rpc_host>/);
+  assert.match(r.systemPrompt, /lockf -t/);
+});
+
+test('rpc: an earlier request\'s run, errors and unknown ids neither hold nor count as progress', async () => {
+  const s = await load('rpc');
+  await delegate(s, 'del_old_1', 'running');
+  await s.h.agent_settled({}, s.ctx);
+  await delegate(s, 'del_old_1', 'running', { runId: 'del_old_1' }, 'acp_delegate_wait');
+  assert.equal(await settle(s), undefined, 'a wait on an earlier request\'s run does not hold the new one');
+
+  const b = await load('rpc');
+  await delegate(b, 'del_p_1', 'running');
+  const results = [];
+  for (let i = 0; i < 5; i++) {
+    await b.h.tool_result({ toolName: 'acp_delegate_wait', input: { runId: 'del_typo' }, details: { kind: 'delegate' } }, b.ctx);
+    await b.h.tool_result({ toolName: 'acp_delegate_wait', input: { runId: 'del_p_1' }, isError: true, details: { kind: 'delegate', runId: 'del_p_1', status: 'running' } }, b.ctx);
+    results.push((await settle(b))?.continue === true);
+  }
+  assert.deepEqual(results, [true, true, true, false, false], 'failed or unknown waits do not reset the in-row budget');
+});
+
+test('rpc: a recovery notice with the result header releases the run', async () => {
+  const s = await load('rpc');
+  await delegate(s, 'del_r_1', 'running');
+  await s.h.message_end({ message: { role: 'toolResult', content: [{ type: 'text', text: 'other output\n\nRecovery notice:\nDelegate **oracle** (runId `del_r_1`) completed (exit 0)\n\nFull result: /tmp/r.md' }] } }, s.ctx);
+  assert.equal(await settle(s), undefined);
+});

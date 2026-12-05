@@ -10,8 +10,8 @@ import type { ExtensionAPI } from '@earendil-works/pi-coding-agent';
  * - tracks async acp_delegate runs started in the current run from their tool results
  *   (details.kind "delegate", details.runId, details.status);
  * - when the model tries to end the run while one of them still runs, continues the run
- *   with a visible message asking for acp_delegate_wait. Bounded: NUDGES_IN_A_ROW without a
- *   delegate tool call in between, NUDGES_MAX per run. TUI and print modes are unchanged.
+ *   with a visible message asking for acp_delegate_wait. Bounded: NUDGES_IN_A_ROW without
+ *   progress on a pending run in between, NUDGES_MAX per run. TUI and print modes are unchanged.
  */
 export const CUSTOM_TYPE = 'megai-rpc-hold';
 export const NUDGES_IN_A_ROW = 3;
@@ -23,6 +23,9 @@ const DELEGATE_TOOLS = new Set(['acp_delegate', 'acp_delegate_wait', 'acp_delega
 // { kind: "delegate", agent, runId: "del_<base36>_<rand>", task, status }; the completion
 // notice starts "[acp_delegate completed] **<agent>** (runId `<id>`" or "[acp_delegate FAILED".
 const NOTICE = /\[acp_delegate (?:completed|FAILED|cancelled|timed out)[^\n]*?runId `?(del_[\w-]+)/gi;
+// The per-run header of formatRunResult, also used by billion-context's recovery notice:
+// "Delegate **<agent>** (runId `<id>`) completed (exit 0)".
+const RESULT_HEADER = /Delegate \*\*[^*\n]+\*\* \(runId `(del_[\w-]+)`\) (?:completed|failed|cancelled|timed out)/gi;
 
 const DELEGATE_RULE = '- acp_delegate async runs: call acp_delegate_wait({ runId, timeout: 300000 }) and call it again on a wait timeout until the run finishes (this overrides "do not keep waiting"), or acp_delegate_cancel a run you no longer need;';
 
@@ -53,25 +56,31 @@ function textOf(content: unknown): string {
 
 export type Pending = Map<string, string>;
 
-/** Update the pending set from one tool result; true when it was a delegate tool. */
+/**
+ * Update the pending set from one tool result. Returns true only when a run of this request
+ * was started, updated or ended (progress that resets the in-row nudge budget); an error, a
+ * result without a runId or a wait on a run from an earlier request is not progress.
+ */
 export function trackToolResult(pending: Pending, event: any): boolean {
-  if (!DELEGATE_TOOLS.has(String(event?.toolName ?? ''))) return false;
+  const tool = String(event?.toolName ?? '');
+  if (!DELEGATE_TOOLS.has(tool) || event?.isError) return false;
   const d = event?.details;
-  if (d?.kind !== 'delegate' || typeof d.runId !== 'string') return true;
-  if (TERMINAL.has(String(d.status ?? '').toLowerCase())) {
-    pending.delete(d.runId);
-  } else {
-    // A sync acp_delegate call (async:false) returns only after the run ended.
-    if (event.toolName === 'acp_delegate' && event.input?.async === false) return true;
-    pending.set(d.runId, String(d.agent ?? 'delegate'));
-  }
+  if (d?.kind !== 'delegate' || typeof d.runId !== 'string') return false;
+  if (TERMINAL.has(String(d.status ?? '').toLowerCase())) return pending.delete(d.runId);
+  if (pending.has(d.runId)) return true; // still running (e.g. a wait timeout)
+  // Only a new async launch joins the hold; a sync call (async:false) returns after the
+  // run ended, and a wait/cancel on an unknown id belongs to an earlier request.
+  if (tool !== 'acp_delegate' || event.input?.async === false) return false;
+  pending.set(d.runId, String(d.agent ?? 'delegate'));
   return true;
 }
 
 /** Completion notifications injected into the chat end a pending run too. */
 export function trackMessage(pending: Pending, message: any): void {
   if (!pending.size || !message || message.role === 'assistant') return;
-  for (const m of textOf(message.content).matchAll(NOTICE)) pending.delete(m[1]);
+  const text = textOf(message.content);
+  for (const m of text.matchAll(NOTICE)) pending.delete(m[1]);
+  for (const m of text.matchAll(RESULT_HEADER)) pending.delete(m[1]);
 }
 
 export function buildNudge(pending: Pending, round: number): string {
@@ -97,11 +106,15 @@ export default function (pi: ExtensionAPI) {
   });
 
   // Edits sections in place; returning systemPrompt would freeze the prompt (pi-config/CHECKS.md).
+  // When another extension already forced the prompt, sections are no longer rendered, so the
+  // rule is appended to the forced prompt instead.
   pi.on('before_agent_start', async (event: any) => {
     if (!hold || !event) return;
     const opts = (event.systemPromptOptions ??= {});
+    const rule = holdRule(opts.selectedTools);
+    if (opts.forceSystemPrompt !== undefined) return { systemPrompt: `${event.systemPrompt ?? ''}\n\n<rpc_host>\n${rule}\n</rpc_host>` };
     const sections = (opts.sections ??= {});
-    sections.rpc_host = holdRule(opts.selectedTools);
+    sections.rpc_host = rule;
   });
 
   pi.on('tool_result', async (event: any) => {
