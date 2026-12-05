@@ -35,11 +35,12 @@ test('prompt: rpc and MEGAI_RPC_HOLD=1 add the rule; tui, print and =0 do not', 
   const s = await load('rpc');
   const bare = {};
   assert.equal(await s.h.before_agent_start(bare, s.ctx), undefined, 'never returns systemPrompt');
-  assert.match(bare.systemPromptOptions.sections.rpc_host, /lockf -t/, 'missing sections are created in place');
+  assert.match(bare.systemPromptOptions.sections.rpc_host, /megai-task-resources slot -t <seconds> -- CMD/, 'missing sections are created in place');
   const noDelegate = { systemPromptOptions: { sections: {}, selectedTools: ['read', 'ipython'] } };
   await s.h.before_agent_start(noDelegate, s.ctx);
   assert.doesNotMatch(noDelegate.systemPromptOptions.sections.rpc_host, /acp_delegate/, 'no delegate advice without the tool');
-  assert.match(noDelegate.systemPromptOptions.sections.rpc_host, /lockf -t/);
+  assert.match(noDelegate.systemPromptOptions.sections.rpc_host, /megai-task-resources slot -t <seconds> -- CMD/);
+  assert.match(noDelegate.systemPromptOptions.sections.rpc_host, /busy shared lock or slot: wait inside the turn/);
 });
 
 // Captured from a real `pi --mode rpc` run with billion-context 0.1.217 (megai#1686 E2E).
@@ -125,7 +126,7 @@ test('rpc: a forced prompt gets the rule appended (sections are not rendered the
   const s = await load('rpc');
   const r = await s.h.before_agent_start({ systemPromptOptions: { forceSystemPrompt: 'base', sections: {} }, systemPrompt: 'base' }, s.ctx);
   assert.match(r.systemPrompt, /^base\n\n<rpc_host>/);
-  assert.match(r.systemPrompt, /lockf -t/);
+  assert.match(r.systemPrompt, /megai-task-resources slot -t <seconds> -- CMD/);
 });
 
 test('rpc: an earlier request\'s run, errors and unknown ids neither hold nor count as progress', async () => {

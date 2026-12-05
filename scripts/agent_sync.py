@@ -56,8 +56,8 @@ with the `tgrep` CLI through the shell by default, as Pi does:
 (drop `-F` for regex) and `tgrep --no-index --files --glob GLOB PATH` for
 filenames. Never build an index or start `tgrep serve` unless the task asks.
 Use `rg` with the same flags only when tgrep is missing or fails. Shared state stays shared:
-Brokan MCP, `.pi/project.json` project bindings, the heavy-job slot
-`~/.pi/agent/.mac-heavy-test.lock`, and `~/.local/bin/megai-task-resources`.
+Brokan MCP, `.pi/project.json` project bindings, and the heavy-job slots via
+`~/.local/bin/megai-task-resources slot -- CMD`.
 Pi's skills and the `/mdev`, `/prdev`, `/rwbrowser` prompts are installed here
 too.{extra}
 """

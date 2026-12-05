@@ -6,6 +6,8 @@ import importlib.util
 import io
 import json
 import os
+import select
+import signal
 import subprocess
 import sys
 import tempfile
@@ -19,6 +21,339 @@ m = importlib.util.module_from_spec(SPEC)
 SPEC.loader.exec_module(m)
 LABELS = {m.PREFIX + "repo": "a" * 64, m.PREFIX + "task": "test-1", m.PREFIX + "disposable": "true"}
 SHA = "a" * 40
+
+
+class SlotTests(unittest.TestCase):
+    def setUp(self):
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        self.home = Path(temp.name)
+        self.lockdir = self.home / ".pi/agent"
+        self.lockdir.mkdir(parents=True)
+        self.env = {**os.environ, "HOME": str(self.home), "MEGAI_HEAVY_SLOTS": "1"}
+        self.cli = [sys.executable, "-B", str(ROOT / "scripts/task_resources.py"), "slot"]
+
+    def run_slot(self, *args):
+        return subprocess.run([*self.cli, *args], env=self.env, capture_output=True,
+                              text=True, timeout=8, check=False)
+
+    def holder(self, argv, **kwargs):
+        child = subprocess.Popen(argv, env=self.env, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                                 stderr=subprocess.PIPE, text=True, **kwargs)
+        self.addCleanup(self.finish, child)
+        return child
+
+    @staticmethod
+    def finish(child):
+        if child.stdin and not child.stdin.closed:
+            child.stdin.close()
+            child.stdin = None
+        try:
+            stdout, stderr = child.communicate(timeout=8)
+        except subprocess.TimeoutExpired:
+            child.kill()
+            child.communicate(timeout=8)
+            raise
+        return child.returncode, stdout, stderr
+
+    def ready(self, child):
+        self.assertTrue(select.select([child.stdout], [], [], 5)[0], "holder did not start")
+        line = child.stdout.readline()
+        self.assertEqual(line, "ready\n", self.finish(child) if not line else line)
+
+    def start_slot(self):
+        return self.holder([*self.cli, "-t", "6", "--", *self.wait_command()])
+
+    @staticmethod
+    def wait_command():
+        return [sys.executable, "-c", "import sys; print('ready', flush=True); sys.stdin.read(1)"]
+
+    @unittest.skipUnless(sys.platform == "darwin", "uses Apple's lockf(1)")
+    def test_legacy_lockf_excludes_slot_one_in_both_directions(self):
+        lock = str(self.lockdir / ".mac-heavy-test.lock")
+        legacy = ["/usr/bin/lockf", "-k", "-t", "0", lock]
+        holder = self.holder([*legacy, *self.wait_command()])
+        self.ready(holder)
+        marker = self.home / "must-not-exist"
+        result = self.run_slot("-t", "0.25", "--", "/usr/bin/touch", str(marker))
+        self.assertEqual(result.returncode, 75, result.stderr)
+        self.assertIn("busy slots: 1", result.stderr)
+        self.assertFalse(marker.exists())
+        self.assertEqual(self.finish(holder)[0], 0)
+        slot = self.start_slot()
+        self.ready(slot)
+        result = subprocess.run([*legacy, "/usr/bin/true"], capture_output=True, timeout=5, check=False)
+        self.assertEqual(result.returncode, 75, result.stderr)
+        self.assertEqual(self.finish(slot)[0], 0)
+        self.assertTrue(Path(lock).is_file())
+
+    def memory_probes(self):
+        # Replace only the OS I/O seam in the subprocess. The public parser,
+        # deadlines, slot files and flock operations remain under test.
+        self.cli = [sys.executable, "-B", "-c", """
+import os
+import sys
+from pathlib import Path
+sys.path.insert(0, str(Path(sys.argv.pop(1)).parent))
+import task_resources
+
+def run(argv, *, timeout):
+    assert timeout > 0
+    if argv == ["/usr/sbin/sysctl", "-n", "hw.memsize", "vm.swapusage"]:
+        return "1000000\\n" + os.environ["TEST_SWAP"]
+    assert argv == ["/usr/bin/vm_stat"], argv
+    return "Mach Virtual Memory Statistics: (page size of 1000 bytes)\\n" + os.environ["TEST_VM"]
+
+task_resources.run = run
+sys.exit(task_resources.main())
+""", str(ROOT / "scripts/task_resources.py"), "slot"]
+        self.env.update(TEST_SWAP="total = 100.00M used = 80.00M free = 20.00M",
+                        TEST_VM="Pages stored in compressor: 799.")
+
+    @unittest.skipUnless(sys.platform == "darwin", "uses macOS memory probes")
+    def test_default_three_overlap_and_fourth_waits(self):
+        self.memory_probes()
+        self.env.pop("MEGAI_HEAVY_SLOTS")
+        holders = []
+        for _ in range(3):
+            holder = self.start_slot()
+            self.ready(holder)
+            holders.append(holder)
+        result = self.run_slot("-t", "0", "--", "/usr/bin/true")
+        self.assertEqual(result.returncode, 75, result.stderr)
+        self.assertIn("busy slots: 1, 2, 3", result.stderr)
+        waiter = self.start_slot()
+        self.assertFalse(select.select([waiter.stdout], [], [], 0.4)[0])
+        self.assertIsNone(waiter.poll())
+        status, _, stderr = self.finish(holders[1])
+        self.assertEqual(status, 0, stderr)
+        self.assertIn("slot 2/3", stderr)
+        self.ready(waiter)
+        self.assertIn("slot 2/3", self.finish(waiter)[2])
+        for i in (0, 2):
+            self.assertIsNone(holders[i].poll())
+            self.assertIn(f"slot {i + 1}/3", self.finish(holders[i])[2])
+
+    @unittest.skipUnless(sys.platform == "darwin", "uses macOS memory probes")
+    def test_pressure_or_missing_data_limits_admission_to_slot_one(self):
+        self.memory_probes()
+        self.env["MEGAI_HEAVY_SLOTS"] = "3"
+        healthy_vm, healthy_swap = self.env["TEST_VM"], self.env["TEST_SWAP"]
+        for vm, swap in (("Pages stored in compressor: 800.", healthy_swap),
+                         (healthy_vm, "total = 100.00M used = 81.00M free = 19.00M"),
+                         ("", healthy_swap), (healthy_vm, ""),
+                         ("Pages stored in compressor: -1.", healthy_swap),
+                         (healthy_vm, f"total = {'9' * 400}M used = 80M free = 20M")):
+            with self.subTest(vm=vm, swap=swap):
+                self.env.update(TEST_VM=vm, TEST_SWAP=swap)
+                holder = self.start_slot()
+                self.ready(holder)
+                result = self.run_slot("-t", "0.25", "--", "/usr/bin/true")
+                holder_status, _, holder_log = self.finish(holder)
+                self.assertEqual(result.returncode, 75, result.stderr)
+                self.assertIn("busy slots: 1", result.stderr)
+                self.assertEqual(holder_status, 0, holder_log)
+                self.assertIn("slot 1/3", holder_log)
+        self.assertFalse((self.lockdir / ".mac-heavy-test.2.lock").exists())
+
+    @unittest.skipUnless(sys.platform == "darwin", "uses macOS memory probes")
+    def test_slot_count_clamps_to_one_and_six(self):
+        self.memory_probes()
+        for configured, expected in (("0", 1), ("100", 6), ("invalid", 3)):
+            with self.subTest(configured=configured):
+                self.env["MEGAI_HEAVY_SLOTS"] = configured
+                result = self.run_slot("-t", "0", "--", "/usr/bin/true")
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertIn(f"slot 1/{expected}\n", result.stderr)
+
+    def test_forwards_signals_and_releases_lock(self):
+        for sig in (signal.SIGINT, signal.SIGTERM, signal.SIGHUP):
+            with self.subTest(signal=sig):
+                code = ("import signal, time; "
+                        f"signal.signal({int(sig)}, signal.SIG_DFL); "
+                        "print('ready', flush=True); time.sleep(6)")
+                child = self.holder([*self.cli, "-t", "0", "--", sys.executable, "-c", code])
+                self.ready(child)
+                child.send_signal(sig)
+                status, _, stderr = self.finish(child)
+                self.assertEqual(status, 128 + sig, stderr)
+                self.assertEqual(self.run_slot("-t", "0", "--", "/usr/bin/true").returncode, 0)
+
+    def test_cancelled_runner_keeps_slot_until_its_child_stops(self):
+        # The runner exits on TERM; the child explicitly drains stdin before exiting.
+        worker = (
+            "import select, signal, sys; "
+            "signal.signal(signal.SIGTERM, lambda *_: print('draining', flush=True)); "
+            "print('ready', flush=True); "
+            "select.select([sys.stdin], [], [], 6)"
+        )
+        runner = (
+            "import signal, subprocess, sys; "
+            "signal.signal(signal.SIGTERM, signal.SIG_DFL); "
+            "sys.exit(subprocess.call([sys.executable, '-c', sys.argv[1]]))"
+        )
+        job = self.holder([*self.cli, "-t", "0", "--", sys.executable, "-c", runner, worker])
+        self.ready(job)
+        job.send_signal(signal.SIGTERM)
+        self.assertTrue(select.select([job.stdout], [], [], 3)[0], "TERM did not reach the child")
+        self.assertEqual(job.stdout.readline(), "draining\n")
+        result = self.run_slot("-t", "0", "--", "/usr/bin/true")
+        self.assertEqual(result.returncode, 75, result.stderr)
+        code, _, stderr = self.finish(job)
+        self.assertEqual(code, 128 + signal.SIGTERM, stderr)
+        self.assertEqual(self.run_slot("-t", "0", "--", "/usr/bin/true").returncode, 0)
+
+    @unittest.skipUnless(sys.platform == "darwin", "uses launchd to reap the orphaned job")
+    def test_hard_host_timeout_drains_isolated_job(self):
+        self.assert_isolated_job_drains(signal.SIGKILL)
+
+    @unittest.skipUnless(sys.platform == "darwin", "uses launchd to reap the orphaned job")
+    def test_cancelled_runner_waits_for_isolated_worker(self):
+        self.assert_isolated_job_drains(signal.SIGTERM)
+
+    def assert_isolated_job_drains(self, signum):
+        worker = "import select, sys; select.select([sys.stdin], [], [], 6)"
+        launcher = (
+            "import subprocess, sys; "
+            "worker = subprocess.Popen([sys.executable, '-c', sys.argv[1]], "
+            "start_new_session=True, stdout=subprocess.DEVNULL); print(worker.pid, flush=True)"
+        )
+        runner = (
+            "import select, signal, subprocess, sys; "
+            "cancelled = []; "
+            "signal.signal(signal.SIGTERM, lambda sig, _: cancelled.append(sig)); "
+            "pid = subprocess.check_output([sys.executable, '-c', sys.argv[1], sys.argv[2]], text=True); "
+            "assert subprocess.check_output(['/bin/ps', '-o', 'ppid=', '-p', pid.strip()], text=True).strip() == '1'; "
+            "queue = select.kqueue(); "
+            "exit_event = select.kevent(int(pid), filter=select.KQ_FILTER_PROC, "
+            "flags=select.KQ_EV_ADD, fflags=select.KQ_NOTE_EXIT); "
+            "queue.control([exit_event], 0, 0); print('ready', flush=True); "
+            "assert queue.control(None, 1, 7); sys.exit(128 + cancelled[0] if cancelled else 0)"
+        )
+        job = self.holder([*self.cli, "-t", "0", "--", sys.executable, "-c", runner, launcher, worker],
+                          start_new_session=True)
+        self.ready(job)
+        os.killpg(job.pid, signum)
+        if signum == signal.SIGKILL:
+            self.assertEqual(job.wait(timeout=3), -signum)
+        contender = self.run_slot("-t", "0.35", "--", "/usr/bin/true")
+        self.assertEqual(contender.returncode, 75, contender.stderr)
+        expected = -signum if signum == signal.SIGKILL else 128 + signum
+        status, _, log = self.finish(job)
+        self.assertEqual(status, expected, log)
+        self.assertEqual(self.run_slot("-t", "3", "--", "/usr/bin/true").returncode, 0)
+
+    @unittest.skipUnless(sys.platform == "darwin", "uses launchd to reap the orphaned job")
+    def test_runner_error_keeps_slot_while_same_group_child_finishes(self):
+        worker = "import select, sys; print('ready', flush=True); select.select([sys.stdin], [], [], 6)"
+        runner = (
+            "import subprocess, sys; "
+            "subprocess.Popen([sys.executable, '-c', sys.argv[1]]); sys.exit(37)"
+        )
+        job = self.holder([*self.cli, "-t", "0", "--", sys.executable, "-c", runner, worker])
+        self.ready(job)
+        contender = self.run_slot("-t", "0.35", "--", "/usr/bin/true")
+        self.assertEqual(contender.returncode, 75, contender.stderr)
+        code, _, log = self.finish(job)
+        self.assertEqual(code, 37, log)
+        self.assertEqual(self.run_slot("-t", "3", "--", "/usr/bin/true").returncode, 0)
+
+    def test_incomplete_zram_data_blocks_extra_slots(self):
+        (self.home / "meminfo").write_text("MemTotal: 1024 kB\nSwapTotal: 0 kB\nSwapFree: 0 kB\n")
+        zram = self.home / "zram0"
+        zram.mkdir()
+        (zram / "mm_stat").write_text("123 40\n")
+        with patch.object(m, "memory_platform", return_value="linux"), \
+             patch.object(m, "MEMINFO", self.home / "meminfo"), patch.object(m, "SYS_BLOCK", self.home):
+            self.assertFalse(m.extra_slots_allowed(float("inf")))
+            (zram / "mm_stat").write_text("123 40 47\n")
+            self.assertTrue(m.extra_slots_allowed(float("inf")))
+        with patch.object(m, "memory_platform", return_value="linux"), \
+             patch.object(m, "MEMINFO", self.home / "meminfo"), \
+             patch.object(m, "SYS_BLOCK", self.home / "missing-sys-block"):
+            self.assertFalse(m.extra_slots_allowed(float("inf")))
+
+    def test_slot_stays_held_when_group_signal_is_denied(self):
+        protected = self.home / "protected"
+        protected.touch()
+        cli = [sys.executable, "-B", "-c", """
+import errno
+import os
+import sys
+from pathlib import Path
+sys.path.insert(0, str(Path(sys.argv.pop(1)).parent))
+from task_resources import main
+protected = Path(sys.argv.pop(1))
+real_killpg = os.killpg
+notified = False
+
+def killpg(pgid, signum):
+    global notified
+    if signum == 0 and protected.exists():
+        if not notified:
+            print('ready', flush=True)
+            notified = True
+        raise PermissionError(errno.EPERM, 'test: group exists under other credentials')
+    real_killpg(pgid, signum)
+
+os.killpg = killpg
+sys.exit(main())
+""", str(ROOT / "scripts/task_resources.py"), str(protected), "slot"]
+        holder = self.holder([*cli, "-t", "0", "--", "/usr/bin/true"])
+        try:
+            self.ready(holder)
+            result = self.run_slot("-t", "0.35", "--", "/usr/bin/true")
+            self.assertEqual(result.returncode, 75, result.stderr)
+        finally:
+            protected.unlink()
+        code, _, log = self.finish(holder)
+        self.assertEqual(code, 0, log)
+        self.assertEqual(self.run_slot("-t", "3", "--", "/usr/bin/true").returncode, 0)
+
+    def test_timeout_with_backpressured_diagnostics(self):
+        read_fd, write_fd = os.pipe()
+        with os.fdopen(read_fd, "rb"), os.fdopen(write_fd, "wb") as pipe:
+            os.set_blocking(pipe.fileno(), False)
+            for chunk in (b"x" * 4096, b"x"):
+                try:
+                    while True:
+                        os.write(pipe.fileno(), chunk)
+                except BlockingIOError:
+                    pass
+            os.set_blocking(pipe.fileno(), True)
+            holder = self.start_slot()
+            self.ready(holder)
+            marker = self.home / "too-late"
+            # Simulate a competing writer consuming the space after select()
+            # reported readiness, before the diagnostic actually writes.
+            ready_poll = [sys.executable, "-B", "-c", """
+import sys
+from pathlib import Path
+sys.path.insert(0, str(Path(sys.argv.pop(1)).parent))
+import task_resources
+
+task_resources.select.select = lambda _r, writable, _e, _t: ([], writable, [])
+sys.exit(task_resources.main())
+""", str(ROOT / "scripts/task_resources.py"), "slot"]
+            with subprocess.Popen([*ready_poll, "-t", "0.25", "--", "/usr/bin/touch", str(marker)],
+                                  env=self.env, stderr=pipe) as job:
+                pipe.close()
+                try:
+                    self.assertEqual(job.wait(timeout=2), 75)
+                except subprocess.TimeoutExpired:
+                    job.kill()
+                    raise
+                self.assertFalse(marker.exists())
+
+    def test_exit_and_stdio(self):
+        result = self.run_slot("-t", "0", "--", sys.executable, "-c",
+                               "import sys; print(sys.argv[1]); print('err', file=sys.stderr); sys.exit(37)",
+                               "literal; --flag")
+        self.assertEqual(result.returncode, 37, result.stderr)
+        self.assertEqual(result.stdout, "literal; --flag\n")
+        self.assertIn("slot 1", result.stderr)
+        self.assertIn("err\n", result.stderr)
+        self.assertTrue((self.lockdir / ".mac-heavy-test.lock").is_file())
 
 
 class FakeDocker:
@@ -212,7 +547,21 @@ class LifecycleTests(unittest.TestCase):
             stale = home / ".claude/CLAUDE.md"
             stale.parent.mkdir(parents=True)
             stale.write_text("# Claude\n\n" + installer.BEGIN + "\nold\n" + installer.END + "\n\ntail\n")
-            changed = installer.install(home=home, repo=repo)
+            helper = home / ".local/bin/megai-task-resources"
+            helper.parent.mkdir(parents=True)
+            helper.write_text("old helper\n")
+            replace = os.replace
+
+            def publish(staged, target):
+                self.assertEqual(target, helper)
+                self.assertEqual(helper.read_text(), "old helper\n")
+                self.assertEqual(staged.read_bytes(), installer.HELPER.read_bytes())
+                self.assertTrue(os.access(staged, os.X_OK))
+                replace(staged, target)
+
+            with patch.object(installer.os, "replace", side_effect=publish) as publication:
+                changed = installer.install(home=home, repo=repo)
+            publication.assert_called_once()
             self.assertIn(str(stale), changed)
             self.assertIn(installer.policy_block(), stale.read_text())
             self.assertTrue(stale.read_text().endswith("tail\n"))

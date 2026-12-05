@@ -1,12 +1,15 @@
 #!/usr/bin/env python3
-"""Explicit local, label-scoped Docker/process/cache cleanup after verified delivery."""
+"""Local resource inspection, heavy-job slots and verified task cleanup."""
 import argparse
 import datetime
+import errno
 import fcntl
 import hashlib
 import json
+import math
 import os
 import re
+import select
 import shutil
 import signal
 import stat
@@ -33,12 +36,12 @@ class Refused(RuntimeError):
     pass
 
 
-def run(argv, env=None):
-    result = subprocess.run(argv, text=True, capture_output=True, timeout=90, env=env,
+def run(argv, env=None, *, timeout=90):
+    result = subprocess.run(argv, text=True, capture_output=True, timeout=timeout, env=env,
                             check=False)
     if result.returncode:
         # Avoid echoing subprocess output (container metadata may contain secrets).
-        raise Refused(f"Command failed ({result.returncode}): {argv[0]} {argv[1]}")
+        raise Refused(f"Command failed ({result.returncode}): {' '.join(argv[:2])}")
     return result.stdout.strip()
 
 
@@ -499,25 +502,34 @@ def parse_size(text):
 
 
 def swap_usage():
-    values = {"total_bytes": 0, "used_bytes": 0, "free_bytes": 0}
-    for key, size in re.findall(r"(\w+)\s*=\s*([\d.]+[KMG])", system_value("vm.swapusage")):
+    return {**dict.fromkeys(("total_bytes", "used_bytes", "free_bytes"), 0),
+            **parse_swap_usage(system_value("vm.swapusage"))}
+
+
+def parse_swap_usage(text):
+    values = {}
+    for key, size in re.findall(r"(\w+)\s*=\s*([\d.]+[KMG])", text):
         if key.lower() in {"total", "used", "free"}:
             values[key.lower() + "_bytes"] = parse_size(size)
     return values
 
 
 def vm_stat():
-    values, page = {}, 4096
-    for line in run(["vm_stat"]).splitlines():
+    return parse_vm_stat(run(["vm_stat"]))
+
+
+def parse_vm_stat(text, *, default_page=4096):
+    values, page = {}, default_page
+    for line in text.splitlines():
         if "page size of" in line:
             match = re.search(r"page size of (\d+)", line)
             if match:
                 page = int(match.group(1))
             continue
         key, _, rest = line.partition(":")
-        digits = re.findall(r"\d+", rest)
-        if key.strip() and digits:
-            values[key.strip()] = int(digits[0]) * page
+        number = re.fullmatch(r"\s*(\d+)\.?\s*", rest)
+        if key.strip() and number and page:
+            values[key.strip()] = int(number[1]) * page
     return values
 
 
@@ -536,20 +548,28 @@ def meminfo():
     return values
 
 
-def zram_usage():
+def zram_usage(*, require_data=False):
     """Linux analogue of the macOS compressor: data held in zram devices."""
     stored = occupied = 0
-    for stat_file in sorted(SYS_BLOCK.glob("zram*/mm_stat")):
+    devices = (p for p in SYS_BLOCK.iterdir() if p.name.startswith("zram")) if require_data else SYS_BLOCK.glob("zram*")
+    for device in sorted(devices):
+        stat_file = device / "mm_stat"
+        if not require_data and not stat_file.is_file():
+            continue
         fields = stat_file.read_text().split()
         if len(fields) >= 3 and all(field.isdigit() for field in fields[:3]):
             stored += int(fields[0])
             occupied += int(fields[2])
+        elif require_data:
+            raise Refused(f"Incomplete Linux zram data: {stat_file}")
     return stored, occupied
 
 
-def linux_memory():
+def linux_memory(*, require_data=False):
     info = meminfo()
-    stored, occupied = zram_usage()
+    if require_data and not {"MemTotal", "SwapTotal", "SwapFree"} <= info.keys():
+        raise Refused("Incomplete Linux memory data")
+    stored, occupied = zram_usage(require_data=require_data)
     swap_total = info.get("SwapTotal", 0)
     swap_free = info.get("SwapFree", 0)
     return {
@@ -1154,8 +1174,225 @@ def disk_report(home=None, kiri_image=None, var_root=None):
     return report
 
 
+def try_heavy_lock(path):
+    fd = os.open(path, os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW | os.O_NONBLOCK, 0o600)
+    try:
+        info = os.fstat(fd)
+        if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1:
+            raise Refused(f"Not a regular, single-link heavy-job lock: {path}")
+        # Darwin lockf(1) uses BSD flock via O_EXLOCK, not POSIX record locks.
+        try:
+            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except OSError as exc:
+            if exc.errno not in (errno.EACCES, errno.EAGAIN, errno.EWOULDBLOCK):
+                raise
+        else:
+            return fd
+    except BaseException:
+        os.close(fd)
+        raise
+    os.close(fd)
+    return None
+
+
+def heavy_slot_count():
+    try:
+        return max(1, min(6, int(os.environ.get("MEGAI_HEAVY_SLOTS", "3"))))
+    except ValueError:
+        return 3
+
+
+def extra_slots_allowed(deadline):
+    def probe(*argv):
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            raise Refused("No time for memory preflight")
+        return run(list(argv), timeout=remaining)
+
+    try:
+        if memory_platform() == "linux":
+            memory = linux_memory(require_data=True)
+            total, compressor = memory["total_bytes"], memory["compressor_bytes"]
+            swap = memory["swap"]
+        else:
+            capacity, usage = probe("/usr/sbin/sysctl", "-n", "hw.memsize", "vm.swapusage").split("\n", 1)
+            total, swap = int(capacity), parse_swap_usage(usage)
+            compressor = parse_vm_stat(probe("/usr/bin/vm_stat"), default_page=None)["Pages stored in compressor"]
+        return (total > 0 and compressor * 5 < total * 4
+                and swap["used_bytes"] * 5 <= swap["total_bytes"] * 4)
+    except (Refused, OSError, ValueError, OverflowError, KeyError, subprocess.TimeoutExpired):
+        return False
+
+
+def signal_job(pgid, signum):
+    try:
+        os.killpg(pgid, signum)
+    except ProcessLookupError:
+        return False
+    except PermissionError:
+        # Denied cancellation is not permission to admit another job. The
+        # kernel still reports an existing group; wait for it to disappear.
+        return True
+    return True
+
+
+SLOT_SIGNALS = (signal.SIGINT, signal.SIGTERM, signal.SIGHUP)
+
+
+def slot_notice(message):
+    # Readiness alone is not a bound: another writer can fill the pipe
+    # between the poll and write. Bound the reporter without changing flags
+    # on the descriptor shared with the shell and foreground command.
+    try:
+        fd = sys.stderr.fileno()
+        if select.select([], [fd], [], 0)[1]:
+            subprocess.run(["/usr/bin/printf", "%s\n", message], stdin=subprocess.DEVNULL,
+                           stdout=fd, stderr=subprocess.DEVNULL, timeout=0.05, check=False)
+    except (OSError, ValueError, subprocess.TimeoutExpired):
+        pass
+
+
+def watch_slot_job(command, previous_mask):
+    child = None
+    cancelled = None
+
+    def forward(signum, _frame):
+        nonlocal cancelled
+        cancelled = cancelled or signum
+        if child is not None:
+            signal_job(child.pid, signum)
+
+    for sig in SLOT_SIGNALS:
+        signal.signal(sig, forward)
+    signal.pthread_sigmask(signal.SIG_SETMASK, previous_mask)
+    if cancelled is not None:
+        return 128 + cancelled
+    child = subprocess.Popen(command, start_new_session=True)
+    if cancelled is not None:
+        signal_job(child.pid, cancelled)
+    # The guardian owns the lease independently. Do not kill a foreground
+    # runner when its launcher disappears: the runner may still be waiting on
+    # workers in other sessions, including workers already reparented to PID 1.
+    # Killing the runner would destroy that supervision and release too early.
+    status = child.wait()
+    while signal_job(child.pid, 0):
+        time.sleep(0.05)
+    return status if status >= 0 else 128 - status
+
+
+def run_in_heavy_slot(command, timeout):
+    count = heavy_slot_count()
+    lock_dir = Path.home() / ".pi/agent"
+    lock_dir.mkdir(parents=True, exist_ok=True)
+    deadline = time.monotonic() + timeout
+    guardian = None
+    interrupted = None
+
+    def forward(signum, _frame):
+        nonlocal interrupted
+        interrupted = interrupted or signum
+        if guardian is not None:
+            try:
+                os.kill(guardian, signum)
+            except ProcessLookupError:
+                pass
+
+    handlers = {sig: signal.signal(sig, forward) for sig in SLOT_SIGNALS}
+    try:
+        busy, restricted = set(), False
+        while interrupted is None:
+            if timeout and time.monotonic() >= deadline:
+                break
+            for slot in range(1, count + 1):
+                if interrupted is not None:
+                    return 128 + interrupted
+                if timeout and time.monotonic() >= deadline:
+                    break
+                if slot == 2:
+                    probe_deadline = time.monotonic() + 0.25
+                    if timeout:
+                        probe_deadline = min(probe_deadline, deadline)
+                    restricted = not extra_slots_allowed(probe_deadline)
+                    if restricted:
+                        busy.intersection_update({1})
+                        break
+                    if timeout and time.monotonic() >= deadline:
+                        break
+                suffix = "" if slot == 1 else f".{slot}"
+                fd = try_heavy_lock(lock_dir / f".mac-heavy-test{suffix}.lock")
+                if fd is None:
+                    busy.add(slot)
+                    continue
+                busy.discard(slot)
+                try:
+                    if interrupted is not None:
+                        return 128 + interrupted
+                    if timeout and time.monotonic() >= deadline:
+                        break
+                    # Block signals until the guardian has its handlers and the
+                    # launcher knows which PID to forward to.
+                    mask = signal.pthread_sigmask(signal.SIG_BLOCK, SLOT_SIGNALS)
+                    try:
+                        if interrupted is not None:
+                            return 128 + interrupted
+                        if timeout and time.monotonic() >= deadline:
+                            break
+                        guardian = os.fork()
+                        if guardian == 0:
+                            try:
+                                os.setsid()
+                                slot_notice(f"megai-task-resources: slot {slot}/{count}")
+                                status = watch_slot_job(command, mask)
+                            except (OSError, ValueError) as exc:
+                                slot_notice(f"Refused: {exc}")
+                                status = 2
+                            os._exit(status)
+                    finally:
+                        signal.pthread_sigmask(signal.SIG_SETMASK, mask)
+                    _, status = os.waitpid(guardian, 0)
+                    guardian = None
+                    result = os.waitstatus_to_exitcode(status)
+                    return result if result >= 0 else 128 - result
+                finally:
+                    os.close(fd)
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                break
+            time.sleep(min(0.25, remaining))
+        if interrupted is not None:
+            return 128 + interrupted
+        note = "; memory preflight restricted admission to slot 1" if restricted else ""
+        busy_slots = ", ".join(map(str, sorted(busy))) or "none"
+        slot_notice(f"megai-task-resources: timed out; busy slots: {busy_slots}{note}")
+        return 75
+    finally:
+        for sig, handler in handlers.items():
+            signal.signal(sig, handler)
+
+
+def slot_cli(argv):
+    parser = argparse.ArgumentParser(prog="megai-task-resources slot", usage="%(prog)s [-t SECONDS] -- CMD [ARGS...]")
+    parser.add_argument("-t", type=float, default=3600, metavar="SECONDS", help="maximum wait (default: 3600)")
+    boundary = argv.index("--") if "--" in argv else len(argv)
+    args = parser.parse_args(argv[:boundary])
+    command = argv[boundary + 1:]
+    if not command:
+        parser.error("expected -- CMD [ARGS...]")
+    if not math.isfinite(args.t) or args.t < 0:
+        parser.error("-t must be finite and nonnegative")
+    try:
+        return run_in_heavy_slot(command, args.t)
+    except (Refused, OSError, ValueError) as exc:
+        print(f"Refused: {exc}", file=sys.stderr)
+        return 2
+
+
 def main(argv=None):
+    argv = sys.argv[1:] if argv is None else argv
+    if argv[:1] == ["slot"]:
+        return slot_cli(argv[1:])
     parser = argparse.ArgumentParser(description=__doc__)
+    parser.epilog = "For heavy-job slots: %(prog)s slot --help"
     parser.add_argument("action", choices=("labels", "cleanup", "sweep", "caches", "mem",
                                           "disk"))
     parser.add_argument("--repo", type=Path, default=Path.cwd())

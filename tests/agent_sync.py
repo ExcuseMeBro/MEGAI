@@ -116,7 +116,8 @@ class AgentSyncTest(unittest.TestCase):
         shutil.rmtree(self.tmp)
 
     def run_sync(self, *args, path=None):
-        env = {**os.environ, "HOME": str(self.home), "PATH": path or f"{self.bin}:/usr/bin:/bin"}
+        env = {**os.environ, "HOME": str(self.home), "PATH": path or f"{self.bin}:/usr/bin:/bin",
+               "PYTHONDONTWRITEBYTECODE": "1"}
         done = subprocess.run([sys.executable, str(SYNC), *args], env=env, capture_output=True, text=True,
                               timeout=60, check=False)
         self.assertEqual(done.returncode, 0, done.stderr)
@@ -141,6 +142,7 @@ class AgentSyncTest(unittest.TestCase):
         claude_md = (h / ".claude/CLAUDE.md").read_text()
         self.assertIn("# Shared MEGAI rules (Claude Code)", claude_md)
         self.assertIn("Pi rules.", claude_md)
+        self.assertIn("megai-task-resources slot -- CMD", claude_md)
         self.assertIn("Keep going.", claude_md)
         self.assertEqual(claude_md.count(BEGIN), 1)
         self.assertIn("# Shared MEGAI rules (Codex)", (h / ".codex/AGENTS.md").read_text())

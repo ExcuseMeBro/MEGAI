@@ -17,8 +17,8 @@
   parallel up to `$WORKER_CPUS` (for example `pytest -n "$WORKER_CPUS"` when
   xdist is already a project dependency, `go test -p`, `make -j`, Gradle
   `--parallel --max-workers=$WORKER_CPUS`, a JVM `-Xmx` up to 12g). The Mac's
-  `-Xmx 3g`, `--max-workers=2` and one-heavy-job bounds apply to the Mac, not
-  to worker jobs. Run independent heavy gates as separate concurrent
+  `-Xmx 3g`, `--max-workers=2` and heavy-job slot limits do not apply to worker
+  jobs. Run independent heavy gates as separate concurrent
   `worker run` jobs rather than one after another, and reuse dependency
   caches with `--cache`. Pass `--cpus`/`--memory` only to cap a job.
 - Repeated gates: pass `--once` with `--ref SHA` for a suite or gate. When that exact

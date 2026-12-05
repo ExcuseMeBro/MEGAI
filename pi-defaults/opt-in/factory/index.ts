@@ -149,7 +149,7 @@ function prepInstruction(task: string, branch: string, returned = false, limit?:
     'If the task is dependent on another task, already actively owned, not an independent Git change in this repository, or needs approval, report the blocker and stop. Do not start a subagent.',
     'Only update this task to doing before edits if needed. Never move it to review or done. Implement, test, run the scoped security review and required acceptance, and commit a clean candidate on the assigned branch.',
     'This worker is preparation only. Do not change or switch branches, create a worktree, merge to dev or main, push, publish or deploy. A separate, serial Factory turn handles all delivery.',
-    'Use the shared heavy-test lock and isolated resources required by AGENTS.md. If the required gate cannot run, leave the worktree intact and report the blocker; do not claim success.',
+    'Use the shared heavy-job slots and isolated resources required by AGENTS.md. If the required gate cannot run, leave the worktree intact and report the blocker; do not claim success.',
     'Only after the candidate is committed and the required checks pass, end your answer with FACTORY_READY on its own line. Otherwise end with FACTORY_PAUSE.',
   ].join('\n');
 }

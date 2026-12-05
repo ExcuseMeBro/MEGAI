@@ -11,8 +11,8 @@ with the `tgrep` CLI through the shell by default, as Pi does:
 (drop `-F` for regex) and `tgrep --no-index --files --glob GLOB PATH` for
 filenames. Never build an index or start `tgrep serve` unless the task asks.
 Use `rg` with the same flags only when tgrep is missing or fails. Shared state stays shared:
-Brokan MCP, `.pi/project.json` project bindings, the heavy-job slot
-`~/.pi/agent/.mac-heavy-test.lock`, and `~/.local/bin/megai-task-resources`.
+Brokan MCP, `.pi/project.json` project bindings, and the heavy-job slots via
+`~/.local/bin/megai-task-resources slot -- CMD`.
 Pi's skills and the `/mdev`, `/prdev`, `/rwbrowser` prompts are installed here
 too.
 
@@ -236,9 +236,9 @@ is never full-suite evidence. Never auto-install it or edit unrelated projects.
   `~/.pi/agent/rules/local-heavy-jobs.md`. Its `megai-task-resources mem` thresholds
   replace the defaults under Memory and process bounds; unavailable memory data means
   defer. The job runs in the foreground under
-  `/usr/bin/lockf -k -t 3600 ~/.pi/agent/.mac-heavy-test.lock` (waits up to an hour for
+  `~/.local/bin/megai-task-resources slot -t 3600 -- CMD [ARGS...]` (waits up to an hour for
   a busy slot inside the turn; raise the shell tool timeout above wait plus run, e.g.
-  `timeout_ms` of at least 3600000 plus the run); keep the lock file. Never end the turn with the job "queued": hosts such as T3 Code show
+  `timeout_ms` of at least 3600000 plus the run); keep the lock files. Never end the turn with the job "queued": hosts such as T3 Code show
   only work inside the current run.
 - Slot still busy after that wait, or failed preflight: do not poll or retry unchanged.
   Record the exact pending gate in Brokan without moving it to `review`. No reduced
@@ -321,7 +321,7 @@ Leftovers from finished or interrupted sessions are reclaimed only with the same
 
 ## Memory and process bounds
 
-Host RAM is shared, not per-task. These bounds cover processes on this Mac; `worker run` jobs follow the worker limits in Shared worker PC. Before any build, emulator, container stack or browser run, check `~/.local/bin/megai-task-resources mem` and skip or defer heavy work while swap is above half of its total or the compressor exceeds a fifth of RAM. Bound every process you start: JVM `-Xmx` at most 3g with `--no-daemon --max-workers=2`, emulators with `-memory 2048` and AVD `hw.ramSize` at or below 2048, one heavy job at a time. Stop your own dev server, emulator, file watcher and container stack before delivery and before an unrelated heavy job; another session's are not yours to stop. Start long-lived processes only through the task runner that will stop them; never leave a `nohup`/`setsid`/background process behind after a turn, and never hoist a process into the background just to avoid a timeout. `sweep --idle-servers --apply` stops only dev servers older than `--min-idle-hours` (default 8) with zero established clients; emulators, IDEs, Docker VMs and other sessions' JVM daemons are reported by `mem`, never auto-stopped.
+Host RAM is shared, not per-task. These bounds cover processes on this Mac; `worker run` jobs follow the worker limits in Shared worker PC. Before any build, emulator, container stack or browser run, check `~/.local/bin/megai-task-resources mem` and skip or defer heavy work while swap is above half of its total or the compressor exceeds a fifth of RAM. Bound every process you start: JVM `-Xmx` at most 3g with `--no-daemon --max-workers=2`, emulators with `-memory 2048` and AVD `hw.ramSize` at or below 2048, at most N heavy jobs via `megai-task-resources slot` (default 3; shared `MEGAI_HEAVY_SLOTS` clamped to 1–6). Stop your own dev server, emulator, file watcher and container stack before delivery and before an unrelated heavy job; another session's are not yours to stop. Start long-lived processes only through the task runner that will stop them; never leave a `nohup`/`setsid`/background process behind after a turn, and never hoist a process into the background just to avoid a timeout. `sweep --idle-servers --apply` stops only dev servers older than `--min-idle-hours` (default 8) with zero established clients; emulators, IDEs, Docker VMs and other sessions' JVM daemons are reported by `mem`, never auto-stopped.
 
 Never run global Docker/volume/cache prune after a task, remove persistent/shared volumes, stop unrelated containers/JVMs, or truncate/reset Kiri's disk. Shared BuildKit uses GC (this Mac: 8 GiB target, 300s idle), not per-task prune; keep the Kiri 64 GiB disk ceiling. For isolated Gradle checks use `--no-daemon --max-workers=2` and bounded JVM memory; don't rewrite global settings or kill other sessions' daemons. Details: MEGAI `docs/task-resources.md`. Preserve provider/model/thinking settings.
 <!-- megai:task-resources:end -->

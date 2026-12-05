@@ -13,9 +13,18 @@ It copies the helper to `~/.local/bin`, makes it executable, and replaces the
 `megai:task-resources` block in `pi-defaults/AGENTS.md`, `~/.pi/agent/AGENTS.md`,
 `~/.codex/AGENTS.md` and `~/.claude/CLAUDE.md` with the exact bytes of
 `docs/task-resources-policy.md`; it is idempotent and refuses a policy file whose
-markers are missing. Instructions are shared in
-`docs/task-resources-policy.md`. They apply to new task resources; existing
-unlabelled resources are deliberately not adopted or deleted.
+markers are missing. For an existing Mac, also refresh the slot guidance in
+`~/.pi/agent/AGENTS.md`, `~/.pi/agent/rules/local-heavy-jobs.md` and the RPC hold
+extension from `pi-config/agent/`, preserving local overrides, then run
+`python3 scripts/install_agent_sync.py --sync` to regenerate Claude/Codex rules.
+Keep the existing lock files. Run bounded foreground jobs; do not daemonize.
+The slot guardian forwards INT/TERM/HUP to the command's process group and keeps
+the lease until the group drains, even if the launcher is killed. A runner that
+starts workers outside its group must handle cancellation and wait for those
+workers to stop before exiting. `-t` bounds admission, not how long the job runs.
+On Linux, use an init that reaps orphaned workers; the lease stays held while the
+kernel reports a live group, even if it contains only unreaped zombies.
+Unlabelled resources are not adopted or deleted.
 
 ## Allocate, verify delivery, release
 

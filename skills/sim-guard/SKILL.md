@@ -36,7 +36,7 @@ shows it. If a feature is missing, commit a simslim profile as `.simslim.json` i
    don't boot anything.
 2. **Hard cap of 2 booted sims machine-wide** (`SIM_CAP`), and no boot when Mac free memory is under 25%. When
    blocked, wait, reuse a pool sim you already hold, or ask the user. Never boot a third. Heavy builds still follow
-   the "one heavy job on this Mac" rule.
+   the shared `megai-task-resources slot` rule.
 3. **Use the pool, never create sims.** `sim-guard acquire [--project DIR]` boots a free pool sim and prints
    `ACQUIRED <udid> <lease-token>`. Keep both. Pass the UDID everywhere: `xcodebuild -destination id=<udid>`, `npx expo run:ios --device <udid>`, simulator MCP tools.
    Never `simctl create`, clone or `simctl erase` a sim for a task (erase can drop the slim profile). Acquire is

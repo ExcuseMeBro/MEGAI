@@ -13,14 +13,14 @@
   total swap (`swap.used_bytes * 5 > swap.total_bytes * 4`). These local
   thresholds replace the defaults under Memory and process bounds; use the
   reported bytes, not the helper's generic pressure warnings. If memory
-  data is unavailable, defer. After the preflight passes,
-  use `/usr/bin/lockf -k -t 3600 ~/.pi/agent/.mac-heavy-test.lock` followed by the
-  foreground test/build command (or its task runner for setup, test and teardown).
-  It waits up to an hour for a busy slot inside the turn, so the tool timeout must
-  exceed wait plus run (Pi ipython `bash(..., timeout=None)`, Codex `timeout_ms`;
-  a short default timeout ends the wait early), and never end the turn with the job "queued" (hosts
-  such as T3 Code show only work inside the current run). Keep the lock file; only
-  the running command holds the slot.
+  data is unavailable, defer. After preflight, run the bounded job or its task runner
+  in the foreground: `~/.local/bin/megai-task-resources slot -t 3600 -- CMD [ARGS...]`.
+  The helper rechecks memory for slots 2–N. Keep workers in the foreground job's
+  group, or have their runner handle cancellation and wait for them to stop.
+  Legacy `/usr/bin/lockf -k` still occupies slot 1; keep all lock files.
+  Set the tool timeout above the slot wait plus run (Pi ipython `bash(..., timeout=None)`,
+  Codex `timeout_ms`); never end the turn with the job "queued". Exit 75 means no slot
+  was obtained before the deadline if the helper printed a timeout.
 - If the slot is still busy after that wait or the preflight does not pass, do not
   poll or retry unchanged. Keep the candidate, finish lightweight checks and diff review, and
   record the exact pending gate in Brokan without moving it to `review`. In fleet

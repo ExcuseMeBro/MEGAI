@@ -1,0 +1,9 @@
+# Checks
+
+- `/usr/bin/python3 -B tests/agent_sync.py AgentSyncTest.test_check_writes_nothing` passes on macOS without Python bytecode in the temporary home (source: megai#1692)
+- `/usr/bin/python3 -B tests/task_resources.py SlotTests.test_cancelled_runner_keeps_slot_until_its_child_stops` passes: TERM reaches the runner child and its slot remains held while the child drains (source: megai#1692)
+- `/usr/bin/python3 -B tests/task_resources.py SlotTests.test_hard_host_timeout_drains_isolated_job` passes on macOS: a host SIGKILL does not release the slot before the isolated job has stopped (source: megai#1692)
+- `/usr/bin/python3 -B tests/task_resources.py SlotTests.test_runner_error_keeps_slot_while_same_group_child_finishes` passes on macOS: runner exit 37 does not release the slot before its worker stops (source: megai#1692)
+- The isolated-job SIGKILL regression verifies the worker was reparented to PID 1 before killing the host launcher; the foreground runner must still hold the slot until the worker exits (source: megai#1692)
+- `/usr/bin/python3 -B tests/task_resources.py SlotTests.test_cancelled_runner_waits_for_isolated_worker` passes: a runner supervising a separate session handles TERM and holds the slot through worker exit (source: megai#1692)
+- `/usr/bin/python3 -B tests/task_resources.py SlotTests.test_slot_stays_held_when_group_signal_is_denied` passes: a kernel permission denial does not release a live group's slot (source: megai#1692)

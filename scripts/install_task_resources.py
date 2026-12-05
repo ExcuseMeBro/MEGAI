@@ -1,7 +1,9 @@
 #!/usr/bin/env python3
 """Install the task-resource helper and sync its policy block to agent configs."""
+import os
 import stat
 import sys
+import tempfile
 from pathlib import Path
 
 BEGIN = "<!-- megai:task-resources:begin -->"
@@ -48,8 +50,16 @@ def install(home=None, repo=None):
     block = policy_block(repo / "docs/task-resources-policy.md")
     installed = home / ".local/bin/megai-task-resources"
     installed.parent.mkdir(parents=True, exist_ok=True)
-    installed.write_bytes(HELPER.read_bytes())
-    installed.chmod(installed.stat().st_mode | stat.S_IEXEC | stat.S_IXGRP | stat.S_IXOTH)
+    with tempfile.NamedTemporaryFile(dir=installed.parent, delete=False) as staged:
+        temp = Path(staged.name)
+        try:
+            staged.write(HELPER.read_bytes())
+            staged.close()
+            mode = stat.S_IMODE(installed.stat().st_mode) if installed.exists() else 0o644
+            temp.chmod(mode | stat.S_IEXEC | stat.S_IXGRP | stat.S_IXOTH)
+            os.replace(temp, installed)
+        finally:
+            temp.unlink(missing_ok=True)
     changed = [str(installed)]
     for target in (repo / "pi-defaults/AGENTS.md", *(home / name for name in TARGETS)):
         if sync_block(target, block):

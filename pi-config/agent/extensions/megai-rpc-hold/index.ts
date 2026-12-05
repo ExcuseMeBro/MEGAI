@@ -36,7 +36,7 @@ export function holdRule(tools: unknown): string {
     'This host shows only work done inside the current run; a turn started later by a notification is invisible to the user.',
     'So never end the turn while work you started for this request is still running:',
     ...(delegates ? [DELEGATE_RULE] : []),
-    '- a busy shared lock or slot (e.g. the heavy-test lock): wait for it inside the turn with a blocking command (lockf -t <seconds>, with a tool timeout above wait plus run) instead of ending the turn with "queued";',
+    '- a busy shared lock or slot: wait inside the turn (heavy jobs: megai-task-resources slot -t <seconds> -- CMD; tool timeout above wait plus run) instead of ending the turn with "queued";',
     'End the turn only with the finished result, a reserved blocker, or a long-lived server you say you left running.',
   ].join('\n');
 }
