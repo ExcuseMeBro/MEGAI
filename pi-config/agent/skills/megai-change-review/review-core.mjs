@@ -387,3 +387,27 @@ export function goChanges(diffU0) {
   }
   return out;
 }
+
+// Reviewer timeout in awake time (megai#1731). A wall-clock step between ticks longer than
+// SLEEP_GAP_MS means the Mac slept (lid closed): that span is not review time. A step back
+// (clock change) counts as neither.
+export const SLEEP_GAP_MS = 30_000;
+export function awakeClock({ now = Date.now, gapMs = SLEEP_GAP_MS } = {}) {
+  let last = now();
+  let awakeMs = 0;
+  let sleptMs = 0;
+  return {
+    tick() {
+      const t = now();
+      const step = t - last;
+      last = t;
+      if (step > gapMs) sleptMs += step;
+      else if (step > 0) awakeMs += step;
+      return awakeMs;
+    },
+    get awakeMs() { return awakeMs; },
+    get sleptMs() { return sleptMs; },
+  };
+}
+// After sleep the reviewer's model connection is often dead; one fresh attempt, never a loop.
+export const retryAfterSleep = ({ timedOut, sleptMs, attempt }) => timedOut && sleptMs > 0 && attempt === 1;

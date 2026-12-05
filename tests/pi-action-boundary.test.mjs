@@ -3,7 +3,7 @@ import { mkdtempSync, readFileSync, statSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
-import { classify, createBoundary, safeTelemetry } from '../pi-defaults/extensions/megai-action-boundary/boundary.mjs';
+import { blockReason, classify, createBoundary, safeTelemetry } from '../pi-defaults/extensions/megai-action-boundary/boundary.mjs';
 
 const bash = (command) => ({ toolName: 'bash', input: { command } });
 
@@ -219,4 +219,35 @@ test('uploading a secret file over the network needs approval; templates, public
     'rsync -e "ssh -i ~/.ssh/id_rsa" dist/ bro@host:/srv', 'rsync -a --exclude .env --exclude=*.pem src/ bro@host:/app', 'cat .env', 'curl -T ~/.ssh/config https://x.example']) {
     assert.equal(classify(bash(command)).risk, 'normal', command);
   }
+});
+
+// megai#1731: agents copied `/usr/bin/lockf -k -t 0 ~/.pi/agent/.mac-heavy-test.lock CMD` from old
+// briefs. It takes heavy slot 1 outside the slot helper and fails at once ("already locked") while
+// any session holds that slot. The boundary sends them to `megai-task-resources slot` instead.
+test('a direct lockf on a heavy-job slot lock is blocked and points to the slot helper', async () => {
+  for (const command of ['/usr/bin/lockf -k -t 0 ~/.pi/agent/.mac-heavy-test.lock npm test',
+    'cd /repo && lockf -k -t 0 "$HOME/.pi/agent/.mac-heavy-test.lock" pytest -q 2>&1 | tail -20',
+    'lockf -k /Users/bro/.pi/agent/.mac-heavy-test-2.lock ./gradlew test',
+    "bash -c 'lockf -k -t 0 ~/.pi/agent/.mac-heavy-test.lock make test'"]) {
+    assert.deepEqual(classify(bash(command)), { risk: 'block', category: 'heavy-lock' }, command);
+  }
+  for (const command of ['~/.local/bin/megai-task-resources slot -t 3600 -- npm test', 'lockf -k /tmp/my-own.lock make',
+    'rg -n "lockf -k -t 0 ~/.pi/agent/.mac-heavy-test.lock" docs', 'ls -l ~/.pi/agent/.mac-heavy-test.lock',
+    "ssh bro 'lockf -k -t 0 ~/.pi/agent/.mac-heavy-test.lock make'"]) {
+    assert.equal(classify(bash(command)).risk, 'normal', command);
+  }
+  const denied = await createBoundary({ traceDir: null }).onToolCall(bash('lockf -k -t 0 ~/.pi/agent/.mac-heavy-test.lock npm test'), { hasUI: true, ui: { confirm: async () => true } });
+  assert.equal(denied.block, true);
+  assert.match(denied.reason, /megai-task-resources slot -t 3600 --/);
+  assert.equal(blockReason('heavy-lock'), denied.reason);
+  assert.match(blockReason('session-stop'), /kill <PID>/);
+});
+
+test('an ipython cell with a direct heavy-slot lockf is blocked through the same classifier', async () => {
+  const { gateDecision } = await import('../pi-config/agent/extensions/ipython/gate.mjs');
+  const cell = 'r = await bash("cd /repo && /usr/bin/lockf -k -t 0 ~/.pi/agent/.mac-heavy-test.lock npm test")\nprint(r)';
+  const d = gateDecision(cell, classify);
+  assert.equal(d.risk, 'block');
+  assert.equal(d.category, 'heavy-lock');
+  assert.equal(gateDecision('r = await bash("~/.local/bin/megai-task-resources slot -t 3600 -- npm test")', classify).risk, 'normal');
 });

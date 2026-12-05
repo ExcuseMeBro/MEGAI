@@ -60,9 +60,11 @@ const event = eventOf(input);
 if (!event) process.exit(0);
 
 let verdict;
+let blockReason;
 try {
-  const { classify } = await import(pathToFileURL(BOUNDARY).href);
-  verdict = classify(event);
+  const boundary = await import(pathToFileURL(BOUNDARY).href);
+  verdict = boundary.classify(event);
+  blockReason = boundary.blockReason;
 } catch (error) {
   const why = `MEGAI action boundary unavailable (${String(error?.code ?? error?.name ?? 'error')}); this call is not checked.`;
   if (agent === 'codex') decide('deny', `${why} Ask the user to run it, or reinstall Pi's megai-action-boundary.`);
@@ -70,6 +72,7 @@ try {
 }
 
 if (verdict.risk === 'block') {
+  if (verdict.category === 'heavy-lock' && typeof blockReason === 'function') decide('deny', `MEGAI action boundary: ${blockReason(verdict.category)}`);
   decide('deny', 'MEGAI action boundary: broad process stop blocked (pkill/killall/launchctl/systemctl can stop every session, including this one). Stop only the exact blocking process with `kill <PID>`; do not retry this call.');
 }
 if (verdict.risk === 'approval') {

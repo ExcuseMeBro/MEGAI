@@ -12,7 +12,7 @@ import { chmodSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync,
 import { homedir, tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { DEFAULT_MODEL, LIMITS, READ_ONLY_TOOLS, REVIEWER_SYSTEM, atLeast, buildPacket, goChanges, modelListed, parseReport, redact, securityContextsFor, validModel, validRef } from './review-core.mjs';
+import { DEFAULT_MODEL, LIMITS, READ_ONLY_TOOLS, REVIEWER_SYSTEM, atLeast, awakeClock, buildPacket, goChanges, modelListed, parseReport, redact, retryAfterSleep, securityContextsFor, validModel, validRef } from './review-core.mjs';
 
 const fail = msg => { console.error(`review: ${msg}`); process.exit(2); };
 const args = process.argv.slice(2);
@@ -123,14 +123,37 @@ try { listing = execFileSync(pi, [...isolation, '--list-models', opt.model.split
 catch { fail(`\`${pi} --list-models\` failed`); }
 if (!modelListed(listing, opt.model)) fail(`model ${opt.model} is not an exact entry in \`${pi} --list-models\``);
 const piArgs = ['-p', '--no-session', ...isolation, '--tools', READ_ONLY_TOOLS, '--model', opt.model, `@${packetPath}`, 'Review this change now, in the required format.'];
-const child = spawn(pi, piArgs, { cwd: tree, env, stdio: ['ignore', 'pipe', 'pipe'] });
-let out = '', err = '';
-child.stdout.on('data', d => { if (out.length < 400_000) out += d; });
-child.stderr.on('data', d => { if (err.length < 4000) err += d; });
-const timer = setTimeout(() => child.kill('SIGTERM'), opt.timeoutMin * 60_000);
-child.on('error', e => fail(`cannot start ${pi}: ${e.message}`));
-child.on('close', code => {
-  clearTimeout(timer);
+// Timeout counts awake time only, so a lid-closed sleep does not kill the reviewer on wake; a
+// reviewer the timer stopped after a sleep gets one fresh attempt (megai#1731).
+const TICK_MS = 5_000;
+const KILL_GRACE_MS = 15_000;
+function runReviewer() {
+  return new Promise(resolve => {
+    const child = spawn(pi, piArgs, { cwd: tree, env, stdio: ['ignore', 'pipe', 'pipe'] });
+    let out = '';
+    let timedOut = false;
+    child.stdout.on('data', d => { if (out.length < 400_000) out += d; });
+    child.stderr.on('data', () => { /* drained so the reviewer never blocks on a full pipe */ });
+    const clock = awakeClock();
+    const timer = setInterval(() => {
+      if (timedOut || clock.tick() < opt.timeoutMin * 60_000) return;
+      timedOut = true;
+      child.kill('SIGTERM');
+      setTimeout(() => child.kill('SIGKILL'), KILL_GRACE_MS).unref();
+    }, TICK_MS);
+    child.on('error', e => fail(`cannot start ${pi}: ${e.message}`));
+    child.on('close', code => { clearInterval(timer); clock.tick(); resolve({ code, out, timedOut, sleptMs: clock.sleptMs }); });
+  });
+}
+let attempt = 1;
+let run = await runReviewer();
+while (retryAfterSleep({ ...run, attempt })) {
+  console.log(`reviewer: stopped by the timeout after the Mac slept ${Math.round(run.sleptMs / 60_000)} min; starting one fresh attempt`);
+  attempt += 1;
+  run = await runReviewer();
+}
+{
+  const { code, out } = run;
   try { rmSync(tree, { recursive: true, force: true }); } catch { /* temp */ }
   const reportPath = join(dir, 'report.md');
   writeFileSync(reportPath, out, { mode: 0o600 });
@@ -154,7 +177,7 @@ child.on('close', code => {
   }
   if (opt.failOn && packet.securityIncomplete) { console.error('review: an approved SECURITY_CONTEXT.md was omitted, cut or unreadable; the policy check is unverified.'); process.exit(2); }
   process.exit(0);
-});
+}
 
 // Impact: megai-blast (blast/, Go + golang.org/x/tools) maps changed Go functions to the routes, mains and
 // package inits that reach them, as data for the reviewer. Informational: any failure becomes a one-line

@@ -1,7 +1,7 @@
 // node --test review-core.test.mjs — the pure parts of the Impact wiring.
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { LIMITS, buildPacket, goChanges } from './review-core.mjs';
+import { LIMITS, SLEEP_GAP_MS, awakeClock, buildPacket, goChanges, retryAfterSleep } from './review-core.mjs';
 
 const hdr = (f, from = `a/${f}`, to = `b/${f}`) => `diff --git a/${f} b/${f}\n--- ${from}\n+++ ${to}\n`;
 
@@ -65,4 +65,26 @@ test('buildPacket: a long "Not shown" list is charged before the packet limit', 
     security: [{ path: 'SECURITY_CONTEXT.md', base: words(16_000), fork: words(16_000), head: words(16_000) }],
     impact: { text: 'y '.repeat(LIMITS.impact / 2) } });
   assert.ok(p.text.length <= LIMITS.packet && !p.text.includes('[packet cut at its size limit'), `packet ${p.text.length}`);
+});
+
+// megai#1731: a lid-closed Mac slept for hours while reviews ran; the wall-clock timer fired on wake
+// and killed every reviewer (exit 143, no report). Only awake time counts toward the timeout.
+test('awakeClock: a wall-clock jump longer than the sleep gap is sleep, not review time', () => {
+  let t = 1_000_000;
+  const clock = awakeClock({ now: () => t });
+  for (let i = 0; i < 12; i++) { t += 5_000; clock.tick(); }       // 60 s awake
+  t += 7 * 3600_000; clock.tick();                                   // lid closed for 7 h
+  t += 5_000; clock.tick();
+  assert.equal(clock.awakeMs, 65_000);
+  assert.equal(clock.sleptMs, 7 * 3600_000);
+  t -= 60_000; clock.tick();                                         // clock set back: neither
+  assert.equal(clock.awakeMs, 65_000);
+  assert.equal(SLEEP_GAP_MS, 30_000);
+});
+
+test('retryAfterSleep: one retry only for a reviewer the timer stopped after the Mac slept', () => {
+  assert.equal(retryAfterSleep({ timedOut: true, sleptMs: 3600_000, attempt: 1 }), true);
+  assert.equal(retryAfterSleep({ timedOut: true, sleptMs: 3600_000, attempt: 2 }), false);
+  assert.equal(retryAfterSleep({ timedOut: true, sleptMs: 0, attempt: 1 }), false);
+  assert.equal(retryAfterSleep({ timedOut: false, sleptMs: 3600_000, attempt: 1 }), false);
 });

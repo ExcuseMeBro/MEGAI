@@ -422,10 +422,12 @@ export default function (pi: ExtensionAPI) {
 	// fail closed, the same way the boundary treats a decision it cannot make.
 	let classify: ((e: unknown) => { risk: string; category: string }) | undefined;
 	let classifyError: string | undefined;
+	let blockReasonFor: ((category: string) => string) | undefined;
 	const classifyReady = existsSync(join(BOUNDARY_DIR, "boundary.mjs"))
 		? import(pathToFileURL(join(BOUNDARY_DIR, "boundary.mjs")).href).then(
 				(m) => {
 					classify = m.classify;
+					if (typeof m.blockReason === "function") blockReasonFor = m.blockReason;
 					if (typeof classify !== "function") classifyError = "boundary.mjs has no classify()";
 				},
 				(e) => {
@@ -503,7 +505,9 @@ export default function (pi: ExtensionAPI) {
 		const d = gateDecision(code, classify);
 		if (d.risk === "normal") return;
 		if (d.risk === "block") {
-			return { block: true, reason: `Broad process stop blocked (${d.category}): ${d.commands.join(" | ").slice(0, 300)}. Stop only the exact blocking process with kill <PID>; do not retry.` };
+			const commands = d.commands.join(" | ").slice(0, 300);
+			if (blockReasonFor) return { block: true, reason: `${blockReasonFor(d.category)} (${d.category}: ${commands})` };
+			return { block: true, reason: `Broad process stop blocked (${d.category}): ${commands}. Stop only the exact blocking process with kill <PID>; do not retry.` };
 		}
 		const subject = d.commands.join("\n").slice(0, 1024);
 		let approved = false;

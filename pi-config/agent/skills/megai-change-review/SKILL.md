@@ -66,7 +66,7 @@ files are left out), with up to 10 shortest paths each. The packet gets `## Impa
 CGO_ENABLED=0`, `GOMEMLIMIT=1GiB`, 90 s). Any failure (no toolchain, build or load error, changed packages that do not
 type-check, timeout) becomes one line `Impact: unavailable (<reason>)` and the review continues. The binary is cached as
 `~/.cache/megai/megai-blast-<source hash>` and built on first use from the local module cache; the MEGAI `pi` install
-step prebuilds it. `--impact off` skips it. Tests: `node --test review-core.test.mjs`, `(cd blast && go test ./...)`, `bash test-impact.sh`. Known limits: reflection and calls the call graph cannot see are missed;
+step prebuilds it. `--impact off` skips it. Tests: `node --test review-core.test.mjs`, `(cd blast && go test ./...)`, `bash test-impact.sh`, `bash test-sleep.sh` (reviewer timer). `--timeout-min` (default 15) counts awake time only, so a lid-closed sleep does not stop the reviewer; one stopped by the timeout after a sleep gets one fresh attempt. Known limits: reflection and calls the call graph cannot see are missed;
 callbacks passed through one shared function are filtered per argument, but an interface call such as `err.Error()`
 still links to every implementation, so a path can be infeasible (1 of 10 sampled on backend-v2).
 

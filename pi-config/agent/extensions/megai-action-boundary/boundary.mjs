@@ -124,11 +124,25 @@ function secretUpload(masked, unmask) {
   return SECRET_FILE.test(unmask(masked).replace(/(?:^|\s)(?:-i\s*|--exclude[=\s]|--exclude-from[=\s])\S+|IdentityFile[=\s]\S+/g, ' '));
 }
 
+// A direct lockf on a heavy-job slot lock (`~/.pi/agent/.mac-heavy-test[-N].lock`) takes slot 1
+// outside megai-task-resources and, with `-t 0`, fails at once while any session holds it.
+const HEAVY_SLOT_LOCK = /\.mac-heavy-test[\w-]*\.lock\b/;
+function heavyLock(masked, unmask) {
+  return /(?:^|[\s(])(?:\/usr\/bin\/)?lockf\s/.test(masked) && HEAVY_SLOT_LOCK.test(unmask(masked));
+}
+const BLOCKED = new Set(['session-stop', 'heavy-lock']);
+const BLOCK_REASONS = {
+  'heavy-lock': 'Direct lockf on a heavy-job slot lock blocked: it takes slot 1 outside the slot helper and fails while another session holds it. Run the job as `~/.local/bin/megai-task-resources slot -t 3600 -- CMD [ARGS...]` (it waits for a free slot and rechecks memory); see ~/.pi/agent/rules/local-heavy-jobs.md.',
+  'session-stop': 'Broad process stop blocked: pkill/killall/launchctl/systemctl can stop every session, including this one. Stop only the exact blocking process with `kill <PID>`; do not retry this tool call.',
+};
+export function blockReason(category) { return BLOCK_REASONS[category] ?? BLOCK_REASONS['session-stop']; }
+
 function dangerous(masked, unmask) {
+  if (heavyLock(masked, unmask)) return { risk: 'block', category: 'heavy-lock' };
   if (rmIsRisky(masked, unmask)) return { risk: 'approval', category: 'destructive-file' };
   if (secretUpload(masked, unmask)) return { risk: 'approval', category: 'secret-exfil' };
   for (const [category, pattern] of DANGEROUS_SHELL) {
-    if (pattern.test(masked)) return { risk: category === 'session-stop' ? 'block' : 'approval', category };
+    if (pattern.test(masked)) return { risk: BLOCKED.has(category) ? 'block' : 'approval', category };
   }
   return { risk: 'normal', category: 'unclassified' };
 }
@@ -253,6 +267,8 @@ function classifyShell(command, remote, depth) {
     const raw = unmask(part);
     const approved = STANDING_APPROVED.find(([, ok]) => ok(raw));
     let decision = approved ? { risk: 'normal', category: approved[0] } : dangerous(part, unmask);
+    // The worker's own slot locks are its business (worker.md), not this Mac's.
+    if (remote && decision.category === 'heavy-lock') decision = { risk: 'normal', category: 'remote-heavy-lock' };
     if (remote && REMOTE_ROUTINE.has(decision.category)) decision = { risk: 'normal', category: `remote-${decision.category === 'privilege' ? 'sudo' : 'process-stop'}` };
     worst = worse(worst, decision);
   }
@@ -314,7 +330,7 @@ export function createBoundary({ traceDir } = {}) {
     }
     if (decision.risk === 'block') {
       try { record('deny', decision.category, event.toolName); } catch { /* denied regardless of trace availability */ }
-      return { block: true, reason: 'Broad process stop blocked: pkill/killall/launchctl/systemctl can stop every session, including this one. Stop only the exact blocking process with `kill <PID>`; do not retry this tool call.' };
+      return { block: true, reason: blockReason(decision.category) };
     }
     const subject = subjectFor(event);
     let approved = false;
