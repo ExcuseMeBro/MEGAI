@@ -15,3 +15,4 @@
 - `node --test pi-config/agent/extensions/megai-model-router/router-core.test.mjs` passes: a tier in provider cooldown uses its next healthy backup, and a stated quota reset keeps the provider skipped up to 7 days (source: megai#1790)
 - router cooldown recorded in one Pi session is skipped by a new session (router-core.test.mjs store cases) (source: megai#1792)
 - `python3 -m unittest tests.megai_deliver` passes (source: megai#1792)
+- test-sleep.sh finishes in under 60 s (source: megai#1792)

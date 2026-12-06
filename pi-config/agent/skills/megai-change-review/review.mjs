@@ -161,8 +161,17 @@ const piArgs = model => ['-p', '--no-session', ...isolation, '--tools', READ_ONL
 // Timeout counts awake time; a reviewer the timer stopped after the Mac slept (its model
 // connection is usually dead by then) gets one fresh attempt (megai#1731). A timed-out final
 // attempt always fails the review.
-const TICK_MS = 5_000;
-const KILL_GRACE_MS = 15_000;
+// Test-only overrides (positive integers, ms): MEGAI_REVIEW_TIMEOUT_MS replaces --timeout-min,
+// MEGAI_REVIEW_TICK_MS and MEGAI_REVIEW_KILL_GRACE_MS shrink the timer tick and the kill/pipe grace.
+const envMs = (name, dflt) => {
+  const raw = process.env[name];
+  if (raw === undefined || raw === '') return dflt;
+  if (!/^[1-9][0-9]{0,9}$/.test(raw)) fail(`${name} must be a positive integer (milliseconds)`);
+  return Number(raw);
+};
+const TICK_MS = envMs('MEGAI_REVIEW_TICK_MS', 5_000);
+const KILL_GRACE_MS = envMs('MEGAI_REVIEW_KILL_GRACE_MS', 15_000);
+const TIMEOUT_MS = envMs('MEGAI_REVIEW_TIMEOUT_MS', opt.timeoutMin * 60_000);
 function runReviewer(model) {
   return new Promise(resolve => {
     // Same process group as this wrapper, so Factory's group stop reaches the reviewer too.
@@ -179,7 +188,7 @@ function runReviewer(model) {
     // A descendant that outlives the reviewer can hold the pipes open; after a timeout, never wait for it.
     const abandonPipes = () => setTimeout(() => { child.stdout.destroy(); child.stderr.destroy(); finish(exitCode); }, KILL_GRACE_MS).unref();
     const timer = setInterval(() => {
-      if (timedOut || clock.tick() < opt.timeoutMin * 60_000) return;
+      if (timedOut || clock.tick() < TIMEOUT_MS) return;
       timedOut = true;
       sleptAtTimeout = clock.sleptMs;   // a sleep during shutdown does not earn a retry
       if (exited) { abandonPipes(); return; }
@@ -230,7 +239,7 @@ if (unavailable) {
   console.log(`Risk: ${r.risk ?? '?'}; findings: ${r.findings.length} (${bySev}); verdict: ${r.verdict ?? '?'}`);
   if (packet.checksPresent) console.log(redact(`checks: ${r.checks.pass} pass, ${r.checks.fail} fail, ${r.checks.na} n/a of ${packet.checksExpected}${packet.checksRemoved.length ? `; removed by this change: ${packet.checksRemoved.length}${checks.approved ? ' (approved by Checks-Change)' : ''}` : ''}${r.checks.failed.length ? `; failed: ${r.checks.failed.slice(0, 5).join(' | ')}` : ''}`).text);
   // Exit 4: the reviewer ran out of time on its last attempt; callers must not start another one.
-  if (run.timedOut) { console.error(`review: reviewer timed out after ${opt.timeoutMin} min of awake time${attempt > 1 ? ' on its fresh attempt after a sleep' : ''}; no verdict.`); process.exit(4); }
+  if (run.timedOut) { console.error(`review: reviewer timed out after ${TIMEOUT_MS % 60_000 === 0 ? `${TIMEOUT_MS / 60_000} min` : `${TIMEOUT_MS / 1000}s`} of awake time${attempt > 1 ? ' on its fresh attempt after a sleep' : ''}; no verdict.`); process.exit(4); }
   if (code !== 0 && run.err.trim()) console.error(redact(`reviewer stderr: ${run.err.trim().split('\n').slice(-2).join(' | ').slice(0, 300)}`).text);
   if (code !== 0 || !r.wellFormed) { console.error(`review: reviewer exited ${code}; report ${r.wellFormed ? 'ok' : `malformed (${r.problems.slice(0, 3).join('; ') || 'missing risk, sections or verdict'})`}.`); process.exit(2); }
   if (opt.failOn && atLeast(r.findings, opt.failOn)) process.exit(3);

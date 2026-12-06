@@ -9,8 +9,8 @@
 # 3. the same hung reviewer after a sleep is stopped and gets exactly one fresh attempt, which
 #    answers; 4. a reviewer whose provider refuses the request (429 quota) gets exactly one
 #    attempt with --fallback-model, and the output names both (megai#1790). Sleep is simulated by a preload that moves the wall clock (Date.now) one hour ahead
-#    of the monotonic clock three seconds in, which is what a sleeping Mac looks like to Node.
-# Takes about 4 minutes (three 1-minute timeouts). Run: bash test-sleep.sh
+#    of the monotonic clock three seconds in (half the 6 s deadline), which is what a sleeping Mac looks like to Node.
+# Timer knobs are scaled down by env (6 s deadline, 250 ms tick, 1.5 s grace): about 25 s. Run: bash test-sleep.sh
 set -u
 HERE=$(cd "$(dirname "$0")" && pwd)
 R=$HERE/review.mjs
@@ -49,11 +49,11 @@ JS
 D=$T/repo; mkdir -p "$D"; git -C "$D" init -q -b dev; git -C "$D" config user.email t@t; git -C "$D" config user.name t
 echo a > "$D/a.txt"; git -C "$D" add -A; git -C "$D" commit -qm base; git -C "$D" branch base
 echo b >> "$D/a.txt"; git -C "$D" commit -qam change
-# Bounded: a review that does not end within 150 s is killed and fails its check.
+# Bounded: a review that does not end within 25 s is killed and fails its check.
 review() {
   rm -f "$T/count" "$T/count.models"; start=$SECONDS
-  (cd "$D" && MEGAI_REVIEW_PI="$T/pi" FAKE_COUNT="$T/count" node "$R" --base base --model fake/reviewer --timeout-min 1 --impact off "$@" > "$T/out" 2>&1) & local pid=$!
-  ( sleep 150; kill $pid 2>/dev/null ) & local dog=$!
+  (cd "$D" && MEGAI_REVIEW_PI="$T/pi" MEGAI_REVIEW_TIMEOUT_MS=6000 MEGAI_REVIEW_TICK_MS=250 MEGAI_REVIEW_KILL_GRACE_MS=1500 FAKE_COUNT="$T/count" node "$R" --base base --model fake/reviewer --timeout-min 1 --impact off "$@" > "$T/out" 2>&1) & local pid=$!
+  ( sleep 25; kill $pid 2>/dev/null ) & local dog=$!
   wait $pid; rc=$?; kill $dog 2>/dev/null; wait $dog 2>/dev/null; took=$((SECONDS-start))
 }
 
@@ -61,13 +61,13 @@ FAKE_MODES=ok,ok review
 [[ $rc == 0 && $(cat "$T/count") == 1 ]] && grep -q 'verdict: ship' "$T/out" && ok "answering reviewer: one attempt, exit 0" || bad "answering reviewer" "rc=$rc $(cat "$T/out")"
 
 FAKE_MODES=hang,ok review
-[[ $rc == 4 && $(cat "$T/count") == 1 && $took -ge 60 && $took -lt 100 ]] && grep -q 'reviewer timed out' "$T/out" && ! grep -q 'fresh attempt' "$T/out" && ok "hung reviewer without sleep: stopped after ${took}s, fails despite its ship report, no retry" || bad "hung reviewer" "rc=$rc took=$took count=$(cat "$T/count") $(cat "$T/out")"
+[[ $rc == 4 && $(cat "$T/count") == 1 && $took -ge 6 && $took -lt 12 ]] && grep -q 'reviewer timed out' "$T/out" && ! grep -q 'fresh attempt' "$T/out" && ok "hung reviewer without sleep: stopped after ${took}s, fails despite its ship report, no retry" || bad "hung reviewer" "rc=$rc took=$took count=$(cat "$T/count") $(cat "$T/out")"
 
 FAKE_MODES=leave,ok review
-[[ $rc == 4 && $(cat "$T/count") == 1 && $took -ge 60 && $took -lt 100 ]] && ok "reviewer gone, descendant holding stdout: settled at the deadline after ${took}s" || bad "orphan-held pipe" "rc=$rc took=$took $(cat "$T/out")"
+[[ $rc == 4 && $(cat "$T/count") == 1 && $took -ge 6 && $took -lt 12 ]] && ok "reviewer gone, descendant holding stdout: settled at the deadline after ${took}s" || bad "orphan-held pipe" "rc=$rc took=$took $(cat "$T/out")"
 
 NODE_OPTIONS="--import $T/sleep-jump.mjs" FAKE_MODES=hang,ok review
-[[ $rc == 0 && $(cat "$T/count") == 2 && $took -ge 60 && $took -lt 100 ]] && grep -q 'after the Mac slept 6[0-9] min' "$T/out" && grep -q 'verdict: ship' "$T/out" && ok "hung reviewer after a sleep: retried once, report ok after ${took}s" || bad "slept reviewer" "rc=$rc took=$took count=$(cat "$T/count") $(cat "$T/out")"
+[[ $rc == 0 && $(cat "$T/count") == 2 && $took -ge 6 && $took -lt 12 ]] && grep -q 'after the Mac slept 6[0-9] min' "$T/out" && grep -q 'verdict: ship' "$T/out" && ok "hung reviewer after a sleep: retried once, report ok after ${took}s" || bad "slept reviewer" "rc=$rc took=$took count=$(cat "$T/count") $(cat "$T/out")"
 
 FAKE_MODES=quota,ok review --fallback-model fake/other
 [[ $rc == 0 && $(cat "$T/count") == 2 && $(tr '\n' ' ' < "$T/count.models") == "fake/reviewer fake/other " ]] && grep -q 'fake/reviewer unavailable (usage limit reached (weekly)); one attempt with fake/other' "$T/out" && grep -q 'reviewer: fake/other' "$T/out" && ok "provider quota: one attempt on the fallback model, named in the output" || bad "provider quota fallback" "rc=$rc models=$(cat "$T/count.models" 2>/dev/null) $(cat "$T/out")"
