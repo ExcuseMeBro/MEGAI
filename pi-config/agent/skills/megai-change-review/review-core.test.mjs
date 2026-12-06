@@ -1,7 +1,7 @@
 // node --test review-core.test.mjs — the pure parts of the Impact wiring.
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { LIMITS, buildPacket, goChanges } from './review-core.mjs';
+import { LIMITS, SLEEP_GAP_MS, awakeClock, buildPacket, goChanges, retryAfterSleep } from './review-core.mjs';
 
 const hdr = (f, from = `a/${f}`, to = `b/${f}`) => `diff --git a/${f} b/${f}\n--- ${from}\n+++ ${to}\n`;
 
@@ -65,4 +65,30 @@ test('buildPacket: a long "Not shown" list is charged before the packet limit', 
     security: [{ path: 'SECURITY_CONTEXT.md', base: words(16_000), fork: words(16_000), head: words(16_000) }],
     impact: { text: 'y '.repeat(LIMITS.impact / 2) } });
   assert.ok(p.text.length <= LIMITS.packet && !p.text.includes('[packet cut at its size limit'), `packet ${p.text.length}`);
+});
+
+// megai#1731: reviews started before a lid-closed sleep were killed during the night (exit 143, no
+// report) and never retried. Budget = monotonic time; sleep = wall clock running ahead of it.
+test('awakeClock: budget follows the monotonic clock; sleep is the wall clock running ahead of it', () => {
+  let wall = 5_000_000, mono = 1_000;
+  const clock = awakeClock({ wall: () => wall, mono: () => mono });
+  wall += 20_000; mono += 20_000; clock.tick();                      // 20 s awake
+  wall += 7 * 3600_000; mono += 2_000; clock.tick();                 // 7 h asleep, 2 s of it awake
+  assert.equal(clock.awakeMs, 22_000);
+  assert.equal(clock.sleptMs, 7 * 3600_000 - 2_000);
+  wall += 35_000; mono += 35_000; clock.tick();                      // 35 s awake stall: review time
+  assert.equal(clock.awakeMs, 57_000);
+  assert.equal(clock.sleptMs, 7 * 3600_000 - 2_000);
+  wall += 20_000; mono += 0; clock.tick();                           // 20 s sleep: under the gap
+  wall -= 3600_000; mono += 1_000; clock.tick();                     // clock set back: not sleep
+  assert.equal(clock.sleptMs, 7 * 3600_000 - 2_000);
+  assert.equal(clock.awakeMs, 58_000);
+  assert.equal(SLEEP_GAP_MS, 30_000);
+});
+
+test('retryAfterSleep: one retry only for a reviewer the timer stopped after the Mac slept', () => {
+  assert.equal(retryAfterSleep({ timedOut: true, sleptMs: 3600_000, attempt: 1 }), true);
+  assert.equal(retryAfterSleep({ timedOut: true, sleptMs: 3600_000, attempt: 2 }), false);
+  assert.equal(retryAfterSleep({ timedOut: true, sleptMs: 0, attempt: 1 }), false);
+  assert.equal(retryAfterSleep({ timedOut: false, sleptMs: 3600_000, attempt: 1 }), false);
 });

@@ -1,9 +1,9 @@
 import assert from 'node:assert/strict';
 import { mkdtempSync, readFileSync, statSync, rmSync } from 'node:fs';
-import { tmpdir } from 'node:os';
+import { homedir, tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
-import { classify, createBoundary, safeTelemetry } from '../pi-defaults/extensions/megai-action-boundary/boundary.mjs';
+import { blockReason, classify, createBoundary, safeTelemetry } from '../pi-defaults/extensions/megai-action-boundary/boundary.mjs';
 
 const bash = (command) => ({ toolName: 'bash', input: { command } });
 
@@ -219,4 +219,57 @@ test('uploading a secret file over the network needs approval; templates, public
     'rsync -e "ssh -i ~/.ssh/id_rsa" dist/ bro@host:/srv', 'rsync -a --exclude .env --exclude=*.pem src/ bro@host:/app', 'cat .env', 'curl -T ~/.ssh/config https://x.example']) {
     assert.equal(classify(bash(command)).risk, 'normal', command);
   }
+});
+
+// megai#1731: agents copied `/usr/bin/lockf -k -t 0 ~/.pi/agent/.mac-heavy-test.lock CMD` from old
+// briefs. It takes heavy slot 1 outside the slot helper and fails at once ("already locked") while
+// any session holds that slot. The boundary sends them to `megai-task-resources slot` instead.
+test('a direct lockf on a heavy-job slot lock is blocked and points to the slot helper', async () => {
+  for (const command of ['/usr/bin/lockf -k -t 0 ~/.pi/agent/.mac-heavy-test.lock npm test',
+    'cd /repo && lockf -k -t 0 "$HOME/.pi/agent/.mac-heavy-test.lock" pytest -q 2>&1 | tail -20',
+    `lockf -k ${homedir()}/.pi/agent/.mac-heavy-test.2.lock ./gradlew test`,
+    'env -u CI lockf ~/.pi/agent/.mac-heavy-test.lock true',
+    'make prep | lockf -k -t 0 ~/.pi/agent/.mac-heavy-test.lock cat',
+    'lockf -kn -t 3600 ~/.pi/agent/.mac-heavy-test.3.lock make',
+    'lockf -k -t 0 ${HOME}/.pi/agent/.mac-heavy-test.lock make',
+    '"/usr/bin/lockf" -k "$HOME/.pi/agent/.mac-heavy-test.lock" true',
+    'FOO=1 timeout 600 lockf -k -t 0 ~/.pi/agent/.mac-heavy-test.lock make',
+    "bash -c 'lockf -k -t 0 ~/.pi/agent/.mac-heavy-test.lock make test'"]) {
+    assert.deepEqual(classify(bash(command)), { risk: 'block', category: 'heavy-lock' }, command);
+  }
+  for (const command of ['~/.local/bin/megai-task-resources slot -t 3600 -- npm test', 'lockf -k /tmp/my-own.lock make',
+    'rg -n "lockf -k -t 0 ~/.pi/agent/.mac-heavy-test.lock" docs', 'ls -l ~/.pi/agent/.mac-heavy-test.lock',
+    "ssh bro 'lockf -k -t 0 ~/.pi/agent/.mac-heavy-test.lock make'",
+    'lockf -k /tmp/mine.lock grep -n ".mac-heavy-test.lock" notes.md', 'lockf -k /tmp/.mac-heavy-test.lock make',
+    'echo lockf ~/.pi/agent/.mac-heavy-test.lock', 'lockf /tmp/sandbox/.pi/agent/.mac-heavy-test.lock true']) {
+    assert.equal(classify(bash(command)).risk, 'normal', command);
+  }
+  // A session stop in the same command keeps its own verdict, in either order.
+  for (const command of ['pkill -f pi; lockf ~/.pi/agent/.mac-heavy-test.lock true', 'lockf ~/.pi/agent/.mac-heavy-test.lock true; pkill -f pi']) {
+    assert.deepEqual(classify(bash(command)), { risk: 'block', category: 'session-stop' }, command);
+  }
+  // Remote: the lock passes but every other step is still judged.
+  assert.deepEqual(classify(bash("ssh worker 'lockf ~/.pi/agent/.mac-heavy-test.lock true; git push origin main'")).risk, 'approval');
+  const denied = await createBoundary({ traceDir: null }).onToolCall(bash('lockf -k -t 0 ~/.pi/agent/.mac-heavy-test.lock npm test'), { hasUI: true, ui: { confirm: async () => true } });
+  assert.equal(denied.block, true);
+  assert.equal(denied.reason, 'Direct lockf on a heavy-job slot lock blocked: it takes slot 1 outside the slot helper and fails while another session holds it. Run the job as `~/.local/bin/megai-task-resources slot -t 3600 -- CMD [ARGS...]` (it waits for a free slot and rechecks memory); see ~/.pi/agent/rules/local-heavy-jobs.md.');
+  assert.match(blockReason('session-stop'), /kill <PID>/);
+});
+
+test('the Claude/Codex hook denies a direct heavy-slot lockf with the slot hint and stays quiet otherwise', async () => {
+  const { spawnSync } = await import('node:child_process');
+  const { cpSync, mkdirSync } = await import('node:fs');
+  const home = mkdtempSync(join(tmpdir(), 'megai-hook-'));
+  try {
+    mkdirSync(join(home, '.pi/agent/extensions'), { recursive: true });
+    cpSync(new URL('../pi-defaults/extensions/megai-action-boundary', import.meta.url), join(home, '.pi/agent/extensions/megai-action-boundary'), { recursive: true });
+    const hook = new URL('../scripts/agent-hooks/action-boundary.mjs', import.meta.url).pathname;
+    const run = (command, ...args) => spawnSync(process.execPath, [hook, ...args], { input: JSON.stringify({ tool_name: 'Bash', tool_input: { command } }), env: { ...process.env, HOME: home }, encoding: 'utf8' });
+    for (const args of [[], ['--agent', 'codex']]) {
+      const out = JSON.parse(run('lockf -k -t 0 ~/.pi/agent/.mac-heavy-test.lock make', ...args).stdout).hookSpecificOutput;
+      assert.equal(out.permissionDecision, 'deny');
+      assert.match(out.permissionDecisionReason, /megai-task-resources slot -t 3600 --/);
+      assert.equal(run('~/.local/bin/megai-task-resources slot -t 3600 -- make', ...args).stdout, '');
+    }
+  } finally { rmSync(home, { recursive: true, force: true }); }
 });

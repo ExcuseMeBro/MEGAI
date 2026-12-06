@@ -387,3 +387,32 @@ export function goChanges(diffU0) {
   }
   return out;
 }
+
+// Reviewer timeout in awake time (megai#1731). The budget is the monotonic clock, which on macOS
+// stops while the Mac sleeps (a lid-closed night only advances during short maintenance wakes).
+// Sleep itself shows as the wall clock running ahead of the monotonic clock between ticks; only a
+// lead over SLEEP_GAP_MS counts, so an awake stall (swap, App Nap) is review time, not sleep.
+export const SLEEP_GAP_MS = 30_000;
+export function awakeClock({ wall = Date.now, mono = () => performance.now(), gapMs = SLEEP_GAP_MS } = {}) {
+  const start = mono();
+  let lastWall = wall();
+  let lastMono = start;
+  let awakeMs = 0;
+  let sleptMs = 0;
+  return {
+    tick() {
+      const w = wall();
+      const m = mono();
+      const lead = (w - lastWall) - (m - lastMono);
+      lastWall = w;
+      lastMono = m;
+      if (lead > gapMs) sleptMs += lead;
+      awakeMs = m - start;
+      return awakeMs;
+    },
+    get awakeMs() { return awakeMs; },
+    get sleptMs() { return sleptMs; },
+  };
+}
+// After sleep the reviewer's model connection is often dead; one fresh attempt, never a loop.
+export const retryAfterSleep = ({ timedOut, sleptMs, attempt }) => timedOut && sleptMs > 0 && attempt === 1;

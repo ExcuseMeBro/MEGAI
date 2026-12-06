@@ -17,7 +17,8 @@
   in the foreground: `~/.local/bin/megai-task-resources slot -t 3600 -- CMD [ARGS...]`.
   The helper rechecks memory for slots 2–N. Keep workers in the foreground job's
   group, or have their runner handle cancellation and wait for them to stop.
-  Legacy `/usr/bin/lockf -k` still occupies slot 1; keep all lock files.
+  Never call `lockf` on the slot lock files yourself (the action boundary blocks it,
+  megai#1731); keep all lock files.
   Set a bounded tool timeout above the slot wait plus run (bash tool `timeout`, Codex
   `timeout_ms`; at most 2 h in total, never unbounded); never end the turn with the job
   "queued". Exit 75 means no slot was obtained before the deadline if the helper printed a

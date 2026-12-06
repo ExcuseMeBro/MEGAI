@@ -191,8 +191,10 @@ function reviewOnce({ agentDir, cwd, base, model, config, signal }: RunOptions, 
       try { process.kill(-child.pid, name); } catch { child.kill(name); }
     };
     const stop = () => { group('SIGTERM'); killTimer ??= setTimeout(() => group('SIGKILL'), 2000); };
-    // review.mjs bounds the reviewer itself; this covers a hung packet build too.
-    const timer = setTimeout(stop, (config.timeoutMin + 5) * 60_000);
+    // review.mjs bounds the reviewer itself and may start one fresh attempt after a sleep
+    // (megai#1731); this covers both and a hung packet build. Node timers run on the monotonic
+    // clock, which stops while the Mac sleeps.
+    const timer = setTimeout(stop, (2 * config.timeoutMin + 5) * 60_000);
     signal.addEventListener('abort', stop, { once: true });
     child.stdout.setEncoding('utf8').on('data', chunk => { if (out.length < 64 * 1024) out += chunk; });
     child.stderr.setEncoding('utf8').on('data', chunk => { if (err.length < 4096) err += chunk; });
@@ -225,6 +227,8 @@ export async function runReview(options: RunOptions): Promise<ReviewResult> {
     for (let attempt = 0; attempt < 2; attempt++) {
       const last = await reviewOnce(options, goalPath);
       const line = (prefix: string) => last.out.split('\n').find(text => text.startsWith(prefix))?.slice(prefix.length).trim();
+      // Exit 4: the reviewer timed out, after its own fresh attempt if the Mac slept (megai#1731).
+      if (last.code === 4) throw new FactoryError(`Independent review timed out (${options.config.timeoutMin} min of awake time); candidate retained.`);
       if (last.code !== 0 && last.code !== 3) {
         reason = last.err.split('\n').find(text => text.trim())?.slice(0, 200) ?? `exit ${last.code}`;
         continue;
