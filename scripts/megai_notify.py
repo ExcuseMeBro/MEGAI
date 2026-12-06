@@ -201,6 +201,15 @@ def sweep(now: float) -> None:
             pass
 
 
+def asks(text) -> bool:
+    """True when a reply ends by asking the user something: its last non-empty line, without
+    markdown emphasis, ends with a question mark (a turn waiting for an answer, at any length)."""
+    if not isinstance(text, str):
+        return False
+    lines = [ln.strip() for ln in text.strip().splitlines() if ln.strip()]
+    return bool(lines) and lines[-1].rstrip("*_` ").endswith(("?", "\uff1f"))
+
+
 def hook(agent: str, event: str, payload: dict, cfg: dict, now: float | None = None, send=deliver_detached) -> str:
     """Returns what happened ("started", "sent", "short", "off", ...) for tests."""
     if not enabled(cfg):
@@ -215,7 +224,8 @@ def hook(agent: str, event: str, payload: dict, cfg: dict, now: float | None = N
         start.write_text(str(now))
         sweep(now)
         return "started"
-    if event == "ask":
+    # Codex reports every turn as a stop; a turn that ends with a question waits for the user.
+    if event == "ask" or (event == "stop" and asks(payload.get("last-assistant-message"))):
         last = marker(agent, session, "ask")
         try:
             if now - float(last.read_text()) < ASK_EVERY_SECONDS:

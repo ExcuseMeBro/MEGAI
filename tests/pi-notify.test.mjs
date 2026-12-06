@@ -57,3 +57,20 @@ test('a missing megai-notify or a failing launch never breaks settlement', async
   await h.before_agent_start({}, {});
   await assert.doesNotReject(h.agent_settled({}, {}));
 });
+
+test('a run whose last reply asks a question sends an ask at any length (megai#1796)', async (t) => {
+  const dir = mkdtempSync(join(tmpdir(), 'pi-notify-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const bin = join(dir, 'megai-notify');
+  writeFileSync(bin, '#!/bin/sh\n');
+  const s = load('tui', bin);
+  await s.h.session_start({}, s.ctx);
+  await s.h.before_agent_start({}, s.ctx);
+  await s.h.message_end({ message: { role: 'assistant', content: [{ type: 'text', text: 'Tayyor.\n\nQaysi variantni olamiz?' }] } }, s.ctx);
+  await s.h.agent_settled({}, s.ctx);
+  assert.deepEqual(s.calls[0][1].slice(0, 5), ['send', '--agent', 'pi', '--kind', 'ask']);
+  await s.h.before_agent_start({}, s.ctx);
+  await s.h.message_end({ message: { role: 'assistant', content: [{ type: 'text', text: 'Hammasi tayyor.' }] } }, s.ctx);
+  await s.h.agent_settled({}, s.ctx);
+  assert.ok(!s.calls[1][1].includes('ask'), 'a plain answer stays a done report');
+});

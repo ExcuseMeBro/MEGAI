@@ -77,6 +77,21 @@ class NotifyTest(unittest.TestCase):
         self.assertEqual(self.hook("claude", "ask", payload, 100 + notify.ASK_EVERY_SECONDS), "sent")
         self.assertEqual(self.sent, [("claude", "ask", "/work/shop", None)] * 2)
 
+    def test_codex_turn_ending_with_a_question_is_an_ask_at_any_length(self):
+        self.hook("codex", "start", {"session_id": "t-7", "cwd": "/work/api"}, 0)
+        payload = {"type": "agent-turn-complete", "thread-id": "t-7", "cwd": "/work/api",
+                   "last-assistant-message": "Done with the API.\n\nWhich database should I use?  "}
+        self.assertEqual(self.hook("codex", "stop", payload, 5), "sent")
+        self.assertEqual(self.sent, [("codex", "ask", "/work/api", None)])
+        payload["last-assistant-message"] = "Ready. Run `curl x?y=1` to check."
+        self.assertEqual(self.hook("codex", "stop", payload, 6), "short")
+
+    def test_question_detection(self):
+        for text in ("Qaysi birini tanlaymiz?", "**Which one?**", "ok\n- A or B?\n", "Bu to\u2018g\u2018rimi\uff1f"):
+            self.assertTrue(notify.asks(text), text)
+        for text in ("", None, "Done.", "See https://x.test/?a=1", "Is it? Yes, it is."):
+            self.assertFalse(notify.asks(text), text)
+
     def test_session_id_cannot_leave_the_state_dir(self):
         self.hook("claude", "start", {"session_id": "../../../etc/passwd"}, 1)
         files = [p for p in self.home.rglob("*") if p.is_file()]
