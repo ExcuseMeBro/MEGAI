@@ -9,16 +9,29 @@
 | 💭 Thinking | `high` by default (`modelThinkingLevels` still holds the unused `xhigh` entry for gpt-6.1-sol) |
 | 🎨 UI work | one required read, **`designer-me`** (~1.9k tokens): our models' design gaps, the project's taste kit in `design/reference/`, and a table that loads at most one or two specialists by path; `break-ui`/`fix-layout-shift` run automatically |
 | 🤖 Codex CLI | `codex/` → `~/.codex`: `gpt-6.1-terra` at `low` (picked in Codex after the ChatGPT Pro plan came back on 2026-12-03), compact at 217k, no approvals, full-access sandbox, same quality and design rules |
-| 🐍 Main tool | `ipython`, Unharnessed's persistent Python REPL |
-| 🛡️ Safety | every ipython cell passes through `megai-action-boundary` (also a `PreToolUse` hook in Claude Code and Codex); `megai-test-guard` blocks weakening dev pushes |
-| ✅ Verification | "done" is a claim: pass/fail criteria first, a root `CHECKS.md` per project (one line per mistake caught once), an independent read-only checker that reads `CHECKS.md` and defaults to no, proof on every pass plus a `NOT CHECKED:` line, `KEY ASSUMPTIONS:` (money, personal data, user data, user-facing flows) listed first, 3 rounds max. Same rules in Pi, Codex and Claude Code |
-| 🏭 Factory | `/factory` runs Brokan todo/doing; `factory.json` gates every candidate through an independent read-only reviewer (`opencode-go/deepseek-v4.1-flash:high`) before dev |
+| 🧰 Tools | Pi-Bolt defaults: `read`, `bash`, `edit`, `write`, `grep`, `find` (plus `tgrep`, web, memory and MCP tools) |
+| 🛡️ Safety | every shell command passes through `megai-action-boundary` (also a `PreToolUse` hook in Claude Code and Codex); `megai-test-guard` blocks weakening dev pushes |
+| ✅ Verification | criteria first, `CHECKS.md`, proof with a `NOT CHECKED:` line; small low-risk changes take the light path; `megai-change-review` only for risk areas or large diffs, `--fail-on critical`, one re-review at most, a timeout never blocks |
 | 🧠 Memory | **Engram** is the only durable memory (`mem_search` / `mem_save`); agentmemory is retired |
 | 📡 Session history | **Beacon**, local only: Pi, Claude Code and Codex sessions in one trace log, read through the `beacon` MCP |
-| 🧩 Contents | 12 extensions · 118 skills · 5 prompts (4 enabled: mdev, prdev, grill, stretch) · 5 MCP servers · 0 custom providers · 1 local package |
+| 🧩 Contents | 9 extensions · 28 enabled skills · 5 prompts (4 enabled) · 5 MCP servers · 1 local package |
 | 🌱 History | one commit per snapshot on `pi` |
 
-## 🆕 What changed (snapshot 2026-12-05, fleet auto)
+## 🆕 What changed (snapshot 2026-12-06, speed)
+
+megai#1790 (with megai#1731). Measured 1–6 Dec: long turns spent 17% of their wall time in the model; the rest went to
+review loops (megai-change-review ran 1,270 times in three days, half of them "High", a fifth with no report), calls
+with no timeout (269 calls over 20 min, 280 h) and the Mac sleeping under running reviews.
+
+| | Change |
+|---|---|
+| ⚡ | `AGENTS.md` 26.5k → ~15k chars: a Speed section (every call bounded, no `timeout=None`), a light path for small low-risk changes, fleet/memory/task-resource details moved to trigger-loaded `rules/fleet.md`, `rules/memory.md`, `rules/task-resources.md` |
+| 🔍 | `megai-change-review` only for risk areas or diffs over ~400 lines, once, `--fail-on critical`; highs are fixed or noted but never block; one re-review at most; a timeout (exit 4) or malformed report is not a blocker and is not rerun. Its timer counts awake time and a reviewer killed after a sleep gets one fresh attempt (megai#1731) |
+| 🧰 | Tools back to the Pi-Bolt defaults: the `ipython` extension, its Unharnessed kernel and the `codemode` default are gone |
+| 🗑️ | Removed: ECC everywhere (138 Pi skills, Claude rules and plugin, Codex plugin; 127 of its skills unused in 30 days), Factory and Factory Flow, `megai-project-size`, `pi-autoresearch` (0 uses) and 15 skills with no use in 30 days |
+| 🔒 | `lockf` on the heavy-job slot locks is blocked; use `megai-task-resources slot` (megai#1731) |
+
+## What changed (snapshot 2026-12-05, fleet auto)
 
 megai#1740. `fleet auto`: heavy jobs go to the worker while it answers and stay on this Mac when it does not, with no manual switching. In `auto`, `worker run`/`exec`/`agent start` first run `worker probe` (one ssh round trip, `ConnectTimeout` 3 s, result cached 30 s in `~/.cache/fleet/probe`, `FLEET_PROBE_TTL` overrides) and exit 3 when the worker is down, the same signal as `mac` mode, so agents fall back to the Mac at once. `fleet get` prints the effective mode (`mac+worker` or `mac`), `fleet mode` the configured one. `fleet.test.sh` covers worker up, worker down (exit 3 within 5 s), cache hits, a malformed or symlinked cache, and recovery.
 
@@ -238,7 +251,6 @@ curl -fsSL https://raw.githubusercontent.com/ExcuseMeBro/MEGAI/pi/install.sh | b
 | ⚙️ | **Config** | `agent/` into `~/.pi/agent`, and `extras/config` into `~/.config`. |
 | 📚 | **Pi packages** | `npm ci` from the lockfile: exact versions, with the same peer handling Pi uses. |
 | 🔌 | **MCP servers** | agentmemory and figma-console from their lockfiles. brokan builds with `cargo install --locked` at a pinned revision; rustup is installed if needed. |
-| 🐍 | **ipython kernel** | uv + Python 3.12, pinned `requirements.txt`, and `unharnessed-runtime` at a pinned Unharnessed commit. |
 | 🧹 | **megai-task-resources** | Installed from MEGAI `dev`. |
 | 💬 | **crit** | `crit/install-crit.sh`: sha256-pinned crit v0.24.0, sharing off, Claude Code/Codex skill variants, `megai-crit-findings`. |
 | 🛣️ | **PATH** | Adds `~/.local/bin` to `~/.zprofile` if it is missing. |
@@ -253,7 +265,7 @@ curl -fsSL https://raw.githubusercontent.com/ExcuseMeBro/MEGAI/pi/install.sh | b
 PI_RESTORE_SKIP=brokan,megai bash install.sh
 ```
 
-Step names: `pi` · `pibolt` · `config` · `codex` · `packages` · `mcp` · `brokan` · `kernel` · `uitaste` · `skillruntime` · `megai`.
+Step names: `pi` · `pibolt` · `config` · `codex` · `packages` · `mcp` · `brokan` · `uitaste` · `skillruntime` · `megai`.
 
 ### 🔑 Afterwards: logins (you do these)
 
@@ -284,20 +296,17 @@ agent/                 → ~/.pi/agent
 ├── settings.json      model, tools, packages, skill & prompt allowlists
 ├── AGENTS.md          global agent instructions
 ├── APPEND_SYSTEM.md   system prompt addendum
-├── factory.json       Factory review gate: reviewer model, fail level, repair rounds
 ├── defaults/          ORCHESTRATOR.md, AGENTS.md, verify.mjs
 ├── extensions/        🛡️ megai-action-boundary · 🔁 megai-keep-going · ✂️ megai-lean-prompt (+ prompt-probe.mjs)
-│                      📏 megai-project-size · 🔎 tgrep · 🐍 ipython · 🏭 megai-factory
-│                      🌊 megai-factory-flow · 🧪 megai-test-guard · 💰 megai-budget-guard
+│                      🔎 tgrep · 🧪 megai-test-guard · 💰 megai-budget-guard · 📌 megai-rpc-hold
 │                      📡 beacon · 🎯 opencode-single-model
 ├── local-packages/    pi-agy-acp 0.2.0 (Antigravity ACP, MIT)
 ├── prompts/           mdev · prdev · rwbrowser · grill · stretch
 ├── rules/             trigger-loaded parts of AGENTS.md (worker, coworktree, ui-design, …)
-├── skills/            118 skills (new: 💬 crit, crit-cli, crit-story · 🔍 open-code-review, open-code-review-delegate)
+├── skills/            skill folders; settings.json enables 28
 ├── models.json        no custom providers (opencode-go comes from its extension; key in auth.json)
 ├── mcp.json           📋 brokan · 🧠 engram · 🎨 figma-console · 🛡️ securitycontext · 📡 beacon
-├── npm/               package.json + package-lock.json
-└── uh-kernel/         requirements.txt + SOURCE (kernel recipe)
+└── npm/               package.json + package-lock.json
 extras/
 ├── agentmemory-package/   lockfile for the retired agentmemory MCP (export.sh still copies it)
 ├── figma-console-mcp/     lockfile for the Figma MCP
@@ -310,16 +319,10 @@ install.sh             🚀 restore
 export.sh              📸 snapshot
 ```
 
-### 🐍 About the ipython default
+### 🧰 Tools
 
-`settings.json` sets `"defaultTools": ["read", "codemode"]`:
-
-- ❌ The built-in `bash`, `edit` and `write` tools are off.
-- 🐍 The `ipython` extension tool does that work: files, shell through `bash()`, and data.
-- 📖 `read` stays, so Pi keeps listing skills.
-- 🧩 Extension tools stay on: tgrep, web, memory and image.
-
-Why: on 34 Aider polyglot Python exercises, ipython solved 28/34 against 27/34, with **34% fewer tokens** and 20% fewer turns.
+`settings.json` sets no `defaultTools`, so Pi-Bolt's defaults apply: `read`, `bash`, `edit`, `write`, `grep`
+and `find`. Extension tools (tgrep, web, memory) stay on; MCP turns on `codemode`/`tool_search` when it needs them.
 
 ### 🔒 What is *not* here, on purpose
 

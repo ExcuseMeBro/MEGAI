@@ -23,11 +23,6 @@ run it with `MEGAI_REF=pi MEGAI_PI_RESET=1 MEGAI_REMOVE_OMP=1`. Reset/removal ar
 explicit options. Reinstallation of a clean profile reuses its pinned packages;
 Pi startup never updates packages or builds indexes automatically.
 
-## Opt-in Pi Factory mode
-
-Use [`/factory`](pi-defaults/opt-in/factory/README.md) to work through a repository’s
-Brokan `doing` and `todo` queue in one Pi session. It does not start automatically.
-
 ## Opt-in Coordinator rollout pilot
 
 Run [local Coordinator rollouts](docs/coordinator-rollout.md) with synthetic Pi
@@ -57,9 +52,9 @@ where MEGAI puts each one.
 | Layer | What it does | In MEGAI |
 | --- | --- | --- |
 | 🔁 Loop | Observe → reason → act → check, until the goal is met | Pi, Claude Code and Codex agent loops; [`megai-keep-going`](pi-config/agent/extensions/megai-keep-going) stops premature endings; the rule that "done" is a claim and only a run check is proof ([`AGENTS.md`](pi-config/agent/AGENTS.md), Verification) |
-| 🕸️ Graph | Steps with conditions, pass/retry branches and shared state | [`/factory`](pi-defaults/opt-in/factory/README.md) walks Brokan `doing` → `todo` → `review` with at most three continuations and an independent review gate; [`megai task start/verify/ready/deliver`](docs/task-runner.md); Brokan is the shared state |
-| 🔌 Harness | Tools, permissions, context, memory and traces for one agent | [Skills](pi-config/agent/skills), MCP servers, the `ipython` REPL and `tgrep` search; [`megai-action-boundary`](pi-config/agent/extensions/megai-action-boundary), [`megai-test-guard`](pi-config/agent/extensions/megai-test-guard) and [`megai-budget-guard`](pi-config/agent/extensions/megai-budget-guard) set the limits; Engram holds memory and Beacon the traces |
-| 🎛️ Meta-harness | Many agents under one policy, with shared resources and monitoring | [`megai-agent-sync`](docs/agent-sync.md) gives Pi, Claude Code and Codex the same rules and skills; Factory parallel runs up to five lanes; the [Coordinator](docs/coordinator-rollout.md) pilot rehearses config rollouts across workers; heavy jobs go to the [shared worker](pi-config/agent/rules/worker.md) and [task resources](docs/task-resources.md) bound containers; [`megai-change-review`](pi-config/agent/skills/megai-change-review) and `CHECKS.md` gate every change |
+| 🕸️ Graph | Steps with conditions, pass/retry branches and shared state | [`megai task start/verify/ready/deliver`](docs/task-runner.md); Brokan is the shared state |
+| 🔌 Harness | Tools, permissions, context, memory and traces for one agent | [Skills](pi-config/agent/skills), MCP servers, Pi-Bolt's default tools and `tgrep` search; [`megai-action-boundary`](pi-config/agent/extensions/megai-action-boundary), [`megai-test-guard`](pi-config/agent/extensions/megai-test-guard) and [`megai-budget-guard`](pi-config/agent/extensions/megai-budget-guard) set the limits; Engram holds memory and Beacon the traces |
+| 🎛️ Meta-harness | Many agents under one policy, with shared resources and monitoring | [`megai-agent-sync`](docs/agent-sync.md) gives Pi, Claude Code and Codex the same rules and skills; the [Coordinator](docs/coordinator-rollout.md) pilot rehearses config rollouts across workers; heavy jobs go to the [shared worker](pi-config/agent/rules/worker.md) and [task resources](docs/task-resources.md) bound containers; `CHECKS.md` gates every change and [`megai-change-review`](pi-config/agent/skills/megai-change-review) the risky ones |
 
 The thinnest layer is the sandbox. Heavy jobs run isolated on the worker and in
 Kiri containers, but agents on the Mac run with full access, and only the guard

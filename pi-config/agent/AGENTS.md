@@ -70,9 +70,8 @@ before delivery (it loads `security-audit` in guidance mode only for a high-risk
 the six-phase full audit is for explicit audit/pen-test requests only). Fix blocking
 findings and report the scoped review and any unverified risk.
 Guarded safety/installer/acceptance changes retain their formal gate and frozen criteria;
-existing frozen acceptance criteria cannot be weakened. Factory gates each Git candidate
-through its read-only reviewer before dev (end with `FACTORY_READY <sha>`, then push dev as
-its own bash call). Git delivery is verified locally AND remotely before review.
+existing frozen acceptance criteria cannot be weakened. Git delivery is verified locally
+AND remotely before review.
 Runtime-only work needs actual configuration verification and stays in review until the
 user decides. Git Done requires approved main promotion and every delivered commit in
 remote main in every affected repository.

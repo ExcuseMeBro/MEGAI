@@ -49,8 +49,8 @@ PREFACE = """# Shared MEGAI rules ({agent})
 
 These are the user's global rules, shared with Pi. Where a rule names Pi, its
 sessions or its runtime, it applies to {agent} the same way. Pi-only mechanics
-that do not exist here: the `codemode` tool, Pi extensions (`/factory`,
-`/factory-flow`, lean-prompt, budget-guard) and `!!` shell commands. Search
+that do not exist here: Pi extensions (lean-prompt, budget-guard) and `!!`
+shell commands. Search
 with the `tgrep` CLI through the shell by default, as Pi does:
 `tgrep --no-index -nH --no-heading -S -m 5 -F -- PATTERN PATH` for literals
 (drop `-F` for regex) and `tgrep --no-index --files --glob GLOB PATH` for
