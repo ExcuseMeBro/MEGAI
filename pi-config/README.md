@@ -298,6 +298,7 @@ agent/                 → ~/.pi/agent
 ├── defaults/          ORCHESTRATOR.md, AGENTS.md, verify.mjs
 ├── extensions/        🛡️ megai-action-boundary · 🔁 megai-keep-going · ✂️ megai-lean-prompt (+ prompt-probe.mjs)
 │                      🔎 tgrep · 🧪 megai-test-guard · 💰 megai-budget-guard · 📌 megai-rpc-hold
+│                      🔔 megai-notify
 │                      📡 beacon · 🎯 opencode-single-model
 ├── local-packages/    pi-agy-acp 0.2.0 (Antigravity ACP, MIT)
 ├── prompts/           mdev · prdev · rwbrowser · grill · stretch

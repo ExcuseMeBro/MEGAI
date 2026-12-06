@@ -324,10 +324,6 @@ class CliTests(FixtureMixin, unittest.TestCase):
         self.assertNotIn(SECRET, proc.stdout)
 
 
-if __name__ == "__main__":
-    unittest.main()
-
-
 class StructuralHeadTests(unittest.TestCase):
     def test_separate_credential_arguments_never_printed(self):
         from importlib import util
@@ -338,3 +334,112 @@ class StructuralHeadTests(unittest.TestCase):
             self.assertNotIn("hunter2", head, cmd)
             self.assertNotIn("bob", head, cmd)
         self.assertEqual(m.command_head("bash", {"command": "git push origin dev"}), "git push origin dev")
+
+
+def codex_fixture():
+    # Seconds from 10:00:00 -> event, and the category of the gap it closes.
+    #    0  session_meta / instructions / prompt (no events: Codex sends AGENTS.md as user text)
+    #    0  task_started            first event
+    #    5  reasoning               model 5
+    #    6  exec call c1            model 1
+    #   36  c1 output, exit 0       tool 30
+    #   40  function_call c2        model 4
+    #   50  c2 output, exit 1       tool 10 (failed)
+    #   52  assistant message       model 2
+    #   52  task_complete           0
+    #  652  task_started            user_wait 600 (idle gap)
+    #  655  assistant message       model 3
+    # totals: model 15, tool 40, user_wait 600, wall 655
+    def item(second, body, minute=0):
+        return {"timestamp": ts(minute, second), "type": "response_item", "payload": body}
+
+    def event(second, body, minute=0):
+        return {"timestamp": ts(minute, second), "type": "event_msg", "payload": body}
+
+    return [
+        {"timestamp": ts(0), "type": "session_meta", "payload": {"session_id": "cx-1", "cwd": "/tmp/proj-cx"}},
+        {"timestamp": ts(0), "type": "turn_context", "payload": {"model": "gpt-test", "cwd": "/tmp/proj-cx"}},
+        item(0, {"type": "message", "role": "user", "content": [
+            {"type": "input_text", "text": "# AGENTS.md instructions\n\nrules mention megai#1166 and megai#1166"},
+            {"type": "input_text", "text": "<environment_context>\n<cwd>/tmp/proj-cx</cwd> megai#1166"},
+            {"type": "input_text", "text": f"work on megai#1796 with key {SECRET}"}]}),
+        event(0, {"type": "task_started", "turn_id": "t1"}),
+        item(5, {"type": "reasoning"}),
+        item(6, {"type": "custom_tool_call", "call_id": "c1", "name": "exec", "input": f"run('npm test', '{SECRET}')"}),
+        item(36, {"type": "custom_tool_call_output", "call_id": "c1", "output": [
+            {"type": "input_text", "text": "Script completed\nWall time 30.0 seconds\nOutput:\n"},
+            {"type": "input_text", "text": '{"exit_code":0,"stdout":"ok"}'}]}),
+        item(40, {"type": "function_call", "call_id": "c2", "name": "shell", "arguments": '{"command": "false"}'}),
+        item(50, {"type": "function_call_output", "call_id": "c2", "output": '{"output":"boom","metadata":{"exit_code":1}}'}),
+        item(52, {"type": "message", "role": "assistant", "content": [{"type": "output_text", "text": "done"}]}),
+        event(52, {"type": "token_count", "info": {"total_token_usage": {
+            "input_tokens": 1000, "cached_input_tokens": 400, "output_tokens": 30}}}),
+        event(52, {"type": "task_complete", "duration_ms": 52000}),
+        event(52, {"type": "task_started", "turn_id": "t2"}, minute=10),
+        item(55, {"type": "message", "role": "assistant", "content": [{"type": "output_text", "text": "ok"}]}, minute=10),
+        event(55, {"type": "token_count", "info": {"total_token_usage": {
+            "input_tokens": 1500, "cached_input_tokens": 900, "output_tokens": 50}}}, minute=10),
+    ]
+
+
+class CodexSessionTests(unittest.TestCase):
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory()
+        self.root = Path(self.temp.name) / "codex"
+        self.path = self.root / "2026/12/06/rollout-2026-12-06T10-00-00-cx-1.jsonl"
+        write_jsonl(self.path, codex_fixture())
+        self.session = metrics.analyze_file(("codex", str(self.path), 300))
+
+    def tearDown(self):
+        self.temp.cleanup()
+
+    def test_durations_by_category(self):
+        self.assertEqual(self.session["time_s"], {"model": 15, "tool": 40, "user_wait": 600})
+        self.assertEqual(self.session["wall_s"], 655)
+        self.assertEqual(self.session["tool_time_s"], {"exec": 30, "shell": 10})
+        self.assertEqual([g["seconds"] for g in self.session["idle_gaps"]], [600])
+
+    def test_failures_by_tool_tokens_and_identity(self):
+        self.assertEqual(self.session["tool_calls"], 2)
+        self.assertEqual(self.session["failed_tool_calls"], 1)
+        self.assertEqual(self.session["failed_by_tool"], {"shell": 1})
+        self.assertEqual(self.session["calls_by_tool"], {"exec": 1, "shell": 1})
+        # the last cumulative count: 1500 input of which 900 cached
+        self.assertEqual(self.session["tokens"], {"input": 600, "cache_read": 900, "cache_write": 0, "output": 50})
+        self.assertEqual((self.session["id"], self.session["project"], self.session["models"]),
+                         ("cx-1", "proj-cx", ["gpt-test"]))
+
+    def test_task_comes_from_the_prompt_not_from_injected_rules(self):
+        self.assertEqual(self.session["task"], "megai#1796")
+        self.assertEqual(self.session["task_ids"], ["megai#1796"])
+
+    def test_cli_reads_codex_and_lists_failures_by_tool(self):
+        cmd = [sys.executable, str(SCRIPT), "--source", "codex", "--codex-root", str(self.root),
+               "--brokan-db", str(Path(self.temp.name) / "none.db"), "--since", "3650d"]
+        proc = subprocess.run(cmd, capture_output=True, text=True, timeout=60)
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        self.assertIn("[codex]", proc.stdout)
+        self.assertIn("== Failed tool calls by tool ==", proc.stdout)
+        self.assertRegex(proc.stdout, r"1 of\s+1\s+100\.0%\s+shell")
+        self.assertNotIn(SECRET, proc.stdout)
+        data = json.loads(subprocess.run(cmd + ["--json"], capture_output=True, text=True, timeout=60).stdout)
+        self.assertEqual(data["summary"]["failed_by_tool"], {"shell": 1})
+        self.assertNotIn(SECRET, json.dumps(data))
+
+
+class DefaultRootTests(unittest.TestCase):
+    def test_every_claude_home_and_codex_are_read_by_default(self):
+        with tempfile.TemporaryDirectory() as temp:
+            home = Path(temp)
+            write_jsonl(home / ".claude/projects/-a/one.jsonl", claude_fixture())
+            write_jsonl(home / ".claude-3/projects/-b/three.jsonl", claude_fixture())
+            write_jsonl(home / ".codex/sessions/2026/12/06/rollout-x.jsonl", codex_fixture())
+            proc = subprocess.run([sys.executable, str(SCRIPT), "--json", "--since", "3650d", "--no-brokan"],
+                                  capture_output=True, text=True, timeout=60, env={**os.environ, "HOME": temp})
+            self.assertEqual(proc.returncode, 0, proc.stderr)
+            self.assertEqual(sorted(s["source"] for s in json.loads(proc.stdout)["sessions"]),
+                             ["claude", "claude", "codex"])
+
+
+if __name__ == "__main__":
+    unittest.main()

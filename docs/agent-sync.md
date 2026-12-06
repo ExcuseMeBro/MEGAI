@@ -13,7 +13,8 @@ megai-agent-sync --check                        # list pending changes, write no
 megai-agent-sync                                # apply
 ```
 
-The installer copies `scripts/agent_sync.py` to `~/.local/bin/megai-agent-sync`
+The installer copies `scripts/agent_sync.py` to `~/.local/bin/megai-agent-sync`,
+`scripts/megai_notify.py` to `~/.local/bin/megai-notify`
 and `scripts/agent-hooks/{test-guard,action-boundary}.mjs` to `~/.local/share/megai-agent-hooks/`.
 Both commands are idempotent; a second run prints `in sync`.
 
@@ -29,6 +30,9 @@ Both commands are idempotent; a second run prints `in sync`.
 | `megai-action-boundary` extension | `PreToolUse` hook (`Bash`, Brokan deletes): `ask` | `PreToolUse` hook, trusted: `deny` |
 | — | `permissions.deny`: `Read(~/.ssh/id_*)` | — |
 | `megai-keep-going` core | — (Pi applies it to GPT only) | refreshed `~/.codex/hooks/keep-going-core.mjs` |
+| `megai-notify` extension | `UserPromptSubmit`, `Stop`, `Notification` hooks | `UserPromptSubmit` hook, trusted, and `notify = [...]` |
+| — | `env`: `BASH_DEFAULT_TIMEOUT_MS=600000`, `BASH_MAX_TIMEOUT_MS=7200000` | — |
+| retired MCP servers (`agentmemory`, `orbit`, `openbot_context7`) | removed | removed |
 
 Details:
 
@@ -43,9 +47,27 @@ Details:
   other links are left alone.
 - Codex 0.171 no longer reads `~/.codex/prompts`, so Pi prompts become skills whose
   description says they run only when the user invokes `/name`.
-- Existing MCP servers are never changed. Pi's MCP servers are removed from
-  Claude's `deniedMcpServers`; other denials are kept. Claude defers MCP tools,
-  like Pi's `exposure: deferred`.
+- Every Claude home is synced: `~/.claude` and each `~/.claude-<N>` that has its own
+  `settings.json` (T3 Code runs extra accounts with `CLAUDE_CONFIG_DIR`). Those homes
+  link `CLAUDE.md`, skills and commands to `~/.claude` but keep their own settings and
+  MCP list, so before this they ran without the guards and with stale servers.
+- Existing MCP servers are never changed, except the retired ones, which are removed.
+  Servers with a `url` (streamable HTTP) are synced like stdio ones. Pi's MCP servers
+  are removed from Claude's `deniedMcpServers`; other denials are kept. Claude defers
+  MCP tools, like Pi's `exposure: deferred`.
+- Claude's Bash tool stops a foreground command at 10 minutes unless
+  `BASH_MAX_TIMEOUT_MS` says otherwise, whatever timeout the model asks for. In three
+  days that sent 45 commands to the background, where the model polled them with
+  `sleep` loops. The sync sets the ceiling to the 2 h heavy-job budget and the default
+  to 10 minutes; a value the user already set is kept.
+- `megai-notify` tells the user when a turn of 3 minutes or more ends or the agent
+  needs an answer (desktop notification; Telegram when
+  `~/.config/megai/notify.env` holds `TELEGRAM_BOT_TOKEN` and `TELEGRAM_CHAT_ID`).
+  Its hooks are added only when the command is installed, an existing Codex `notify`
+  program is kept, and `MEGAI_NOTIFY=0` turns it off. `megai-notify test` shows where a
+  message went. Messages carry the agent, the project folder name and the duration only.
+- A `rex __internal` hook is dropped only when `rex` is not installed (it failed on
+  every session start); the retired `ecc` marketplace entry is removed.
 - The hook adapter imports `~/.pi/agent/extensions/megai-test-guard/guard.mjs`
   live. It blocks a `git push` to dev whose range weakens tests (unless a commit
   carries `Test-Change:`) or exceeds `MEGAI_DIFF_LIMIT`. Errors fail open.

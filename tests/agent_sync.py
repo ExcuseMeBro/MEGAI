@@ -28,10 +28,17 @@ from pathlib import Path
 home = Path(os.environ["HOME"])
 with open(home / "claude-calls.log", "a") as log:
     log.write(json.dumps(sys.argv[1:]) + "\\n")
+# Like the real CLI: an extra home (CLAUDE_CONFIG_DIR) keeps its own .claude.json.
+config_dir = os.environ.get("CLAUDE_CONFIG_DIR")
+path = Path(config_dir) / ".claude.json" if config_dir else home / ".claude.json"
+data = json.loads(path.read_text()) if path.exists() else {}
 if sys.argv[1:4] == ["mcp", "add-json", "-s"]:
-    path = home / ".claude.json"
-    data = json.loads(path.read_text()) if path.exists() else {}
     data.setdefault("mcpServers", {})[sys.argv[5]] = json.loads(sys.argv[6])
+    path.write_text(json.dumps(data))
+elif sys.argv[1:5] == ["mcp", "remove", "-s", "user"]:
+    if sys.argv[5] not in data.get("mcpServers", {}):
+        sys.exit(1)
+    del data["mcpServers"][sys.argv[5]]
     path.write_text(json.dumps(data))
 """
 
@@ -261,6 +268,139 @@ class AgentSyncTest(unittest.TestCase):
         self.assertTrue((self.home / ".claude/CLAUDE.md").is_file())
         self.assertNotIn("[hooks.state.", (self.home / ".codex/config.toml").read_text())
 
+    def install_notify(self):
+        write(self.home / ".local/bin/megai-notify", "#!/bin/sh\n")
+
+    def claude_calls(self):
+        log = self.home / "claude-calls.log"
+        return [json.loads(line) for line in log.read_text().splitlines()] if log.exists() else []
+
+    def test_every_claude_home_gets_settings_hooks_and_mcp(self):
+        """megai#1796: T3 Code runs Claude with CLAUDE_CONFIG_DIR=~/.claude-2, which had no guards."""
+        h = self.home
+        self.install_notify()
+        coauthor = {"matcher": "Bash", "hooks": [{"type": "command", "command": "bash no-coauthor.sh"}]}
+        for name in (".claude-2", ".claude-3"):
+            write(h / name / "settings.json", json.dumps({"hooks": {"PreToolUse": [coauthor]}}))
+        write(h / ".claude-3/.claude.json", json.dumps({"mcpServers": {
+            "brokan": {"command": "/bin/brokan"}, "orbit": {"type": "http", "url": "https://orbit.example/mcp"},
+            "agentmemory": {"command": "/bin/agentmemory"}}}))
+        (h / ".claude-backup").mkdir()  # not an account home
+        write(h / ".claude-backup/settings.json", "{}")
+        (h / ".claude-4").mkdir()       # no settings of its own
+        out = self.run_sync()
+        self.assertIn("claude mcp remove orbit (user scope) in .claude-3", out)
+        for name in (".claude", ".claude-2", ".claude-3"):
+            settings = json.loads((h / name / "settings.json").read_text())
+            commands = [x["command"] for g in settings["hooks"]["PreToolUse"] for x in g["hooks"]]
+            self.assertTrue(any(c.endswith('megai-agent-hooks/test-guard.mjs"') for c in commands), name)
+            self.assertTrue(any(c.endswith('megai-agent-hooks/action-boundary.mjs"') for c in commands), name)
+            self.assertEqual(settings["env"], {"BASH_DEFAULT_TIMEOUT_MS": "600000", "BASH_MAX_TIMEOUT_MS": "7200000"}, name)
+            self.assertIn("Read(~/.ssh/id_*)", settings["permissions"]["deny"], name)
+            stop = [x["command"] for g in settings["hooks"]["Stop"] for x in g["hooks"]]
+            self.assertEqual(len(stop), 1, name)
+            self.assertTrue(stop[0].endswith('megai-notify" hook --agent claude --event stop'), name)
+            self.assertEqual(settings["hooks"]["Notification"][0]["matcher"], "permission_prompt|elicitation_dialog")
+            self.assertIn("--event start", settings["hooks"]["UserPromptSubmit"][0]["hooks"][0]["command"])
+        self.assertIn("bash no-coauthor.sh", (h / ".claude-2/settings.json").read_text())
+        self.assertEqual((h / ".claude-backup/settings.json").read_text(), "{}")
+        self.assertFalse((h / ".claude-4/settings.json").exists())
+        # MCP: each home's own store; retired servers gone, the user's others kept.
+        self.assertEqual(sorted(json.loads((h / ".claude.json").read_text())["mcpServers"]), ["brokan", "figma"])
+        self.assertEqual(sorted(json.loads((h / ".claude-2/.claude.json").read_text())["mcpServers"]), ["brokan", "figma"])
+        self.assertEqual(sorted(json.loads((h / ".claude-3/.claude.json").read_text())["mcpServers"]), ["brokan", "figma"])
+        self.assertEqual(sorted(c[1] for c in self.claude_calls()), ["add-json"] * 4 + ["remove"] * 2)
+        receipts = list((h / ".pi/agent/local-change-receipts").glob("agent-sync-*"))
+        self.assertTrue((receipts[0] / "before/.claude-3/.claude.json").is_file())
+        self.assertTrue((receipts[0] / "before/.claude-2/settings.json").is_file())
+        self.assertIn("in sync", self.run_sync().splitlines())
+
+    def test_bash_timeout_already_set_by_the_user_wins(self):
+        path = self.home / ".claude/settings.json"
+        path.write_text(json.dumps({"env": {"BASH_MAX_TIMEOUT_MS": "900000", "OTHER": "1"}}))
+        self.run_sync()
+        self.assertEqual(json.loads(path.read_text())["env"],
+                         {"BASH_MAX_TIMEOUT_MS": "900000", "OTHER": "1", "BASH_DEFAULT_TIMEOUT_MS": "600000"})
+
+    def test_url_mcp_server_reaches_claude_and_codex(self):
+        mcp = self.home / ".pi/agent/mcp.json"
+        data = json.loads(mcp.read_text())
+        data["mcpServers"]["securitycontext"] = {"url": "https://mcp.securitycontext.example"}
+        data["mcpServers"]["orbit"] = {"url": "https://orbit.example/mcp"}  # retired: never re-added
+        mcp.write_text(json.dumps(data))
+        self.run_sync()
+        config = (self.home / ".codex/config.toml").read_text()
+        self.assertIn('[mcp_servers.securitycontext]\nurl = "https://mcp.securitycontext.example"\n', config)
+        self.assertNotIn("orbit", config)
+        servers = json.loads((self.home / ".claude.json").read_text())["mcpServers"]
+        self.assertEqual(servers["securitycontext"], {"type": "http", "url": "https://mcp.securitycontext.example"})
+        self.assertNotIn("orbit", servers)
+        self.assertIn("in sync", self.run_sync().splitlines())
+
+    def test_retired_leftovers_are_removed(self):
+        h = self.home
+        rex = "/bin/sh -c 'rex __internal session-start --agent codex 2>/dev/null || true'"
+        beacon = "'/x/beacon-hooks' --platform codex"
+        hooks_path = h / ".codex/hooks.json"
+        hooks = json.loads(hooks_path.read_text())
+        hooks["hooks"]["SessionStart"] = [{"hooks": [{"type": "command", "command": beacon}]},
+                                          {"hooks": [{"type": "command", "command": rex}]}]
+        hooks_path.write_text(json.dumps(hooks))
+        settings = h / ".claude/settings.json"
+        settings.write_text(json.dumps({
+            "hooks": {"SessionStart": [{"hooks": [{"type": "command", "command": rex}]}]},
+            "extraKnownMarketplaces": {"ecc": {"source": {"repo": "x/ecc"}}}}))
+        with (h / ".codex/config.toml").open("a") as fh:
+            fh.write('\n[mcp_servers.openbot_context7]\nurl = "http://127.0.0.1:1"\nenabled = false\n'
+                     '\n[mcp_servers.openbot_context7.env]\nA = "b"\n\n[mcp_servers.keep]\ncommand = "/bin/keep"\n')
+        self.run_sync()
+        config = (h / ".codex/config.toml").read_text()
+        self.assertNotIn("openbot_context7", config)
+        self.assertNotIn("127.0.0.1:1", config)
+        self.assertIn('[mcp_servers.keep]\ncommand = "/bin/keep"', config)
+        self.assertIn('[mcp_servers.brokan]\ncommand = "/bin/brokan"', config)
+        codex_hooks = json.loads(hooks_path.read_text())["hooks"]
+        self.assertEqual([x["command"] for g in codex_hooks["SessionStart"] for x in g["hooks"]], [beacon])
+        data = json.loads(settings.read_text())
+        self.assertNotIn("SessionStart", data["hooks"])
+        self.assertNotIn("extraKnownMarketplaces", data)
+
+    def test_rex_hooks_stay_while_rex_is_installed(self):
+        write(self.bin / "rex", "#!/bin/sh\n")
+        (self.bin / "rex").chmod(0o755)
+        rex = "rex __internal session-start --agent claude"
+        settings = self.home / ".claude/settings.json"
+        settings.write_text(json.dumps({"hooks": {"SessionStart": [{"hooks": [{"type": "command", "command": rex}]}]}}))
+        self.run_sync()
+        self.assertEqual(json.loads(settings.read_text())["hooks"]["SessionStart"][0]["hooks"][0]["command"], rex)
+
+    def test_notify_reaches_codex_and_is_trusted(self):
+        self.install_notify()
+        self.run_sync()
+        config = (self.home / ".codex/config.toml").read_text()
+        line = f'notify = ["{self.home}/.local/bin/megai-notify", "hook", "--agent", "codex", "--event", "stop"]\n'
+        self.assertIn(line, config)
+        self.assertLess(config.index(line), config.index("["))  # top-level, before the first table
+        hooks = json.loads((self.home / ".codex/hooks.json").read_text())["hooks"]
+        start = hooks["UserPromptSubmit"][0]["hooks"][0]["command"]
+        self.assertTrue(start.endswith('megai-notify" hook --agent codex --event start'))
+        self.assertEqual(config.count("trusted_hash"), 4)  # keep-going, test-guard, boundary, notify start
+        self.assertIn("in sync", self.run_sync().splitlines())
+
+    def test_existing_codex_notify_program_is_kept(self):
+        self.install_notify()
+        path = self.home / ".codex/config.toml"
+        path.write_text('notify = ["/usr/local/bin/mine"]\n' + path.read_text())
+        self.run_sync()
+        self.assertEqual(path.read_text().count("notify ="), 1)
+        self.assertIn('notify = ["/usr/local/bin/mine"]', path.read_text())
+
+    def test_without_megai_notify_no_notify_hook_is_added(self):
+        self.run_sync()
+        self.assertNotIn("megai-notify", (self.home / ".claude/settings.json").read_text())
+        self.assertNotIn("megai-notify", (self.home / ".codex/hooks.json").read_text())
+        self.assertNotIn("notify =", (self.home / ".codex/config.toml").read_text())
+
     def test_installer_installs_and_is_idempotent(self):
         home = self.tmp / "fresh"
         env = {**os.environ, "HOME": str(home)}
@@ -270,6 +410,9 @@ class AgentSyncTest(unittest.TestCase):
         installed = home / ".local/bin/megai-agent-sync"
         self.assertEqual(installed.read_bytes(), SYNC.read_bytes())
         self.assertTrue(os.access(installed, os.X_OK))
+        notify = home / ".local/bin/megai-notify"
+        self.assertEqual(notify.read_bytes(), (ROOT / "scripts/megai_notify.py").read_bytes())
+        self.assertTrue(os.access(notify, os.X_OK))
         self.assertEqual((home / ".local/share/megai-agent-hooks/test-guard.mjs").read_bytes(), HOOK.read_bytes())
         self.assertEqual((home / ".local/share/megai-agent-hooks/action-boundary.mjs").read_bytes(),
                          BOUNDARY_HOOK.read_bytes())

@@ -18,6 +18,8 @@ A 30–60 minute task finishes in about that time. Wall time goes to work, not t
   cause (credential prompt, wrong remote, sleep) instead of repeating it unchanged.
 - A call past its budget is a hang, not progress: stop it, record what hung, continue
   with the rest. Never spend more than one retry on the same failing call.
+- A long command is ONE foreground call whose timeout covers it (Claude's Bash takes up to
+  2 h here); never background it to poll with `sleep`/`until` loops.
 - Context is cost: read bounded ranges, print only the tail of long output, batch
   independent reads, and do not reread files or rerun passing checks within an unchanged phase.
 - Size the ceremony to the change (Verification): never stack extra reviews, reruns or

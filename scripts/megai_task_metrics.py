@@ -1,10 +1,10 @@
 #!/usr/bin/env python3
-"""Where does agent wall time go? Read-only metrics over Pi and Claude Code sessions.
+"""Where does agent wall time go? Read-only metrics over Pi, Claude Code and Codex sessions.
 
-Reads ~/.pi/agent/sessions/**.jsonl and ~/.claude*/projects/**.jsonl (plus the local
-Brokan database for task status, when present) and reports per session and per task:
-wall time, model vs tool vs user-wait time, slowest tool calls, failures, retries,
-provider errors, compactions, idle gaps and tokens.
+Reads ~/.pi/agent/sessions/**.jsonl, ~/.claude*/projects/**.jsonl and
+~/.codex/sessions/**.jsonl (plus the local Brokan database for task status, when present)
+and reports per session and per task: wall time, model vs tool vs user-wait time, slowest
+tool calls, failures (by tool), retries, provider errors, compactions, idle gaps and tokens.
 
 Every gap between two consecutive session events is charged to the event that ends it:
 an assistant reply -> model, a tool result -> tool (by tool name), a user prompt or a
@@ -351,6 +351,98 @@ def parse_claude(path, session):
         session.tokens["output"] += _int(usage.get("output_tokens"))
 
 
+CODEX_EXIT_RE = re.compile(r'"exit_code"\s*:\s*(-?\d+)')
+CODEX_WALL_RE = re.compile(r"Wall time:? ([0-9.]+) seconds")
+CODEX_FAIL_RE = re.compile(r"\A\s*(?:Script (?:error|failed)|execution error|failed to )", re.I)
+
+
+def codex_output(output):
+    """(failed, recorded seconds or None) of a Codex tool output; reads its head and tail only."""
+    text = output if isinstance(output, str) else text_of(output)
+    probe = text[:2000] + text[-2000:] if len(text) > 4000 else text
+    codes = CODEX_EXIT_RE.findall(probe)
+    wall = CODEX_WALL_RE.search(probe)
+    failed = bool(CODEX_FAIL_RE.search(probe)) or (bool(codes) and codes[-1] != "0")
+    return failed, float(wall.group(1)) if wall else None
+
+
+def codex_prompt(content):
+    """The user's own words: Codex also sends AGENTS.md and environment blocks as user text."""
+    parts = content if isinstance(content, list) else [{"text": content}]
+    texts = [b["text"] for b in parts if isinstance(b, dict) and isinstance(b.get("text"), str)]
+    return "\n".join(t for t in texts if not t.lstrip().startswith(("<", "# AGENTS.md instructions")))
+
+
+def parse_codex(path, session):
+    """Codex rollout files: one {timestamp, type, payload} object per line."""
+    usage = None
+    for raw in _lines(path):
+        try:
+            row = json.loads(raw)
+        except ValueError:
+            continue
+        if not isinstance(row, dict) or not isinstance(row.get("payload"), dict):
+            continue
+        ts, kind, body = parse_ts(row.get("timestamp")), row.get("type"), row["payload"]
+        inner = body.get("type")
+        if kind == "session_meta":
+            session.session_id = body.get("session_id") or body.get("id") or session.session_id
+            session.cwd = body.get("cwd") or session.cwd
+        elif kind == "turn_context":
+            if isinstance(body.get("model"), str):
+                session.models[body["model"]] += 1
+            session.cwd = body.get("cwd") or session.cwd
+        elif kind == "event_msg":
+            if inner == "task_started":
+                session.add(ts, "user")  # the gap before a turn is the user's
+            elif inner == "turn_aborted":
+                session.aborts += 1
+                session.add(ts, "assistant")
+            elif inner == "task_complete":
+                session.add(ts, "assistant")
+            elif inner == "token_count" and isinstance(body.get("info"), dict):
+                usage = body["info"].get("total_token_usage") or usage
+        elif kind == "compacted":
+            session.compactions += 1
+            session.add(ts, "compaction")
+        elif kind == "response_item":
+            if inner == "message":
+                if body.get("role") == "user":
+                    text = codex_prompt(body.get("content"))
+                    if text and session.user_texts < 40:
+                        session.user_texts += 1
+                        session.vote_tasks(text, 1)
+                    if text and session.title is None:
+                        session.title = text
+                elif body.get("role") == "assistant":
+                    session.add(ts, "assistant")
+            elif inner == "reasoning":
+                session.add(ts, "assistant")
+            elif inner in ("custom_tool_call", "function_call", "local_shell_call"):
+                args = body.get("input") if inner == "custom_tool_call" else body.get("arguments")
+                if isinstance(args, str) and inner == "function_call":
+                    try:
+                        args = json.loads(args)
+                    except ValueError:
+                        pass
+                elif isinstance(args, str):
+                    args = {"code": args}
+                session.add(ts, "assistant")
+                if body.get("call_id"):
+                    session.tool_call(ts, body["call_id"], str(body.get("name") or inner), args)
+            elif inner in ("custom_tool_call_output", "function_call_output"):
+                failed, seconds = codex_output(body.get("output"))
+                session.add(ts, "tool_result", (body.get("call_id"), failed, None, seconds))
+    if isinstance(usage, dict):
+        cached = _int(usage.get("cached_input_tokens"))
+        session.tokens["input"] += max(0, _int(usage.get("input_tokens")) - cached)
+        session.tokens["cache_read"] += cached
+        session.tokens["output"] += _int(usage.get("output_tokens"))
+
+
+PARSERS = {"pi": parse_pi, "claude": parse_claude, "codex": parse_codex}
+
+
 def _seconds(ms):
     return ms / 1000 if isinstance(ms, (int, float)) and not isinstance(ms, bool) and ms >= 0 else None
 
@@ -397,6 +489,7 @@ def summarize(session, gap_threshold):
     idle = []
     durations = []
     failed = 0
+    failed_by_tool = Counter()
     signatures = Counter()
     failed_signatures = set()
     retries = retries_after_error = 0
@@ -428,6 +521,7 @@ def summarize(session, gap_threshold):
             call = session.calls.get(payload[0])
             if payload[1]:
                 failed += 1
+                failed_by_tool[call[0] if call else (payload[2] or "?")] += 1
             if call is None:
                 continue
             name, args, call_ts = call
@@ -453,6 +547,8 @@ def summarize(session, gap_threshold):
         "tool_time_s": {k: round(v) for k, v in tool_time.most_common() if round(v)},
         "tool_calls": len(session.calls),
         "failed_tool_calls": failed,
+        "failed_by_tool": dict(failed_by_tool.most_common()),
+        "calls_by_tool": dict(Counter(c[0] for c in session.calls.values()).most_common()),
         "retries": retries,
         "retries_after_error": retries_after_error,
         "provider_errors": dict(session.provider_errors),
@@ -475,7 +571,7 @@ def analyze_file(job):
     source, path, gap_threshold = job
     session = Session(source, path)
     try:
-        (parse_pi if source == "pi" else parse_claude)(path, session)
+        PARSERS[source](path, session)
     except OSError:
         return None
     if not session.events:
@@ -561,18 +657,20 @@ def merge(sessions):
     total = {"sessions": len(sessions), "wall_s": 0, "time_s": Counter(), "tool_time_s": Counter(),
              "tool_calls": 0, "failed_tool_calls": 0, "retries": 0, "retries_after_error": 0,
              "provider_errors": Counter(), "compactions": 0, "idle_gaps": 0, "idle_gap_s": 0,
-             "tokens": Counter()}
+             "tokens": Counter(), "failed_by_tool": Counter(), "calls_by_tool": Counter()}
     for s in sessions:
         total["wall_s"] += s["wall_s"]
         total["time_s"].update(s["time_s"])
         total["tool_time_s"].update(s["tool_time_s"])
         total["provider_errors"].update(s["provider_errors"])
         total["tokens"].update(s["tokens"])
+        total["failed_by_tool"].update(s.get("failed_by_tool", {}))
+        total["calls_by_tool"].update(s.get("calls_by_tool", {}))
         for key in ("tool_calls", "failed_tool_calls", "retries", "retries_after_error", "compactions"):
             total[key] += s[key]
         total["idle_gaps"] += len(s["idle_gaps"])
         total["idle_gap_s"] += sum(g["seconds"] for g in s["idle_gaps"])
-    for key in ("time_s", "tool_time_s", "provider_errors", "tokens"):
+    for key in ("time_s", "tool_time_s", "provider_errors", "tokens", "failed_by_tool", "calls_by_tool"):
         total[key] = dict(total[key].most_common())
     return total
 
@@ -584,6 +682,8 @@ def build_report(args):
         roots += [("pi", r) for r in args.pi_root]
     if args.source in ("claude", "all"):
         roots += [("claude", r) for r in args.claude_root]
+    if args.source in ("codex", "all"):
+        roots += [("codex", r) for r in args.codex_root]
     sessions = collect(roots, since_ts, args.gap * 60, args.jobs)
     if args.task:
         wanted = args.task.lower()
@@ -688,13 +788,19 @@ def render(report, args):
         lines.append(f"  {dur(secs):>9}  {100 * secs / total:5.1f}%  {label}")
     lines.append(f"  total wall {dur(summary['wall_s'])}; {counts_line(summary)}")
     lines.append(f"  {token_line(summary['tokens'])}")
+    if summary["failed_by_tool"]:
+        lines.append("\n== Failed tool calls by tool ==")
+        for name, count in list(summary["failed_by_tool"].items())[:max(args.top * 2, 10)]:
+            calls = summary["calls_by_tool"].get(name, 0)
+            share = f"{100 * count / calls:5.1f}%" if calls else "    ?"
+            lines.append(f"  {count:>6} of {calls:>6}  {share}  {name[:40]}")
     return "\n".join(lines)
 
 
 def main(argv=None):
     parser = argparse.ArgumentParser(prog="megai-task-metrics", description=__doc__.split("\n\n")[0])
     parser.add_argument("--since", type=parse_since, default=parse_since("7d"), help="window, e.g. 7d, 12h (default 7d)")
-    parser.add_argument("--source", choices=("pi", "claude", "all"), default="all")
+    parser.add_argument("--source", choices=("pi", "claude", "codex", "all"), default="all")
     parser.add_argument("--task", help="only sessions that mention this task id, e.g. megai#1790")
     parser.add_argument("--json", action="store_true", help="machine-readable output")
     parser.add_argument("--top", type=int, default=5, help="slowest tool calls per session (default 5)")
@@ -703,11 +809,14 @@ def main(argv=None):
     parser.add_argument("--jobs", type=int, default=min(8, os.cpu_count() or 1))
     parser.add_argument("--pi-root", action="append", help="Pi sessions dir (repeatable)")
     parser.add_argument("--claude-root", action="append", help="Claude Code projects dir (repeatable)")
+    parser.add_argument("--codex-root", action="append", help="Codex sessions dir (repeatable)")
     parser.add_argument("--brokan-db", default=os.environ.get("BROKAN_DB", str(Path.home() / "brokan/brokan.db")))
     parser.add_argument("--no-brokan", action="store_true")
     args = parser.parse_args(argv)
     args.pi_root = args.pi_root or [str(Path.home() / ".pi/agent/sessions")]
-    args.claude_root = args.claude_root or [str(Path.home() / d / "projects") for d in (".claude", ".claude-2")]
+    # Every Claude home: T3 Code runs extra accounts from ~/.claude-<N>.
+    args.claude_root = args.claude_root or [str(p) for p in sorted(Path.home().glob(".claude*/projects")) if p.is_dir()]
+    args.codex_root = args.codex_root or [str(Path.home() / ".codex/sessions")]
     args.top = max(0, args.top)
     report = build_report(args)
     if args.json:

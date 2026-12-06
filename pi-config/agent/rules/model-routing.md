@@ -17,6 +17,10 @@ the worker; megai#1620, megai#1621):
   medium for DeepSeek work, DeepSeek high for GPT work); it falls back once by itself.
 - A provider failing with quota, auth or outage errors: rerun the lane on the next healthy
   model: GPT Sol → `anthropic/claude-opus-5-5` → DeepSeek → `antigravity/gemini-4-hydrogen`.
+- Native Claude subagents (the `Agent` tool in a Claude session) name their model the same
+  way: `haiku` for search, reading and summaries; `sonnet` for bounded edits, tests and
+  mechanical work; the session's own model only for the first bullet's work. Measured
+  (megai#1796): 50 of 74 subagents ran on Opus, most of them on search or bounded edits.
 
 Pi sessions do this per prompt through the `megai-model-router` extension (`/route`). Each
 router tier has `backups` (config.json) on other providers; a provider that states a quota

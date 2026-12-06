@@ -18,3 +18,5 @@
 - test-sleep.sh finishes in under 60 s (source: megai#1792)
 - `node --test tests/pi-rpc-hold.test.mjs` passes: in an rpc session acp_delegate calls run blocking, so no acp_delegate_wait loops (source: megai#1792)
 - `python3 -m unittest tests.megai_task_metrics` passes (source: megai#1792)
+- `megai-agent-sync --check` reports 0 changes with every Claude home (`~/.claude`, `~/.claude-<N>`) holding the test-guard and action-boundary hooks and `BASH_MAX_TIMEOUT_MS` (source: megai#1796)
+- `python3 -m unittest tests.megai_notify` and `node --test tests/pi-notify.test.mjs` pass: a turn under the threshold stays silent, a notify hook prints nothing and exits 0 (source: megai#1796)

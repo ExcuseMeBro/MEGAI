@@ -360,6 +360,11 @@ if ! skip megai; then
 		note "installed $BIN/megai-task-resources and $BIN/megai-deliver"
 		install -m 755 "$tmp/megai/scripts/megai_task_metrics.py" "$BIN/megai-task-metrics" 2>>"$LOG" &&
 			note "installed $BIN/megai-task-metrics" || warn "could not install megai-task-metrics (see log)"
+		if [ -f "$tmp/megai/scripts/megai_notify.py" ]; then
+			install -m 755 "$tmp/megai/scripts/megai_notify.py" "$BIN/megai-notify" 2>>"$LOG" &&
+				note "installed $BIN/megai-notify (megai-agent-sync wires it into Claude Code and Codex)" ||
+				warn "could not install megai-notify (see log)"
+		fi
 	else
 		warn "could not clone MEGAI dev; install megai-task-resources and megai-deliver later with scripts/install_task_resources.py, and megai-task-metrics with install -m 755 scripts/megai_task_metrics.py ~/.local/bin/megai-task-metrics"
 	fi
