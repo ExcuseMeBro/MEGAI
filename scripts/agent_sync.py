@@ -15,8 +15,8 @@ What it syncs:
   - prompts: Pi prompts become Claude commands and Codex skills (/mdev etc.)
   - MCP: Pi mcp.json servers (stdio and url) missing in Claude/Codex are added; the
     retired ones (RETIRED_MCP) are removed
-  - hooks: megai-test-guard and megai-action-boundary (PreToolUse) for both, trusted in
-    Codex; Codex keep-going Stop hook gets Pi's current keep-going-core.mjs; megai-notify
+  - hooks: megai-test-guard, megai-action-boundary and the tgrep guard (PreToolUse) for
+    both, trusted in Codex; Codex keep-going Stop hook gets Pi's current keep-going-core.mjs; megai-notify
     (long turn finished, agent waits for the user) for both; dead `rex` hooks are dropped
   - Claude permissions: SSH private keys are denied to the Read tool
   - Claude Bash: `env.BASH_MAX_TIMEOUT_MS` (2 h) and `env.BASH_DEFAULT_TIMEOUT_MS` (10 min),
@@ -62,7 +62,8 @@ with the `tgrep` CLI through the shell by default, as Pi does:
 `tgrep --no-index -nH --no-heading -S -m 5 -F -- PATTERN PATH` for literals
 (drop `-F` for regex) and `tgrep --no-index --files --glob GLOB PATH` for
 filenames. Never build an index or start `tgrep serve` unless the task asks.
-Use `rg` with the same flags only when tgrep is missing or fails. Shared state stays shared:
+Use `rg` with the same flags only when tgrep is missing or fails; a `tgrep-guard` hook
+enforces this (native Grep/Glob, `grep -r` and plain `rg` are denied). Shared state stays shared:
 Brokan MCP, `.pi/project.json` project bindings, and the heavy-job slots via
 `~/.local/bin/megai-task-resources slot -- CMD`.
 Pi's skills and the `/mdev`, `/prdev`, `/rwbrowser` prompts are installed here
@@ -446,6 +447,10 @@ def hook_cmd(script: str) -> str:
 # Codex has no "ask", so the same calls are denied there with a reason.
 CLAUDE_BOUNDARY_MATCHER = "Bash|mcp__brokan__delete_task|mcp__brokan__delete_project"
 CODEX_BOUNDARY_CMD = hook_cmd("action-boundary.mjs") + " --agent codex"
+# tgrep is the default search, as in Pi: native Grep/Glob, `grep -r` and plain `rg` are denied
+# with the tgrep command to use instead (rule: Pi's tgrep/search-policy.mjs, guardTgrepFirst).
+CLAUDE_TGREP_MATCHER = "Bash|Grep|Glob"
+CODEX_TGREP_CMD = hook_cmd("tgrep-guard.mjs") + " --agent codex"
 # Read-tool rules only: a private key read would go to the model provider.
 CLAUDE_DENY = ("Read(~/.ssh/id_*)",)
 
@@ -464,7 +469,8 @@ def notify_cmd(agent: str, event: str) -> str:
 
 CODEX_NOTIFY_START_CMD = notify_cmd("codex", "start")
 # Codex hooks this script may trust: exact commands only, never a substring match.
-MANAGED_CODEX_HOOKS = {hook_cmd("test-guard.mjs"), CODEX_BOUNDARY_CMD, CODEX_KEEP_GOING_CMD, CODEX_NOTIFY_START_CMD}
+MANAGED_CODEX_HOOKS = {hook_cmd("test-guard.mjs"), CODEX_BOUNDARY_CMD, CODEX_TGREP_CMD, CODEX_KEEP_GOING_CMD,
+                       CODEX_NOTIFY_START_CMD}
 
 
 def drop_dead_rex_hooks(hooks: dict) -> None:
@@ -547,6 +553,7 @@ def sync_claude_settings_file(path: Path, receipt: Receipt):
     # Pi's keep-going applies to GPT models only by default, so Claude gets no Stop hook.
     ensure_hook(hooks, "PreToolUse", "Bash", hook_cmd("test-guard.mjs"), 30)
     ensure_hook(hooks, "PreToolUse", CLAUDE_BOUNDARY_MATCHER, hook_cmd("action-boundary.mjs"), 10)
+    ensure_hook(hooks, "PreToolUse", CLAUDE_TGREP_MATCHER, hook_cmd("tgrep-guard.mjs"), 10)
     if NOTIFY_BIN.is_file():
         ensure_hook(hooks, "UserPromptSubmit", None, notify_cmd("claude", "start"), 5)
         ensure_hook(hooks, "Stop", None, notify_cmd("claude", "stop"), 5)
@@ -634,10 +641,11 @@ def trust_codex_hooks(receipt: Receipt):
 def sync_codex_hooks(receipt: Receipt):
     path = CODEX / "hooks.json"
     data = read_json(path, {"hooks": {}})
-    data["description"] = "MEGAI (synced from Pi): keep-going Stop hook, test-weakening push guard and action boundary."
+    data["description"] = "MEGAI (synced from Pi): keep-going Stop hook, test-weakening push guard, action boundary and tgrep guard."
     hooks = data.setdefault("hooks", {})
     ensure_hook(hooks, "PreToolUse", None, hook_cmd("test-guard.mjs"), 30)
     ensure_hook(hooks, "PreToolUse", None, CODEX_BOUNDARY_CMD, 10)
+    ensure_hook(hooks, "PreToolUse", None, CODEX_TGREP_CMD, 10)
     if NOTIFY_BIN.is_file():
         ensure_hook(hooks, "UserPromptSubmit", None, CODEX_NOTIFY_START_CMD, 5)
     drop_dead_rex_hooks(hooks)
@@ -657,7 +665,7 @@ def main(argv=None):
     args = ap.parse_args(argv)
     names: list[str] = []
     for need in (PI / "AGENTS.md", PI / "APPEND_SYSTEM.md", PI / "settings.json", HOOKS_SRC / "test-guard.mjs",
-                 HOOKS_SRC / "action-boundary.mjs"):
+                 HOOKS_SRC / "action-boundary.mjs", HOOKS_SRC / "tgrep-guard.mjs"):
         if not need.exists():
             sys.exit(f"missing {need}")
     receipt = Receipt(args.check)

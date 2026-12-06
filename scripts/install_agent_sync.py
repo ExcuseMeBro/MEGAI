@@ -6,7 +6,7 @@
 
 Installs `scripts/agent_sync.py` as `~/.local/bin/megai-agent-sync`,
 `scripts/megai_notify.py` as `~/.local/bin/megai-notify` (the hooks the sync adds call it) and
-`scripts/agent-hooks/{test-guard,action-boundary}.mjs` into `~/.local/share/megai-agent-hooks/`.
+`scripts/agent-hooks/{test-guard,action-boundary,tgrep-guard}.mjs` into `~/.local/share/megai-agent-hooks/`.
 """
 import os
 import stat
@@ -20,6 +20,7 @@ FILES = (
     (SCRIPTS / "megai_notify.py", ".local/bin/megai-notify", True),
     (SCRIPTS / "agent-hooks/test-guard.mjs", ".local/share/megai-agent-hooks/test-guard.mjs", False),
     (SCRIPTS / "agent-hooks/action-boundary.mjs", ".local/share/megai-agent-hooks/action-boundary.mjs", False),
+    (SCRIPTS / "agent-hooks/tgrep-guard.mjs", ".local/share/megai-agent-hooks/tgrep-guard.mjs", False),
 )
 
 

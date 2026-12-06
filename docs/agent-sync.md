@@ -15,7 +15,7 @@ megai-agent-sync                                # apply
 
 The installer copies `scripts/agent_sync.py` to `~/.local/bin/megai-agent-sync`,
 `scripts/megai_notify.py` to `~/.local/bin/megai-notify`
-and `scripts/agent-hooks/{test-guard,action-boundary}.mjs` to `~/.local/share/megai-agent-hooks/`.
+and `scripts/agent-hooks/{test-guard,action-boundary,tgrep-guard}.mjs` to `~/.local/share/megai-agent-hooks/`.
 Both commands are idempotent; a second run prints `in sync`.
 
 ## What is synced
@@ -28,6 +28,7 @@ Both commands are idempotent; a second run prints `in sync`.
 | `mcp.json` servers | added with `claude mcp add-json -s user` | appended to `config.toml` |
 | `megai-test-guard` extension | `PreToolUse` hook (`Bash`) | `PreToolUse` hook, trusted |
 | `megai-action-boundary` extension | `PreToolUse` hook (`Bash`, Brokan deletes): `ask` | `PreToolUse` hook, trusted: `deny` |
+| `tgrep` extension (search policy) | `PreToolUse` hook (`Bash`, `Grep`, `Glob`): `deny` | `PreToolUse` hook, trusted: `deny` |
 | — | `permissions.deny`: `Read(~/.ssh/id_*)` | — |
 | `megai-keep-going` core | — (Pi applies it to GPT only) | refreshed `~/.codex/hooks/keep-going-core.mjs` |
 | `megai-notify` extension | `UserPromptSubmit`, `Stop`, `Notification` hooks | `UserPromptSubmit` hook, trusted, and `notify = [...]` |
@@ -84,6 +85,12 @@ Details:
   denial). Codex rejects `ask`, so it gets `deny` with a reason. Broad `pkill`/`killall`
   is denied in both. If the boundary module cannot load, Claude asks and Codex denies;
   routine calls never get output.
+- The tgrep guard imports `~/.pi/agent/extensions/tgrep/search-policy.mjs` live
+  (`guardTgrepFirst`): Claude's native Grep/Glob tools, `grep -r` (any path) and plain `rg`
+  are denied with the tgrep command to use. Allowed: tgrep itself, `... | rg x` and other
+  pipe filters, `tgrep ... || rg ...` fallbacks, `rg -uuu`/`--hidden`/`--no-ignore` for
+  exhaustive coverage, `rg --version`, and any `rg` when no tgrep is on PATH. A missing
+  or broken policy passes silently: search is not a safety boundary.
 - Claude's `permissions.deny` gains `Read(~/.ssh/id_*)`; existing rules are kept.
 - Codex runs a hook only after its hash is trusted (`[hooks.state."<key>"]
   trusted_hash` in `config.toml`). The sync reads the current hashes from

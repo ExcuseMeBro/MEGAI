@@ -19,6 +19,8 @@ INSTALL = ROOT / "scripts/install_agent_sync.py"
 HOOK = ROOT / "scripts/agent-hooks/test-guard.mjs"
 BOUNDARY_HOOK = ROOT / "scripts/agent-hooks/action-boundary.mjs"
 BOUNDARY = ROOT / "pi-defaults/extensions/megai-action-boundary/boundary.mjs"
+TGREP_HOOK = ROOT / "scripts/agent-hooks/tgrep-guard.mjs"
+TGREP_POLICY = ROOT / "pi-defaults/extensions/tgrep/search-policy.mjs"
 GUARD = ROOT / "pi-defaults/extensions/megai-test-guard/guard.mjs"
 BEGIN = "<!-- megai:task-resources:begin -->"
 
@@ -108,6 +110,7 @@ class AgentSyncTest(unittest.TestCase):
         write(pi / "extensions/megai-keep-going/keep-going-core.mjs", "export const NUDGE = 'v2';\n")
         write(self.home / ".local/share/megai-agent-hooks/test-guard.mjs", HOOK.read_text())
         write(self.home / ".local/share/megai-agent-hooks/action-boundary.mjs", BOUNDARY_HOOK.read_text())
+        write(self.home / ".local/share/megai-agent-hooks/tgrep-guard.mjs", TGREP_HOOK.read_text())
         # Existing agent state: an older identical copy (beta, missing extra.sh) and a divergent one.
         skill(self.home / ".claude/skills", "beta")
         skill(self.home / ".codex/skills", "alpha", "locally changed\n")
@@ -231,15 +234,18 @@ class AgentSyncTest(unittest.TestCase):
         self.assertIn("megai-agent-hooks/test-guard.mjs", pre[0]["hooks"][0]["command"])
         self.assertEqual(pre[1]["matcher"], "Bash|mcp__brokan__delete_task|mcp__brokan__delete_project")
         self.assertTrue(pre[1]["hooks"][0]["command"].endswith('megai-agent-hooks/action-boundary.mjs"'))
+        self.assertEqual(pre[2]["matcher"], "Bash|Grep|Glob")
+        self.assertTrue(pre[2]["hooks"][0]["command"].endswith('megai-agent-hooks/tgrep-guard.mjs"'))
         self.assertEqual(settings["permissions"]["deny"], ["Bash(rm -rf /)", "Read(~/.ssh/id_*)"])
         self.assertNotIn("Stop", settings["hooks"])
         hooks = json.loads((h / ".codex/hooks.json").read_text())["hooks"]
         self.assertEqual(len(hooks["Stop"]), 2)
         self.assertIn("test-guard.mjs", hooks["PreToolUse"][0]["hooks"][0]["command"])
         self.assertTrue(hooks["PreToolUse"][1]["hooks"][0]["command"].endswith('action-boundary.mjs" --agent codex'))
+        self.assertTrue(hooks["PreToolUse"][2]["hooks"][0]["command"].endswith('tgrep-guard.mjs" --agent codex'))
         self.assertEqual((h / ".codex/hooks/keep-going-core.mjs").read_text(), "export const NUDGE = 'v2';\n")
-        self.assertEqual(config.count("[hooks.state."), 3)
-        self.assertEqual(config.count("trusted_hash = \"sha256:"), 3)
+        self.assertEqual(config.count("[hooks.state."), 4)
+        self.assertEqual(config.count("trusted_hash = \"sha256:"), 4)
         self.assertNotIn(":Stop:1:0", config)
         self.assertEqual(oct(receipts[0].stat().st_mode & 0o777), "0o700")
 
@@ -253,7 +259,7 @@ class AgentSyncTest(unittest.TestCase):
         path.write_text(stale)
         self.run_sync()
         config = path.read_text()
-        self.assertEqual(config.count("[hooks.state."), 3)
+        self.assertEqual(config.count("[hooks.state."), 4)
         self.assertNotIn('"sha256:00', config)
 
     def test_stale_pi_link_removed_and_foreign_link_kept(self):
@@ -303,6 +309,7 @@ class AgentSyncTest(unittest.TestCase):
             commands = [x["command"] for g in settings["hooks"]["PreToolUse"] for x in g["hooks"]]
             self.assertTrue(any(c.endswith('megai-agent-hooks/test-guard.mjs"') for c in commands), name)
             self.assertTrue(any(c.endswith('megai-agent-hooks/action-boundary.mjs"') for c in commands), name)
+            self.assertTrue(any(c.endswith('megai-agent-hooks/tgrep-guard.mjs"') for c in commands), name)
             self.assertEqual(settings["env"], {"BASH_DEFAULT_TIMEOUT_MS": "600000", "BASH_MAX_TIMEOUT_MS": "7200000"}, name)
             self.assertIn("Read(~/.ssh/id_*)", settings["permissions"]["deny"], name)
             stop = [x["command"] for g in settings["hooks"]["Stop"] for x in g["hooks"]]
@@ -438,7 +445,7 @@ class AgentSyncTest(unittest.TestCase):
         hooks = json.loads((self.home / ".codex/hooks.json").read_text())["hooks"]
         start = hooks["UserPromptSubmit"][0]["hooks"][0]["command"]
         self.assertTrue(start.endswith('megai-notify" hook --agent codex --event start'))
-        self.assertEqual(config.count("trusted_hash"), 4)  # keep-going, test-guard, boundary, notify start
+        self.assertEqual(config.count("trusted_hash"), 5)  # keep-going, test-guard, boundary, tgrep, notify start
         self.assertIn("in sync", self.run_sync().splitlines())
 
     def test_existing_codex_notify_program_is_kept(self):
@@ -470,6 +477,7 @@ class AgentSyncTest(unittest.TestCase):
         self.assertEqual((home / ".local/share/megai-agent-hooks/test-guard.mjs").read_bytes(), HOOK.read_bytes())
         self.assertEqual((home / ".local/share/megai-agent-hooks/action-boundary.mjs").read_bytes(),
                          BOUNDARY_HOOK.read_bytes())
+        self.assertEqual((home / ".local/share/megai-agent-hooks/tgrep-guard.mjs").read_bytes(), TGREP_HOOK.read_bytes())
         second = subprocess.run([sys.executable, str(INSTALL), str(home)], env=env, capture_output=True,
                                 text=True, check=True).stdout
         self.assertIn("already installed", second)
@@ -587,6 +595,60 @@ class ActionBoundaryHookTest(unittest.TestCase):
         self.assertIsNone(self.hook({"tool_name": "Read", "tool_input": {"file_path": "/tmp/x"}}))
 
     def test_bad_input_carries_no_tool_and_passes(self):
+        self.assertIsNone(self.hook("not json"))
+
+
+
+@unittest.skipUnless(shutil.which("node"), "node required")
+class TgrepGuardHookTest(unittest.TestCase):
+    def setUp(self):
+        self.tmp = Path(tempfile.mkdtemp(prefix="agent-tgrep-test-"))
+        self.home = self.tmp / "home"
+        write(self.home / ".pi/agent/extensions/tgrep/search-policy.mjs", TGREP_POLICY.read_text())
+        self.bin = self.tmp / "bin"
+        write(self.bin / "tgrep", "#!/bin/sh\n")
+        (self.bin / "tgrep").chmod(0o755)
+
+    def tearDown(self):
+        shutil.rmtree(self.tmp)
+
+    def hook(self, payload, agent="claude", tgrep=True):
+        args = [shutil.which("node"), str(TGREP_HOOK)] + (["--agent", agent] if agent != "claude" else [])
+        path = f"{self.bin}:/usr/bin:/bin" if tgrep else "/usr/bin:/bin"
+        done = subprocess.run(args, input=payload if isinstance(payload, str) else json.dumps(payload),
+                              capture_output=True, text=True, timeout=30, check=False,
+                              env={"HOME": str(self.home), "PATH": path})
+        self.assertEqual(done.returncode, 0, done.stderr)
+        if not done.stdout.strip():
+            return None
+        out = json.loads(done.stdout)["hookSpecificOutput"]
+        self.assertEqual(out["hookEventName"], "PreToolUse")
+        self.assertIn("tgrep --no-index", out["permissionDecisionReason"])
+        return out["permissionDecision"]
+
+    def bash(self, command, **kw):
+        return self.hook({"tool_name": "Bash", "tool_input": {"command": command}}, **kw)
+
+    def test_claude_denies_native_search_and_plain_rg(self):
+        self.assertEqual(self.hook({"tool_name": "Grep", "tool_input": {"pattern": "x"}}), "deny")
+        self.assertEqual(self.hook({"tool_name": "Glob", "tool_input": {"pattern": "**/*.py"}}), "deny")
+        self.assertEqual(self.bash("rg -n config src"), "deny")
+        self.assertEqual(self.bash("grep -rn config src"), "deny")
+        for command in ("tgrep --no-index -n -F x src", "ps aux | rg node", "rg -uuu x .", "ls -la"):
+            self.assertIsNone(self.bash(command), command)
+        self.assertIsNone(self.hook({"tool_name": "Read", "tool_input": {"file_path": "/tmp/x"}}))
+
+    def test_codex_argv_shell_is_checked(self):
+        argv = {"tool_name": "exec_command", "tool_input": {"cmd": ["bash", "-lc", "rg -n x src"]}}
+        self.assertEqual(self.hook(argv, "codex"), "deny")
+        argv["tool_input"]["cmd"][2] = "tgrep --no-index -n x src || rg -n x src"
+        self.assertIsNone(self.hook(argv, "codex"))
+
+    def test_rg_passes_without_tgrep_and_missing_policy_fails_open(self):
+        self.assertIsNone(self.bash("rg -n x src", tgrep=False))
+        shutil.rmtree(self.home / ".pi")
+        self.assertIsNone(self.bash("rg -n x src"))
+        self.assertIsNone(self.hook({"tool_name": "Grep", "tool_input": {"pattern": "x"}}))
         self.assertIsNone(self.hook("not json"))
 
 

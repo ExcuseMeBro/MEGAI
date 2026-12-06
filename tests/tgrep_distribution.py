@@ -10,12 +10,12 @@ from slim_distribution import Slim
 
 class Tgrep(Slim):
     def test_tgrep_installer_reuses_pinned_cli_without_network_or_indexing(self):
-        self.stub("tgrep", 'test "$*" = "--version" || exit 9\necho "tgrep 1.0.4"\n')
+        self.stub("tgrep", 'test "$*" = "--version" || exit 9\necho "tgrep 1.3.0"\n')
         before = (self.bin / "tgrep").read_bytes()
         self.run_cmd("bash", str(self.megai / "lib/install_tgrep.sh"))
         self.assertEqual((self.bin / "tgrep").read_bytes(), before)
         state = json.loads((self.megai / "state.json").read_text())
-        self.assertEqual(state["tools"]["tgrep"]["version"], "tgrep 1.0.4")
+        self.assertEqual(state["tools"]["tgrep"]["version"], "tgrep 1.3.0")
         self.assertEqual(state["keep"], {"value": 42})
         calls = (self.home / "calls").read_text() if (self.home / "calls").exists() else ""
         self.assertNotIn("curl", calls)

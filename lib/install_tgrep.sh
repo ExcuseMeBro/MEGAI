@@ -19,11 +19,11 @@ jq -e '.tools == null or (.tools | type == "object")' "$STATE_FILE" >/dev/null |
 
 if ! command -v tgrep >/dev/null 2>&1; then
   case "$(uname -s)/$(uname -m)" in
-    Darwin/arm64) platform=aarch64-apple-darwin; expected=9ef13569d6725bb50497671506c914aaf6602fb0631810c8d100214498497ec8 ;;
-    Darwin/x86_64) platform=x86_64-apple-darwin; expected=10c73c378d92c93f81d12706bc02c413c7626c4ed8f178ac0d23abd461bbd643 ;;
-    Linux/aarch64|Linux/arm64) platform=aarch64-unknown-linux-musl; expected=8df6ab6ab6d859c38df3c6ee39c39bab66165761371a46a325021dd3c25607fb ;;
-    Linux/x86_64) platform=x86_64-unknown-linux-musl; expected=81fd408f619fc1a316ed0618b2d2062b463631bdfd71123050580293817074fb ;;
-    *) die "No pinned tgrep for this platform; provision trusted tgrep 1.0.4 or use rg" ;;
+    Darwin/arm64) platform=aarch64-apple-darwin; expected=86e91a3d59d5c38af2ea49a2739dd4c06d1d7b119552732b2e37992adf8eebb3 ;;
+    Darwin/x86_64) platform=x86_64-apple-darwin; expected=9e35b9972f44c6c4416106dc5fa5a33d894b2b4bab02a8bac2f1db088b58e4ee ;;
+    Linux/aarch64|Linux/arm64) platform=aarch64-unknown-linux-musl; expected=4d1cf675791e6ed7352c88b99c36bb99552e8551ad5be2e0b84f42f14f7df68c ;;
+    Linux/x86_64) platform=x86_64-unknown-linux-musl; expected=9d6966e6234243f9afc05d8e9c6644acbcc4c8f8b0d910c378adacc5921803b1 ;;
+    *) die "No pinned tgrep for this platform; provision trusted tgrep 1.3.0 or use rg" ;;
   esac
   target="$MEGAI_HOME/bin/tgrep"
   python3 - "$MEGAI_HOME/lib" "$target" <<'PY'
@@ -38,7 +38,7 @@ PY
   tmp="$(mktemp -d "$MEGAI_HOME/bin/.tgrep.XXXXXX")"
   trap 'rm -rf "$tmp"' EXIT
   curl --proto '=https' --proto-redir '=https' -fsSL --connect-timeout 10 --max-time 180 \
-    "https://github.com/microsoft/tgrep/releases/download/v1.0.4/tgrep-v1.0.4-$platform.tar.gz" -o "$tmp/archive.tar.gz"
+    "https://github.com/microsoft/tgrep/releases/download/v1.3.0/tgrep-v1.3.0-$platform.tar.gz" -o "$tmp/archive.tar.gz"
   python3 - "$MEGAI_HOME/lib" "$tmp" "$expected" "$target" <<'PY'
 import hashlib
 import os
@@ -63,7 +63,7 @@ with tarfile.open(archive, "r:gz") as bundle:
     binary.write_bytes(bundle.extractfile(matches[0]).read())
     binary.chmod(0o700)
 version = subprocess.run([str(binary), "--version"], capture_output=True, text=True, timeout=10)
-if version.returncode or version.stdout.strip() != "tgrep 1.0.4":
+if version.returncode or version.stdout.strip() != "tgrep 1.3.0":
     raise SystemExit("downloaded tgrep failed identity verification")
 safe(target)
 os.link(binary, target)  # Atomic publication, never overwrite a concurrent/user destination.
@@ -72,6 +72,6 @@ PY
 fi
 bin="$(command -v tgrep)"
 version="$(tgrep --version)" || die "tgrep identity check failed; existing executable preserved"
-[ "$version" = "tgrep 1.0.4" ] || die "Expected tgrep 1.0.4; existing executable preserved, use rg until reconciled"
+[ "$version" = "tgrep 1.3.0" ] || die "Expected tgrep 1.3.0; existing executable preserved, use rg until reconciled"
 state_set '.tools.tgrep' "$(jq -cn --arg bin "$bin" --arg version "$version" '{bin:$bin,version:$version}')"
 ok "tgrep ready -> $bin; indexing and servers remain on demand, rg remains the correctness fallback"
