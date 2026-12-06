@@ -28,6 +28,9 @@ node ~/.pi/agent/skills/megai-change-review/review.mjs --base <remote>/dev --goa
 - `--goal-file`: the Brokan task's scope and acceptance criteria (no secrets). Without it the commit messages are the goal.
 - `--model`: default `opencode-go/deepseek-v4.1-flash:high`. Name another model explicitly if you need one, for example a second
   reviewer from a different model family for a **High** risk change. Never substitute silently.
+- `--fallback-model`: default `openai-codex/gpt-6.2-sol:medium` (the other family). Used once, and named in the output,
+  only when the provider refuses the request (quota, rate limit, missing or rejected key); `off` disables it. Any
+  reviewer failure prints the tail of its stderr.
 - `--packet-only`: build the packet and stop (to inspect what the reviewer will see).
 - `--impact auto|off`: the Go call-graph Impact section (default `auto`; see below).
 

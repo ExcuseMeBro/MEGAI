@@ -416,3 +416,14 @@ export function awakeClock({ wall = Date.now, mono = () => performance.now(), ga
 }
 // After sleep the reviewer's model connection is often dead; one fresh attempt, never a loop.
 export const retryAfterSleep = ({ timedOut, sleptMs, attempt }) => timedOut && sleptMs > 0 && attempt === 1;
+
+// A reviewer that cannot reach its model (quota, rate limit, missing or rejected key) is not a review result.
+// Returns the provider's own message (redacted, one line) so the caller can say why and try the other model
+// family once; anything else (a crash, a bad report) returns null.
+const PROVIDER_UNAVAILABLE = /\b(429|401|403)\b|usage limit|quota|rate.?limit|insufficient.?(credit|balance)|unauthori[sz]ed|invalid api key|no api key|not logged in|billing/i;
+export function providerUnavailable(code, stderr) {
+  if (code === 0 || typeof stderr !== 'string' || !PROVIDER_UNAVAILABLE.test(stderr)) return null;
+  const line = stderr.split('\n').map(l => l.trim()).filter(l => PROVIDER_UNAVAILABLE.test(l)).pop() ?? '';
+  const message = line.match(/"message"\s*:\s*"([^"]+)"/)?.[1] ?? line;
+  return redact(message).text.slice(0, 200);
+}

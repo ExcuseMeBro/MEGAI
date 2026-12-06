@@ -7,7 +7,8 @@
 # 2b. a reviewer that prints a ship report and exits at once while a descendant keeps its stdout
 #    open is settled at the deadline instead of waiting for that descendant;
 # 3. the same hung reviewer after a sleep is stopped and gets exactly one fresh attempt, which
-#    answers. Sleep is simulated by a preload that moves the wall clock (Date.now) one hour ahead
+#    answers; 4. a reviewer whose provider refuses the request (429 quota) gets exactly one
+#    attempt with --fallback-model, and the output names both (megai#1790). Sleep is simulated by a preload that moves the wall clock (Date.now) one hour ahead
 #    of the monotonic clock three seconds in, which is what a sleeping Mac looks like to Node.
 # Takes about 4 minutes (three 1-minute timeouts). Run: bash test-sleep.sh
 set -u
@@ -22,9 +23,13 @@ bad() { echo "FAIL $1 :: $2"; failn=$((failn+1)); }
 
 cat > "$T/pi" <<'PI'
 #!/bin/bash
-for a in "$@"; do [[ $a == --list-models ]] && { echo "fake reviewer"; exit 0; }; done
+for a in "$@"; do [[ $a == --list-models ]] && { printf 'provider model\nfake reviewer\nfake other\n'; exit 0; }; done
 n=$(( $(cat "$FAKE_COUNT" 2>/dev/null || echo 0) + 1 )); echo $n > "$FAKE_COUNT"
+prev=; for a in "$@"; do [[ $prev == --model ]] && echo "$a" >> "$FAKE_COUNT.models"; prev=$a; done
 mode=${FAKE_MODES%%,*}; [[ $n -ge 2 ]] && mode=${FAKE_MODES##*,}
+if [[ $mode == quota ]]; then
+  echo '429: {"type":"GoUsageLimitError","message":"usage limit reached (weekly)"}' >&2; exit 1
+fi
 if [[ $mode == leave ]]; then
   sleep 600 & echo $! >> "$FAKE_COUNT.orphans"; exit 0
 fi
@@ -46,8 +51,8 @@ echo a > "$D/a.txt"; git -C "$D" add -A; git -C "$D" commit -qm base; git -C "$D
 echo b >> "$D/a.txt"; git -C "$D" commit -qam change
 # Bounded: a review that does not end within 150 s is killed and fails its check.
 review() {
-  rm -f "$T/count"; start=$SECONDS
-  (cd "$D" && MEGAI_REVIEW_PI="$T/pi" FAKE_COUNT="$T/count" node "$R" --base base --model fake/reviewer --timeout-min 1 --impact off > "$T/out" 2>&1) & local pid=$!
+  rm -f "$T/count" "$T/count.models"; start=$SECONDS
+  (cd "$D" && MEGAI_REVIEW_PI="$T/pi" FAKE_COUNT="$T/count" node "$R" --base base --model fake/reviewer --timeout-min 1 --impact off "$@" > "$T/out" 2>&1) & local pid=$!
   ( sleep 150; kill $pid 2>/dev/null ) & local dog=$!
   wait $pid; rc=$?; kill $dog 2>/dev/null; wait $dog 2>/dev/null; took=$((SECONDS-start))
 }
@@ -63,5 +68,11 @@ FAKE_MODES=leave,ok review
 
 NODE_OPTIONS="--import $T/sleep-jump.mjs" FAKE_MODES=hang,ok review
 [[ $rc == 0 && $(cat "$T/count") == 2 && $took -ge 60 && $took -lt 100 ]] && grep -q 'after the Mac slept 6[0-9] min' "$T/out" && grep -q 'verdict: ship' "$T/out" && ok "hung reviewer after a sleep: retried once, report ok after ${took}s" || bad "slept reviewer" "rc=$rc took=$took count=$(cat "$T/count") $(cat "$T/out")"
+
+FAKE_MODES=quota,ok review --fallback-model fake/other
+[[ $rc == 0 && $(cat "$T/count") == 2 && $(tr '\n' ' ' < "$T/count.models") == "fake/reviewer fake/other " ]] && grep -q 'fake/reviewer unavailable (usage limit reached (weekly)); one attempt with fake/other' "$T/out" && grep -q 'reviewer: fake/other' "$T/out" && ok "provider quota: one attempt on the fallback model, named in the output" || bad "provider quota fallback" "rc=$rc models=$(cat "$T/count.models" 2>/dev/null) $(cat "$T/out")"
+
+FAKE_MODES=quota,quota review --fallback-model off
+[[ $rc == 2 && $(cat "$T/count") == 1 ]] && grep -q 'no fallback model' "$T/out" && grep -q 'reviewer stderr: 429' "$T/out" && ok "provider quota without fallback: exit 2 with the provider's message, no retry" || bad "provider quota no fallback" "rc=$rc $(cat "$T/out")"
 
 echo "passed $pass, failed $failn"; [[ $failn == 0 ]]

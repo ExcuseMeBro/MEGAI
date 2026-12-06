@@ -1,7 +1,7 @@
 // node --test review-core.test.mjs — the pure parts of the Impact wiring.
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { LIMITS, SLEEP_GAP_MS, awakeClock, buildPacket, goChanges, retryAfterSleep } from './review-core.mjs';
+import { LIMITS, SLEEP_GAP_MS, awakeClock, buildPacket, goChanges, providerUnavailable, retryAfterSleep } from './review-core.mjs';
 
 const hdr = (f, from = `a/${f}`, to = `b/${f}`) => `diff --git a/${f} b/${f}\n--- ${from}\n+++ ${to}\n`;
 
@@ -91,4 +91,16 @@ test('retryAfterSleep: one retry only for a reviewer the timer stopped after the
   assert.equal(retryAfterSleep({ timedOut: true, sleptMs: 3600_000, attempt: 2 }), false);
   assert.equal(retryAfterSleep({ timedOut: true, sleptMs: 0, attempt: 1 }), false);
   assert.equal(retryAfterSleep({ timedOut: false, sleptMs: 3600_000, attempt: 1 }), false);
+});
+
+test('providerUnavailable: quota, rate-limit and auth failures from the reviewer\'s stderr, nothing else', () => {
+  // Real stderr from 2026-12-06 (megai#1790): the review loop had used up the weekly OpenCode Go quota.
+  const quota = '429: {"type":"GoUsageLimitError","message":"OpenCode Go usage limit reached (weekly, resets in 5h 31m)."}';
+  assert.equal(providerUnavailable(1, quota), 'OpenCode Go usage limit reached (weekly, resets in 5h 31m).');
+  assert.match(providerUnavailable(1, 'Error: 401 Unauthorized: invalid api key'), /401 Unauthorized/);
+  assert.match(providerUnavailable(1, 'rate limit exceeded, retry later'), /rate limit/);
+  assert.match(providerUnavailable(1, 'No API key found for opencode-go'), /No API key/);
+  assert.equal(providerUnavailable(0, quota), null, 'a reviewer that exited 0 is not unavailable');
+  assert.equal(providerUnavailable(1, 'TypeError: cannot read properties of undefined'), null, 'a crash is not a provider limit');
+  assert.equal(providerUnavailable(1, ''), null);
 });

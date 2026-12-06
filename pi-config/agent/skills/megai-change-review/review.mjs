@@ -12,11 +12,11 @@ import { chmodSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync,
 import { homedir, tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { DEFAULT_MODEL, LIMITS, READ_ONLY_TOOLS, REVIEWER_SYSTEM, atLeast, awakeClock, buildPacket, goChanges, modelListed, parseReport, redact, retryAfterSleep, securityContextsFor, validModel, validRef } from './review-core.mjs';
+import { DEFAULT_MODEL, LIMITS, READ_ONLY_TOOLS, REVIEWER_SYSTEM, atLeast, awakeClock, buildPacket, goChanges, modelListed, parseReport, redact, providerUnavailable, retryAfterSleep, securityContextsFor, validModel, validRef } from './review-core.mjs';
 
 const fail = msg => { console.error(`review: ${msg}`); process.exit(2); };
 const args = process.argv.slice(2);
-const opt = { base: null, model: DEFAULT_MODEL, goalFile: null, failOn: null, packetOnly: false, timeoutMin: 15, impact: 'auto' };
+const opt = { base: null, model: DEFAULT_MODEL, goalFile: null, failOn: null, packetOnly: false, timeoutMin: 15, impact: 'auto', fallbackModel: 'openai-codex/gpt-6.2-sol:medium' };
 for (let i = 0; i < args.length; i++) {
   const a = args[i], v = () => args[++i] ?? fail(`${a} needs a value`);
   if (a === '--base') opt.base = v();
@@ -26,9 +26,11 @@ for (let i = 0; i < args.length; i++) {
   else if (a === '--packet-only') opt.packetOnly = true;
   else if (a === '--timeout-min') opt.timeoutMin = Number(v());
   else if (a === '--impact') opt.impact = v();
+  else if (a === '--fallback-model') opt.fallbackModel = v();
   else fail(`unknown argument ${a}`);
 }
 if (!validModel(opt.model)) fail('invalid --model (use provider/id or provider/id:thinking)');
+if (opt.fallbackModel !== 'off' && !validModel(opt.fallbackModel)) fail('invalid --fallback-model (provider/id[:thinking] or off)');
 if (opt.failOn && !['low', 'medium', 'high', 'critical'].includes(opt.failOn)) fail('invalid --fail-on');
 if (!(opt.timeoutMin >= 1 && opt.timeoutMin <= 60)) fail('--timeout-min must be 1..60');
 if (!['auto', 'off'].includes(opt.impact)) fail('--impact must be auto or off');
@@ -118,25 +120,29 @@ mkdirSync(join(tree, '.pi'), { mode: 0o700 });
 writeFileSync(join(tree, '.pi', 'APPEND_SYSTEM.md'), REVIEWER_SYSTEM, { mode: 0o600 });
 const isolation = ['--offline', '--approve', '--no-extensions', '--no-skills', '--no-prompt-templates', '--no-context-files', '--no-mcp'];
 // The model must exist exactly, checked with the same isolation; never let a fuzzy pattern pick another reviewer.
-let listing;
-try { listing = execFileSync(pi, [...isolation, '--list-models', opt.model.split(':')[0].split('/')[1]], { cwd: tree, env, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], timeout: 30_000 }); }
-catch { fail(`\`${pi} --list-models\` failed`); }
-if (!modelListed(listing, opt.model)) fail(`model ${opt.model} is not an exact entry in \`${pi} --list-models\``);
-const piArgs = ['-p', '--no-session', ...isolation, '--tools', READ_ONLY_TOOLS, '--model', opt.model, `@${packetPath}`, 'Review this change now, in the required format.'];
+const listed = model => {
+  try { return modelListed(execFileSync(pi, [...isolation, '--list-models', model.split(':')[0].split('/')[1]], { cwd: tree, env, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], timeout: 30_000 }), model); }
+  catch { return null; }
+};
+const primaryListed = listed(opt.model);
+if (primaryListed === null) fail(`\`${pi} --list-models\` failed`);
+if (!primaryListed) fail(`model ${opt.model} is not an exact entry in \`${pi} --list-models\``);
+const piArgs = model => ['-p', '--no-session', ...isolation, '--tools', READ_ONLY_TOOLS, '--model', model, `@${packetPath}`, 'Review this change now, in the required format.'];
 // Timeout counts awake time; a reviewer the timer stopped after the Mac slept (its model
 // connection is usually dead by then) gets one fresh attempt (megai#1731). A timed-out final
 // attempt always fails the review.
 const TICK_MS = 5_000;
 const KILL_GRACE_MS = 15_000;
-function runReviewer() {
+function runReviewer(model) {
   return new Promise(resolve => {
     // Same process group as this wrapper, so Factory's group stop reaches the reviewer too.
-    const child = spawn(pi, piArgs, { cwd: tree, env, stdio: ['ignore', 'pipe', 'pipe'] });
+    const child = spawn(pi, piArgs(model), { cwd: tree, env, stdio: ['ignore', 'pipe', 'pipe'] });
     let out = '';
+    let err = '';
     let timedOut = false;
     let sleptAtTimeout = 0;
     child.stdout.on('data', d => { if (out.length < 400_000) out += d; });
-    child.stderr.on('data', () => { /* drained so the reviewer never blocks on a full pipe */ });
+    child.stderr.on('data', d => { err = (err + d).slice(-4000); });   // drained; the tail explains a failure
     const clock = awakeClock();
     let exited = false;
     let exitCode = null;
@@ -156,7 +162,7 @@ function runReviewer() {
       if (done) return;
       done = true;
       clearInterval(timer);
-      resolve({ code, out, timedOut, sleptMs: sleptAtTimeout });
+      resolve({ code, out, err, timedOut, sleptMs: sleptAtTimeout });
     };
     child.on('close', finish);
     child.on('exit', code => {
@@ -167,11 +173,20 @@ function runReviewer() {
   });
 }
 let attempt = 1;
-let run = await runReviewer();
+let model = opt.model;
+let run = await runReviewer(model);
 while (retryAfterSleep({ ...run, attempt })) {
   console.log(`reviewer: stopped by the timeout after the Mac slept ${Math.round(run.sleptMs / 60_000)} min; starting one fresh attempt`);
   attempt += 1;
-  run = await runReviewer();
+  run = await runReviewer(model);
+}
+// A provider that refuses the request (quota, rate limit, key) gives no review; the other model family gets one
+// attempt, named in the output (megai#1790: the weekly OpenCode Go quota ran out and 100+ reviews failed silently).
+const unavailable = run.timedOut ? null : providerUnavailable(run.code, run.err);
+if (unavailable) {
+  const fallback = opt.fallbackModel !== 'off' && opt.fallbackModel !== model && listed(opt.fallbackModel) ? opt.fallbackModel : null;
+  console.log(`reviewer: ${model} unavailable (${unavailable})${fallback ? `; one attempt with ${fallback}` : '; no fallback model'}`);
+  if (fallback) { model = fallback; run = await runReviewer(model); }
 }
 {
   const { code, out } = run;
@@ -181,11 +196,12 @@ while (retryAfterSleep({ ...run, attempt })) {
   const r = parseReport(out, { checksRequired: packet.checksExpected > 0, checksExpected: packet.checksExpected });
   const bySev = ['critical', 'high', 'medium', 'low'].map(s => `${s} ${r.findings.filter(f => f.severity === s).length}`).join(', ');
   console.log(`report: ${reportPath}`);
-  console.log(`reviewer: ${opt.model} (fresh session, tools ${READ_ONLY_TOOLS}); base ${base}; head ${head}`);
+  console.log(`reviewer: ${model} (fresh session, tools ${READ_ONLY_TOOLS}); base ${base}; head ${head}`);
   console.log(`Risk: ${r.risk ?? '?'}; findings: ${r.findings.length} (${bySev}); verdict: ${r.verdict ?? '?'}`);
   if (packet.checksPresent) console.log(redact(`checks: ${r.checks.pass} pass, ${r.checks.fail} fail, ${r.checks.na} n/a of ${packet.checksExpected}${packet.checksRemoved.length ? `; removed by this change: ${packet.checksRemoved.length}${checks.approved ? ' (approved by Checks-Change)' : ''}` : ''}${r.checks.failed.length ? `; failed: ${r.checks.failed.slice(0, 5).join(' | ')}` : ''}`).text);
   // Exit 4: the reviewer ran out of time on its last attempt; callers must not start another one.
   if (run.timedOut) { console.error(`review: reviewer timed out after ${opt.timeoutMin} min of awake time${attempt > 1 ? ' on its fresh attempt after a sleep' : ''}; no verdict.`); process.exit(4); }
+  if (code !== 0 && run.err.trim()) console.error(redact(`reviewer stderr: ${run.err.trim().split('\n').slice(-2).join(' | ').slice(0, 300)}`).text);
   if (code !== 0 || !r.wellFormed) { console.error(`review: reviewer exited ${code}; report ${r.wellFormed ? 'ok' : `malformed (${r.problems.slice(0, 3).join('; ') || 'missing risk, sections or verdict'})`}.`); process.exit(2); }
   if (opt.failOn && atLeast(r.findings, opt.failOn)) process.exit(3);
   // Default answer no: any failed project check blocks the gate, whatever its finding severity.

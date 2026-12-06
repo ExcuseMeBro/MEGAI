@@ -10,3 +10,4 @@
 - `pi-config/extras/bin/fleet.test.sh </dev/null` passes, including `auto` with the worker down: `worker run`/`exec` exit 3 within 5 s so the job falls back to the Mac (source: megai#1740)
 - `bash pi-config/agent/skills/megai-change-review/test-sleep.sh` passes: a hung reviewer is stopped after `--timeout-min` and the review exits 4 even if it printed a ship report, and one stopped after a sleep (wall clock ahead of the monotonic clock) gets exactly one fresh attempt (source: megai#1731)
 - `node --test tests/pi-action-boundary.test.mjs` passes: a direct `lockf` on `~/.pi/agent/.mac-heavy-test*.lock` (bash) is blocked with the `megai-task-resources slot` hint (source: megai#1731)
+- `bash pi-config/agent/skills/megai-change-review/test-sleep.sh` passes the provider-quota cases: a 429 from the reviewer's provider prints its message and gets one attempt on `--fallback-model`, never a silent "malformed" exit (source: megai#1790)
