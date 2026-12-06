@@ -14,7 +14,7 @@
 | ✅ Verification | criteria first, `CHECKS.md`, proof with a `NOT CHECKED:` line; small low-risk changes take the light path; `megai-change-review` only for risk areas or large diffs, `--fail-on critical`, one re-review at most, a timeout never blocks |
 | 🧠 Memory | **Engram** is the only durable memory (`mem_search` / `mem_save`); agentmemory is retired |
 | 📡 Session history | **Beacon**, local only: Pi, Claude Code and Codex sessions in one trace log, read through the `beacon` MCP |
-| 🧩 Contents | 9 extensions · 28 enabled skills · 5 prompts (4 enabled) · 5 MCP servers · 1 local package |
+| 🧩 Contents | 9 extensions · 25 enabled skills · 5 prompts (4 enabled) · 5 MCP servers · 1 local package |
 | 🌱 History | one commit per snapshot on `pi` |
 
 ## 🆕 What changed (snapshot 2026-12-06, speed)
@@ -28,7 +28,7 @@ with no timeout (269 calls over 20 min, 280 h) and the Mac sleeping under runnin
 | ⚡ | `AGENTS.md` 26.5k → ~15k chars: a Speed section (every call bounded, no `timeout=None`), a light path for small low-risk changes, fleet/memory/task-resource details moved to trigger-loaded `rules/fleet.md`, `rules/memory.md`, `rules/task-resources.md` |
 | 🔍 | `megai-change-review` only for risk areas or diffs over ~400 lines, once, `--fail-on critical`; highs are fixed or noted but never block; one re-review at most; a timeout (exit 4) or malformed report is not a blocker and is not rerun. Its timer counts awake time and a reviewer killed after a sleep gets one fresh attempt (megai#1731) |
 | 🧰 | Tools back to the Pi-Bolt defaults: the `ipython` extension, its Unharnessed kernel and the `codemode` default are gone |
-| 🗑️ | Removed: ECC everywhere (138 Pi skills, Claude rules and plugin, Codex plugin; 127 of its skills unused in 30 days), Factory and Factory Flow, `megai-project-size`, `pi-autoresearch` (0 uses) and 15 skills with no use in 30 days |
+| 🗑️ | Removed: ECC everywhere (138 Pi skills, Claude rules and plugin, Codex plugin; 127 of its skills unused in 30 days), Factory and Factory Flow, `megai-project-size`, `pi-autoresearch` (0 uses) 15 skills with no use in 30 days, then crit, crit-cli and agp-9-upgrade; `securitycontext` is now called by `diff-security` for every added or upgraded dependency |
 | 🔒 | `lockf` on the heavy-job slot locks is blocked; use `megai-task-resources slot` (megai#1731) |
 
 ## What changed (snapshot 2026-12-05, fleet auto)
@@ -252,7 +252,6 @@ curl -fsSL https://raw.githubusercontent.com/ExcuseMeBro/MEGAI/pi/install.sh | b
 | 📚 | **Pi packages** | `npm ci` from the lockfile: exact versions, with the same peer handling Pi uses. |
 | 🔌 | **MCP servers** | figma-console from its lockfile. brokan builds with `cargo install --locked` at a pinned revision; rustup is installed if needed. |
 | 🧹 | **megai-task-resources** | Installed from MEGAI `dev`. |
-| 💬 | **crit** | `crit/install-crit.sh`: sha256-pinned crit v0.24.0, sharing off, Claude Code/Codex skill variants, `megai-crit-findings`. |
 | 🛣️ | **PATH** | Adds `~/.local/bin` to `~/.zprofile` if it is missing. |
 
 🔁 **Safe to run again.**
@@ -303,7 +302,7 @@ agent/                 → ~/.pi/agent
 ├── local-packages/    pi-agy-acp 0.2.0 (Antigravity ACP, MIT)
 ├── prompts/           mdev · prdev · rwbrowser · grill · stretch
 ├── rules/             trigger-loaded parts of AGENTS.md (worker, coworktree, ui-design, …)
-├── skills/            skill folders; settings.json enables 28
+├── skills/            skill folders; settings.json enables 25
 ├── models.json        no custom providers (opencode-go comes from its extension; key in auth.json)
 ├── mcp.json           📋 brokan · 🧠 engram · 🎨 figma-console · 🛡️ securitycontext · 📡 beacon
 └── npm/               package.json + package-lock.json
@@ -312,7 +311,6 @@ extras/
 └── config/billion-context/billion-context.json   subagents off, no auto-update, pi inline lane (megai#1684)
 codex/                 → ~/.codex: config.toml (tokens as ${VAR}), AGENTS.md, keep-going Stop hook
                          (Claude Code's ~/.claude/CLAUDE.md is generated from agent/ by `megai-agent-sync`, MEGAI dev)
-crit/                  💬 install-crit.sh (pinned crit CLI, sharing off, per-agent skills) · megai-crit-findings · tests
 versions.env           pinned versions and revisions
 install.sh             🚀 restore
 export.sh              📸 snapshot

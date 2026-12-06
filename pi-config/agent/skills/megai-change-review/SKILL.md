@@ -81,7 +81,7 @@ blocker and is never rerun: write `review: unavailable (<reason>)` under NOT CHE
 
 ## Act on the report
 
-1. Read `report.md`. Treat every finding as a claim to verify in code, not as a fact. When a human reviews the change in Crit (`/crit`), `megai-crit-findings <report.md>` posts the findings as inline comments.
+1. Read `report.md`. Treat every finding as a claim to verify in code, not as a fact.
 2. **Critical** that holds: failing test first, smallest fix, rerun affected tests. This, or a FAIL check, is the
    only thing that blocks delivery.
 3. **High** that holds: fix it the same way when it is in scope; otherwise note it in the Brokan task. A high that

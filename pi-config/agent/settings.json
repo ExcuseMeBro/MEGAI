@@ -39,10 +39,7 @@
     "+skills/designer-me/SKILL.md",
     "+skills/tdd/SKILL.md",
     "+skills/diagnosing-bugs/SKILL.md",
-    "+skills/agp-9-upgrade/SKILL.md",
-    "+skills/variant-analysis/SKILL.md",
-    "+skills/crit/SKILL.md",
-    "+skills/crit-cli/SKILL.md"
+    "+skills/variant-analysis/SKILL.md"
   ],
   "packages": [
     {

@@ -52,7 +52,11 @@ CORS/CSP/cookie flags, dependency additions, CI/release scripts.
   and idempotent on retry; audit trail written where the domain expects one.
 - Files/URLs: paths normalized and confined; uploads type/size-limited; fetch targets
   allowlisted.
-- Dependencies: new packages are necessary, pinned, and from the expected source.
+- Dependencies: new packages are necessary, pinned, and from the expected source. For every added or
+  upgraded package (lockfile or manifest) call the `securitycontext` MCP once with the exact
+  package and version (`get_security_context`, or `search_security_context` for a batch): a known
+  critical/high advisory or KEV/public exploit on that version is a blocking finding unless a fixed version
+  is used; unavailable means "deps: unverified", never "clean". No call when no dependency changed.
 
 ## 3. Act
 

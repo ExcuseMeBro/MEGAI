@@ -84,7 +84,8 @@ user's decision. Preserve unrelated fields. Comment at meaningful boundaries onl
 blocker, delivery), not per tool. Never blindly retry an uncertain Brokan write: read first.
 
 For every agent-authored code change run the `diff-security` skill on the complete diff
-before delivery (it loads `security-audit` in guidance mode only for a high-risk diff;
+before delivery (it checks added or upgraded dependencies through the `securitycontext` MCP and
+loads `security-audit` in guidance mode only for a high-risk diff;
 the six-phase full audit is for explicit audit/pen-test requests only). Fix blocking
 findings and report the scoped review and any unverified risk.
 Guarded safety/installer/acceptance changes retain their formal gate and frozen criteria;
@@ -193,6 +194,8 @@ receipt/backup and focused verification.
 
 ## Memory and continuity
 
+Security questions about open-source packages, CVEs or repositories go to the `securitycontext`
+MCP (current data), never to memory.
 Engram (`mem_search`/`mem_save`, stdio only) is the shared durable memory; Beacon is the
 local read-only session history. Before work that depends on earlier decisions, or when
 continuing earlier work, read `~/.pi/agent/rules/memory.md` and get your bearings from the
