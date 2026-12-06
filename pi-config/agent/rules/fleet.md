@@ -1,7 +1,10 @@
 # Fleet mode and the shared worker PC
 
+- The user's chosen mode is `auto` (2026-12-07): use the worker for every heavy job while it
+  answers, this Mac when it does not. Check with `fleet`; if it shows another mode, the user
+  changed it on purpose: follow that mode.
 - One switch decides where heavy work runs: `fleet` shows it, `fleet mac`
-  (default) keeps everything on this Mac, `fleet mac+worker` adds the shared worker
+  (built-in default when no mode is set) keeps everything on this Mac, `fleet mac+worker` adds the shared worker
   PC (`bro@100.88.5.10`, 20 CPU / 31 GB / Kiri, key-based SSH over Tailscale), and
   `fleet auto` uses the worker while it answers and this Mac when it does not.
   Only the user switches it; agents read it (`fleet`) before heavy work and never change it.
