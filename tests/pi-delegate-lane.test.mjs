@@ -78,6 +78,21 @@ test('lane blocks sleep polling, lets short sleeps and normal commands through',
   for (const c of allowed) assert.equal(await s.h.tool_call(bash(c)), undefined, c);
 });
 
+test('sleepPoll: real lane commands (2026-12-06/07) — bounded deploy polls and heartbeats pass, long polls are blocked', async () => {
+  const { mod } = await load({});
+  // del_mxc8qnw5_5n9c: up to 50 × 20 s on a job log; the lane spent 760 s here.
+  assert.match(mod.sleepPoll('for i in $(seq 1 50); do grep -q "^EXIT" /tmp/g.log && break; sleep 20; done; tail -15 /tmp/g.log'), /50 rounds × 20 s/);
+  // del_mxc8qnw5_owgj: 7 × 15 s waiting for an external deployer, no blocking alternative.
+  assert.equal(mod.sleepPoll(`ssh host 'bash -s' <<'SH'\nfor i in $(seq 1 7); do\n  row=$(grep -F "$sha" "$log" | grep -F 'stage' | tail -1)\n  case "$row" in *'"event": "deployed"'*) break;; esac\n  test "$i" = 7 || sleep 15\ndone\nSH`), null);
+  assert.equal(mod.sleepPoll("for i in $(seq 1 10); do docker logs c | grep -q moved && break; test $i = 10 || sleep 8; done"), null);
+  // del_mxc8dtmd_slsz: a heartbeat inside the worker job keeps the idle watchdog quiet.
+  assert.equal(mod.sleepPoll("( while :; do sleep 90 & timer=$!; wait $timer; printf beat; done ) & hb=$!"), null);
+  assert.match(mod.sleepPoll('for ((i=0; i<40; i++)); do sleep 5; done'), /40 rounds/);
+  assert.match(mod.sleepPoll('for i in {1..30}; do sleep 5; done'), /30 rounds/);
+  assert.equal(mod.sleepPoll('for h in a b c; do curl -sf $h || sleep 5; done'), null);
+  assert.match(mod.sleepPoll('for f in *.log; do sleep 30; done'), /sleeps 30 s per round/);
+});
+
 test('sleepPoll: units add up and the threshold is inclusive', async () => {
   const { mod } = await load({});
   assert.equal(mod.sleepPoll('sleep 29'), null);
@@ -85,4 +100,49 @@ test('sleepPoll: units add up and the threshold is inclusive', async () => {
   assert.equal(mod.sleepPoll('sleep 0.5m'), 'sleep 30 s');
   assert.equal(mod.sleepPoll('sleep 1m 30'), 'sleep 90 s');
   assert.equal(mod.sleepPoll(undefined), null);
+});
+
+test('lane: the 4th run of the same full suite is blocked; filtered and --once runs are not counted', async () => {
+  const s = await load({ PI_ACP_DELEGATE_DEPTH: '1' });
+  const full = 'cd /w && worker run --image n -- npx playwright test --project=chromium > /tmp/e2e-1.log 2>&1';
+  for (let i = 0; i < 3; i++) assert.equal(await s.h.tool_call(bash(full.replace('e2e-1', `e2e-${i}`))), undefined, `run ${i + 1}`);
+  const r = await s.h.tool_call(bash('worker run --detach --image n -- npx  playwright test --project=chromium | tail -5'));
+  assert.equal(r?.block, true);
+  assert.match(r.reason, /Full-suite rerun blocked[\s\S]*npx playwright test --project=chromium[\s\S]*--grep/);
+  for (const c of ['npx playwright test e2e/login.spec.ts', 'npx playwright test --grep "login"', 'npx playwright test --last-failed',
+    'worker run --once --ref abc --image n -- npx playwright test --project=chromium', 'worker wait job-1'])
+    assert.equal(await s.h.tool_call(bash(c)), undefined, c);
+  assert.equal(await s.h.tool_call(bash('npx playwright test --project=firefox')), undefined, 'another suite has its own count');
+  await s.h.session_start({});
+  assert.equal(await s.h.tool_call(bash(full)), undefined, 'a new session starts counting again');
+});
+
+test('suiteRuns: full runs vs focused runs across runners', async () => {
+  const { mod } = await load({});
+  for (const c of ['npm run test:e2e', 'pnpm e2e', 'npx playwright test --project=x'])
+    assert.equal(mod.suiteRuns(c).length, 1, c);
+  for (const c of ['npm test', 'npm run test:e2e', 'pnpm e2e', 'pytest -q', 'pytest -x tests/', 'python -m pytest', 'go test ./...', 'go test -count=1 ./...',
+    'vitest run', 'cargo test', './gradlew connectedAndroidTest', 'make test', 'bun test'])
+    assert.equal(mod.suiteRuns(`worker run --image x -- ${c}`).length, 1, c);
+  for (const c of ['pytest tests/test_api.py', 'pytest -k login', 'pytest a.py::test_x', 'go test -run TestX ./...', 'go test ./internal/auth', 'vitest run src/a.test.ts',
+    'jest -t "renders"', 'npm test -- --grep x', 'echo npm testing', 'git log --grep test', 'worker logs job', 'cat pytest.ini'])
+    assert.deepEqual(mod.suiteRuns(`worker run --image x -- ${c}`), [], c);
+  for (const c of ['npm test', 'pytest -q', 'go test ./...', 'bash e2e/run-safety.test.sh']) assert.deepEqual(mod.suiteRuns(c), [], `cheap local ${c} is not counted`);
+  // del_mxc8qnw5_n76t: the same E2E script launched from two directories is one suite; a -g run is focused.
+  assert.deepEqual(mod.suiteRuns("worker run --detach --build super-admin/e2e/Dockerfile --root -- bash super-admin/e2e/worker.sh"), ['bash e2e/worker.sh']);
+  assert.deepEqual(mod.suiteRuns("cd super-admin && bash e2e/worker.sh > /tmp/x.log"), ['bash e2e/worker.sh']);
+  assert.deepEqual(mod.suiteRuns(`worker run --build d -- bash -c 'cd super-admin && npm ci && bash e2e/worker.sh -g "keyboard export"'`), []);
+  assert.deepEqual(mod.suiteRuns("worker run --detach --ref $full --image node -- sh -ec 'npm ci && npm run check && npm test && npm run build'"), ['npm test']);
+  assert.deepEqual(mod.suiteRuns('npx playwright test'), ['npx playwright test'], 'E2E counts even without worker');
+});
+
+test('lane: the 4th worker logs/status poll of one job is blocked; worker logs -f and other jobs are not', async () => {
+  const s = await load({ PI_ACP_DELEGATE_DEPTH: '1' });
+  for (let i = 0; i < 3; i++) assert.equal(await s.h.tool_call(bash('worker logs job-a | tail -20')), undefined);
+  const r = await s.h.tool_call(bash('worker logs job-a | tail -40'));
+  assert.equal(r?.block, true);
+  assert.match(r.reason, /worker wait <JOB>/);
+  for (const c of ['worker logs job-b', 'worker logs job-a -f', 'worker wait job-a']) assert.equal(await s.h.tool_call(bash(c)), undefined, c);
+  for (let i = 0; i < 3; i++) await s.h.tool_call(bash('worker status'));
+  assert.equal((await s.h.tool_call(bash('worker status')))?.block, true);
 });
