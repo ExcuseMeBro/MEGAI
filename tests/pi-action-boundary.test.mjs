@@ -273,3 +273,12 @@ test('the Claude/Codex hook denies a direct heavy-slot lockf with the slot hint 
     }
   } finally { rmSync(home, { recursive: true, force: true }); }
 });
+
+test('megai-deliver: dev delivery is routine, --main needs the same approval as a main push (megai#1792)', () => {
+  const bash = (command) => classify({ toolName: 'bash', input: { command } });
+  assert.equal(bash('megai-deliver task/1792-x').risk, 'normal');
+  assert.equal(bash('~/.local/bin/megai-deliver --keep task/1792-x').risk, 'normal');
+  for (const command of ['megai-deliver --main task/1792-x', 'megai-deliver task/1792-x --main', 'python3 scripts/megai_deliver.py --main task/x', 'cd repo && ~/.local/bin/megai-deliver --remote origin --main task/x']) {
+    assert.equal(bash(command).risk, 'approval', command);
+  }
+});

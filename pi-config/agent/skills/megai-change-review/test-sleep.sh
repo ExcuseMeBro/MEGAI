@@ -2,7 +2,8 @@
 # End-to-end check of the reviewer timer (megai#1731) with a fake `pi` (MEGAI_REVIEW_PI):
 # 1. a reviewer that answers is reported normally, in one attempt;
 # 2. a hung reviewer that printed a ship report, ignores TERM's group and leaves a descendant
-#    holding its stdout is stopped after --timeout-min of awake time, the wrapper does not wait
+#    holding its stdout is stopped after --timeout-min of awake time (2 test minutes of 3 s: a
+#    regression that ignores --timeout-min ends at 3 s and fails the took >= 6 checks), the wrapper does not wait
 #    for that descendant, and the review exits 4 (a timed-out attempt never approves), no retry;
 # 2b. a reviewer that prints a ship report and exits at once while a descendant keeps its stdout
 #    open is settled at the deadline instead of waiting for that descendant;
@@ -52,7 +53,7 @@ echo b >> "$D/a.txt"; git -C "$D" commit -qam change
 # Bounded: a review that does not end within 25 s is killed and fails its check.
 review() {
   rm -f "$T/count" "$T/count.models"; start=$SECONDS
-  (cd "$D" && MEGAI_REVIEW_PI="$T/pi" MEGAI_REVIEW_TIMEOUT_MS=6000 MEGAI_REVIEW_TICK_MS=250 MEGAI_REVIEW_KILL_GRACE_MS=1500 FAKE_COUNT="$T/count" node "$R" --base base --model fake/reviewer --timeout-min 1 --impact off "$@" > "$T/out" 2>&1) & local pid=$!
+  (cd "$D" && MEGAI_REVIEW_PI="$T/pi" MEGAI_REVIEW_MINUTE_MS=3000 MEGAI_REVIEW_TICK_MS=250 MEGAI_REVIEW_KILL_GRACE_MS=1500 FAKE_COUNT="$T/count" node "$R" --base base --model fake/reviewer --timeout-min 2 --impact off "$@" > "$T/out" 2>&1) & local pid=$!
   ( sleep 25; kill $pid 2>/dev/null ) & local dog=$!
   wait $pid; rc=$?; kill $dog 2>/dev/null; wait $dog 2>/dev/null; took=$((SECONDS-start))
 }

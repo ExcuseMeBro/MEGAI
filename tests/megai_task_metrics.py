@@ -326,3 +326,15 @@ class CliTests(FixtureMixin, unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class StructuralHeadTests(unittest.TestCase):
+    def test_separate_credential_arguments_never_printed(self):
+        from importlib import util
+        spec = util.spec_from_file_location("m", SCRIPT); m = util.module_from_spec(spec); spec.loader.exec_module(m)
+        for cmd in ("curl --user bob:hunter2 https://api.example.invalid", "curl -u bob:hunter2 x", "mysql -p hunter2 db",
+                    "curl -H 'X-Key: hunter2' https://x", "git push origin dev"):
+            head = m.command_head("bash", {"command": cmd})
+            self.assertNotIn("hunter2", head, cmd)
+            self.assertNotIn("bob", head, cmd)
+        self.assertEqual(m.command_head("bash", {"command": "git push origin dev"}), "git push origin dev")

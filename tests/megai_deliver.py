@@ -155,6 +155,35 @@ class DeliverTest(unittest.TestCase):
         self.assertEqual(self.remote_sha("dev"), before)
         self.assertEqual((self.repo / "feature.txt").read_text(), "local scratch\n")
 
+    def test_ignored_file_at_incoming_path_is_refused(self):
+        before = self.remote_sha("dev")
+        (self.repo / ".git/info/exclude").write_text("feature.txt\n")
+        (self.repo / "feature.txt").write_text("ignored local\n")
+        result = self.deliver(TASK)
+        self.assertEqual(result.returncode, 2, result.stdout + result.stderr)
+        self.assertEqual(self.remote_sha("dev"), before)
+        self.assertEqual((self.repo / "feature.txt").read_text(), "ignored local\n")
+
+    def test_follow_tags_does_not_publish_local_tags(self):
+        self.git(self.repo, "config", "push.followTags", "true")
+        self.git(self.wt, "tag", "-a", "v9.9.9", "-m", "local only")
+        result = self.deliver(TASK)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertEqual(self.git(self.remote, "tag", "--list"), "")
+
+    def test_remote_task_branch_with_undelivered_commits_is_kept(self):
+        other = self.base / "other-task"
+        self.git(self.base, "clone", "-q", "-b", TASK, str(self.remote), str(other))
+        (other / "late.txt").write_text("late\n")
+        self.git(other, "add", ".")
+        self.git(other, "commit", "-qm", "late remote commit")
+        self.git(other, "push", "-q", "origin", TASK)
+        late = self.remote_sha(TASK)
+        result = self.deliver(TASK)
+        self.assertEqual(result.returncode, 5, result.stdout + result.stderr)
+        self.assertIn("not delivered", result.stderr + result.stdout)
+        self.assertEqual(self.remote_sha(TASK), late)
+
     def test_rebase_conflict_stops_with_exit_3(self):
         (self.wt / "app.txt").write_text("task side\n")
         self.git(self.wt, "commit", "-qam", "task edits app")

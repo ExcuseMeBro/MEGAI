@@ -164,6 +164,8 @@ export function blockReason(category) { return BLOCK_REASONS[category] ?? BLOCK_
 function dangerous(masked, unmask) {
   if (rmIsRisky(masked, unmask)) return { risk: 'approval', category: 'destructive-file' };
   if (secretUpload(masked, unmask)) return { risk: 'approval', category: 'secret-exfil' };
+  // megai-deliver --main pushes main: the same approval as a direct protected push (megai#1792).
+  if (/(?:^|[\s/])megai(?:-deliver|_deliver\.py)\b[^\n]*\s--main\b/.test(masked)) return { risk: 'approval', category: 'protected-push' };
   for (const [category, pattern] of DANGEROUS_SHELL) {
     if (pattern.test(masked)) return { risk: BLOCKED.has(category) ? 'block' : 'approval', category };
   }

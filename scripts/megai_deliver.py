@@ -81,6 +81,14 @@ def dirty_paths(checkout):
     return paths
 
 
+def ignored_paths(checkout, paths):
+    """Ignored (untracked) files at the given paths: a fast-forward would overwrite them."""
+    if not paths:
+        return set()
+    raw = out(checkout, "ls-files", "-z", "--others", "--ignored", "--exclude-standard", "--", *sorted(paths))
+    return set(raw.split("\0")) - {""}
+
+
 def operation_in_progress(checkout):
     for name in ("rebase-merge", "rebase-apply", "MERGE_HEAD", "CHERRY_PICK_HEAD"):
         if Path(out(checkout, "rev-parse", "--path-format=absolute", "--git-path", name)).exists():
@@ -137,10 +145,10 @@ def deliver_dev(task, task_checkout, dev_checkout, remote):
             raise Stop(2, f"local dev in {dev_checkout} has commits that are not on {remote}/dev "
                           f"(see `git -C {dev_checkout} log {remote}/dev..dev`); push or move them first")
         changed = set(out(dev_checkout, "diff", "--name-only", "-z", "dev", sha).split("\0")) - {""}
-        blocked = changed & dirty_paths(dev_checkout)
+        blocked = changed & (dirty_paths(dev_checkout) | ignored_paths(dev_checkout, changed))
         if blocked:
             raise Stop(2, wip_fallback(dev_checkout, task, remote, sha, blocked))
-        pushed = git(dev_checkout, "push", remote, f"{sha}:refs/heads/dev", network=True, check=False)
+        pushed = git(dev_checkout, "push", "--no-follow-tags", remote, f"{sha}:refs/heads/dev", network=True, check=False)
         if pushed.returncode == 0:
             git(dev_checkout, "merge", "--ff-only", "--quiet", sha)
             return sha
@@ -152,7 +160,7 @@ def deliver_dev(task, task_checkout, dev_checkout, remote):
     raise Stop(4, f"{remote}/dev moved again during the retry; {task} was not delivered, rerun megai-deliver {task}")
 
 
-def cleanup(task, task_checkout, dev_checkout, remote):
+def cleanup(task, task_checkout, dev_checkout, remote, pre_tip=None):
     problems = []
     if task_checkout is not None and Path(task_checkout).exists():
         if Path(task_checkout).resolve() == Path(dev_checkout).resolve():
@@ -170,8 +178,11 @@ def cleanup(task, task_checkout, dev_checkout, remote):
             problems.append(f"git branch -d {task}: {result.stderr.strip()}")
     listed = git(dev_checkout, "ls-remote", "--exit-code", "--heads", remote, f"refs/heads/{task}",
                  network=True, check=False)
-    if listed.returncode == 0:
-        result = git(dev_checkout, "push", remote, "--delete", task, network=True, check=False)
+    remote_tip = listed.stdout.split()[0] if listed.returncode == 0 and listed.stdout.split() else ""
+    if listed.returncode == 0 and not (remote_tip and any(t and is_ancestor(dev_checkout, remote_tip, t) for t in (pre_tip or ()))):
+        problems.append(f"{remote}/{task} has commits that were not delivered ({remote_tip[:12] or '?'}); kept it")
+    elif listed.returncode == 0:
+        result = git(dev_checkout, "push", "--no-follow-tags", remote, "--delete", task, network=True, check=False)
         if result.returncode:
             problems.append(f"git push {remote} --delete {task}: {result.stderr.strip()}")
     elif listed.returncode != 2:
@@ -214,11 +225,12 @@ def run(args):
         task_checkout = Path(tempfile.mkdtemp(prefix="megai-deliver-")) / "task"
         git(dev_checkout, "worktree", "add", "--quiet", str(task_checkout), args.task)
 
+    pre_tip = sha_of(dev_checkout, f"refs/heads/{args.task}")
     sha = deliver_dev(args.task, task_checkout, dev_checkout, args.remote)
     log(f"pushed {sha} to {args.remote}/dev")
     targets = ["dev"]
     if args.main:
-        pushed = git(dev_checkout, "push", args.remote, f"{sha}:refs/heads/main", network=True, check=False)
+        pushed = git(dev_checkout, "push", "--no-follow-tags", args.remote, f"{sha}:refs/heads/main", network=True, check=False)
         if pushed.returncode:
             raise Stop(4, f"{sha} is on {args.remote}/dev, but the push to main was rejected (main is not an "
                           f"ancestor, or a hook refused); nothing was forced:\n{pushed.stderr.strip()}")
@@ -233,7 +245,7 @@ def run(args):
         if temporary:
             git(dev_checkout, "worktree", "remove", str(task_checkout), check=False)
     else:
-        problems = cleanup(args.task, task_checkout, dev_checkout, args.remote)
+        problems = cleanup(args.task, task_checkout, dev_checkout, args.remote, (pre_tip, sha))
         for problem in problems:
             log(f"cleanup: {problem}")
         status, code = ("failed", 5) if problems else ("ok", 0)

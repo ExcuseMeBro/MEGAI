@@ -72,6 +72,23 @@ def redact(text):
     return text
 
 
+_PLAIN = re.compile(r"^[\w./~+-]+$")
+
+
+def structural(text):
+    """Keep only the leading plain words (program, subcommand, path) up to and including the first option or
+    anything else: credentials passed as separate arguments (`curl --user u:p`, `-H`, `mysql -p`)
+    can never reach the output, whatever their shape (megai#1792 review)."""
+    words = []
+    for word in text.split():
+        if not _PLAIN.match(word) or len(words) == 4:
+            break
+        words.append(word)
+        if word.startswith("-"):
+            break  # an option's value may be a credential: stop right after the option
+    return " ".join(words) + (" …" if len(words) < len(text.split()) else "")
+
+
 def command_head(name, args):
     """A short, redacted label for a tool call: the first non-empty line of its main argument."""
     value = None
@@ -86,7 +103,7 @@ def command_head(name, args):
         return ""
     line = next((ln for ln in value[:20000].splitlines() if ln.strip()), "")
     # Bound the redaction input: the token patterns are not linear on huge single-line strings.
-    head = redact(" ".join(line[:HEAD_WINDOW].split()))
+    head = structural(redact(" ".join(line[:HEAD_WINDOW].split())))
     return head if len(head) <= HEAD_MAX else head[:HEAD_MAX - 1] + "…"
 
 

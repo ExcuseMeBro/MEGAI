@@ -161,7 +161,8 @@ const piArgs = model => ['-p', '--no-session', ...isolation, '--tools', READ_ONL
 // Timeout counts awake time; a reviewer the timer stopped after the Mac slept (its model
 // connection is usually dead by then) gets one fresh attempt (megai#1731). A timed-out final
 // attempt always fails the review.
-// Test-only overrides (positive integers, ms): MEGAI_REVIEW_TIMEOUT_MS replaces --timeout-min,
+// Test-only overrides (positive integers, ms): MEGAI_REVIEW_MINUTE_MS is the length of one --timeout-min
+// minute (the deadline still comes from --timeout-min),
 // MEGAI_REVIEW_TICK_MS and MEGAI_REVIEW_KILL_GRACE_MS shrink the timer tick and the kill/pipe grace.
 const envMs = (name, dflt) => {
   const raw = process.env[name];
@@ -171,7 +172,7 @@ const envMs = (name, dflt) => {
 };
 const TICK_MS = envMs('MEGAI_REVIEW_TICK_MS', 5_000);
 const KILL_GRACE_MS = envMs('MEGAI_REVIEW_KILL_GRACE_MS', 15_000);
-const TIMEOUT_MS = envMs('MEGAI_REVIEW_TIMEOUT_MS', opt.timeoutMin * 60_000);
+const TIMEOUT_MS = opt.timeoutMin * envMs('MEGAI_REVIEW_MINUTE_MS', 60_000);
 function runReviewer(model) {
   return new Promise(resolve => {
     // Same process group as this wrapper, so Factory's group stop reaches the reviewer too.
