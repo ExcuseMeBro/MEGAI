@@ -368,7 +368,9 @@ def codex_fixture():
         item(6, {"type": "custom_tool_call", "call_id": "c1", "name": "exec", "input": f"run('npm test', '{SECRET}')"}),
         item(36, {"type": "custom_tool_call_output", "call_id": "c1", "output": [
             {"type": "input_text", "text": "Script completed\nWall time 30.0 seconds\nOutput:\n"},
-            {"type": "input_text", "text": '{"exit_code":0,"stdout":"ok"}'}]}),
+            # the envelope's exit_code counts, not one quoted in the command's own output
+            {"type": "input_text", "text": '{"exit_code":0,"output":"ok"}'},
+            {"type": "input_text", "text": 'log line: "exit_code": 1'}]}),
         item(40, {"type": "function_call", "call_id": "c2", "name": "shell", "arguments": '{"command": "false"}'}),
         item(50, {"type": "function_call_output", "call_id": "c2", "output": '{"output":"boom","metadata":{"exit_code":1}}'}),
         item(52, {"type": "message", "role": "assistant", "content": [{"type": "output_text", "text": "done"}]}),
@@ -413,12 +415,16 @@ class CodexSessionTests(unittest.TestCase):
         self.assertEqual(self.session["task"], "megai#1796")
         self.assertEqual(self.session["task_ids"], ["megai#1796"])
 
+    def test_prompt_words_are_never_a_report_label(self):
+        self.assertIsNone(self.session["title"])
+
     def test_cli_reads_codex_and_lists_failures_by_tool(self):
         cmd = [sys.executable, str(SCRIPT), "--source", "codex", "--codex-root", str(self.root),
                "--brokan-db", str(Path(self.temp.name) / "none.db"), "--since", "3650d"]
         proc = subprocess.run(cmd, capture_output=True, text=True, timeout=60)
         self.assertEqual(proc.returncode, 0, proc.stderr)
         self.assertIn("[codex]", proc.stdout)
+        self.assertNotIn("work on", proc.stdout)
         self.assertIn("== Failed tool calls by tool ==", proc.stdout)
         self.assertRegex(proc.stdout, r"1 of\s+1\s+100\.0%\s+shell")
         self.assertNotIn(SECRET, proc.stdout)

@@ -106,7 +106,8 @@ class Receipt:
         self._ensure_dir()
         self.manifest["before"][str(path)] = sha(path)
         if path.is_file():
-            dest = self.dir / "before" / path.relative_to(HOME)
+            inside = os.path.commonpath([HOME, path]) == str(HOME)  # a settings link may point elsewhere
+            dest = self.dir / "before" / (path.relative_to(HOME) if inside else Path("outside-home") / path.relative_to(path.anchor))
             dest.parent.mkdir(parents=True, exist_ok=True)
             shutil.copy2(path, dest)
 
@@ -302,6 +303,24 @@ def toml_str(v) -> str:
 RETIRED_MCP = ("agentmemory", "orbit", "openbot_context7")
 
 
+TOML_TABLE = re.compile(r"^[ \t]*\[\[?([^\[\]\n]+)\]\]?[ \t]*(?:#.*)?$")
+
+
+def drop_toml_tables(text: str, table: str) -> str:
+    """Remove `[table]` and its `[table.*]` sub-tables, up to the next table header.
+
+    Headers may be indented; a multi-line array's own lines never look like one."""
+    out, dropping = [], False
+    for line in text.splitlines(keepends=True):
+        header = TOML_TABLE.match(line.rstrip("\n"))
+        if header:
+            name = header.group(1).strip()
+            dropping = name == table or name.startswith(table + ".")
+        if not dropping:
+            out.append(line)
+    return "".join(out)
+
+
 def top_level_key(text: str, line: str) -> str:
     """Add a top-level TOML line; it must precede the first table to stay top-level."""
     first_table = re.search(r"(?m)^\[", text)
@@ -320,8 +339,7 @@ def sync_codex_config(receipt: Receipt):
     if NOTIFY_BIN.is_file() and not re.search(r"(?m)^notify\s*=", new):
         new = top_level_key(new, f"notify = {toml_str([str(NOTIFY_BIN), 'hook', '--agent', 'codex', '--event', 'stop'])}\n")
     for name in RETIRED_MCP:
-        table = re.escape(f"mcp_servers.{toml_key(name)}")
-        new = re.sub(rf"(?m)^\[{table}(?:\.[^\]\n]+)?\]\n(?:(?!\[).*\n?)*", "", new)
+        new = drop_toml_tables(new, f"mcp_servers.{toml_key(name)}")
     for name, cfg in pi_mcp().items():
         table = f"mcp_servers.{toml_key(name)}"
         if re.search(rf"(?m)^\[{re.escape(table)}\]", new) or name in RETIRED_MCP:
@@ -363,6 +381,15 @@ def claude_cli(home: Path, *args: str) -> subprocess.CompletedProcess:
     return subprocess.run(["claude", *args], env=env, capture_output=True, text=True, timeout=60, check=False)
 
 
+def link_target(path: Path) -> Path:
+    """The file a chain of symlinks names; a write must update it, not replace the link."""
+    for _ in range(8):
+        if not path.is_symlink():
+            break
+        path = Path(os.path.normpath(path.parent / os.readlink(path)))
+    return path
+
+
 def claude_mcp_spec(cfg: dict) -> dict | None:
     if cfg.get("command"):
         spec = {"type": "stdio", "command": cfg["command"], "args": cfg.get("args", [])}
@@ -397,10 +424,12 @@ def sync_claude_mcp(receipt: Receipt):
                 done = (claude_cli(home, "mcp", "add-json", "-s", "user", name, json.dumps(spec)) if spec
                         else claude_cli(home, "mcp", "remove", "-s", "user", name))
             except (OSError, subprocess.TimeoutExpired) as exc:
-                print(f"warn: claude mcp {action} {name}{label} failed: {exc}")
+                # Never the exception text or the CLI's stderr: both can repeat the spec,
+                # and a spec can hold a credential (header, env).
+                print(f"warn: claude mcp {action} {name}{label} failed: {type(exc).__name__}")
                 continue
             if done.returncode:
-                print(f"warn: claude mcp {action} {name}{label} failed: {done.stderr.strip()[:200]}")
+                print(f"warn: claude mcp {action} {name}{label} failed: exit {done.returncode}")
 
 
 # ---------------------------------------------------------------- hooks + Claude settings
@@ -470,10 +499,40 @@ def ensure_hook(hooks: dict, event: str, matcher: str | None, command: str, time
 def sync_claude_settings(receipt: Receipt):
     seen = set()
     for home in claude_homes():
-        path = home / "settings.json"
-        if path.resolve() not in seen:  # an extra home may link to the main settings
-            seen.add(path.resolve())
+        path = link_target(home / "settings.json")  # homes may share one settings file by link
+        if os.path.realpath(path) not in seen:
+            seen.add(os.path.realpath(path))
             sync_claude_settings_file(path, receipt)
+    sync_claude_marketplaces(receipt)
+
+
+def sync_claude_marketplaces(receipt: Receipt):
+    """A retired marketplace also lives in the plugin registry, which settings do not show."""
+    seen = set()
+    for home in claude_homes():
+        registry = home / "plugins/known_marketplaces.json"
+        if os.path.realpath(registry) in seen:  # extra homes link `plugins` to the main one
+            continue
+        seen.add(os.path.realpath(registry))
+        known = read_json(registry, {})
+        for name in RETIRED_MARKETPLACES:
+            if not isinstance(known, dict) or name not in known:
+                continue
+            label = "" if home == CLAUDE else f" in {home.name}"
+            if not shutil.which("claude"):
+                print(f"warn: claude CLI not found; marketplace {name} not removed from Claude{label}")
+                continue
+            changes.append(f"claude plugin marketplace remove {name}{label}")
+            if receipt.check:
+                continue
+            receipt.save(link_target(registry))
+            try:
+                done = claude_cli(home, "plugin", "marketplace", "remove", name)
+            except (OSError, subprocess.TimeoutExpired) as exc:
+                print(f"warn: claude plugin marketplace remove {name}{label} failed: {type(exc).__name__}")
+                continue
+            if done.returncode:
+                print(f"warn: claude plugin marketplace remove {name}{label} failed: exit {done.returncode}")
 
 
 def sync_claude_settings_file(path: Path, receipt: Receipt):

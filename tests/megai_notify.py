@@ -138,6 +138,17 @@ class NotifyTest(unittest.TestCase):
                 self.assertEqual((done.returncode, done.stdout, done.stderr), (0, "", ""), (stdin, event))
         self.assertTrue((self.home / ".cache/megai-notify/claude-s.start").is_file())
 
+    def test_hook_cli_stays_silent_with_an_unreadable_settings_file(self):
+        """Review megai#1796: settings were loaded outside the hook's failure boundary."""
+        config = self.home / ".config/megai/notify.env"
+        config.parent.mkdir(parents=True)
+        config.write_bytes(b"MEGAI_NOTIFY_MIN_SECONDS=\xff\xfe\n")
+        done = subprocess.run([sys.executable, "-B", str(SCRIPT), "hook", "--agent", "claude", "--event", "start"],
+                              input=json.dumps({"session_id": "s"}), env={"HOME": str(self.home), "PATH": "/usr/bin:/bin"},
+                              capture_output=True, text=True, timeout=20, check=False)
+        self.assertEqual((done.returncode, done.stdout, done.stderr), (0, "", ""))
+        self.assertEqual(notify.settings({}), {})
+
     def test_delivery_is_recorded_without_secrets(self):
         cfg = {"TELEGRAM_BOT_TOKEN": "123:SECRET", "TELEGRAM_CHAT_ID": "42"}
         with mock.patch.object(notify, "desktop", return_value="sent"), \

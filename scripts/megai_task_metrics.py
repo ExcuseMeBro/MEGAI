@@ -362,12 +362,14 @@ def codex_output(output):
     probe = text[:2000] + text[-2000:] if len(text) > 4000 else text
     codes = CODEX_EXIT_RE.findall(probe)
     wall = CODEX_WALL_RE.search(probe)
-    failed = bool(CODEX_FAIL_RE.search(probe)) or (bool(codes) and codes[-1] != "0")
+    # The result envelope comes first; a later match is the command's own output.
+    failed = bool(CODEX_FAIL_RE.search(probe)) or (bool(codes) and codes[0] != "0")
     return failed, float(wall.group(1)) if wall else None
 
 
 def codex_prompt(content):
-    """The user's own words: Codex also sends AGENTS.md and environment blocks as user text."""
+    """The user's own words, for task attribution only (never a report label): Codex also
+    sends AGENTS.md and environment blocks as user text."""
     parts = content if isinstance(content, list) else [{"text": content}]
     texts = [b["text"] for b in parts if isinstance(b, dict) and isinstance(b.get("text"), str)]
     return "\n".join(t for t in texts if not t.lstrip().startswith(("<", "# AGENTS.md instructions")))
@@ -412,8 +414,6 @@ def parse_codex(path, session):
                     if text and session.user_texts < 40:
                         session.user_texts += 1
                         session.vote_tasks(text, 1)
-                    if text and session.title is None:
-                        session.title = text
                 elif body.get("role") == "assistant":
                     session.add(ts, "assistant")
             elif inner == "reasoning":

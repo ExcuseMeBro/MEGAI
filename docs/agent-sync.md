@@ -67,7 +67,11 @@ Details:
   program is kept, and `MEGAI_NOTIFY=0` turns it off. `megai-notify test` shows where a
   message went. Messages carry the agent, the project folder name and the duration only.
 - A `rex __internal` hook is dropped only when `rex` is not installed (it failed on
-  every session start); the retired `ecc` marketplace entry is removed.
+  every session start). The retired `ecc` marketplace is removed from settings and,
+  with `claude plugin marketplace remove`, from the plugin registry.
+- A settings file reached through a symlink is updated in place; the link stays.
+- A failed `claude` call is reported by action, server name and exit code only: its
+  arguments hold the server spec, which can carry a credential.
 - The hook adapter imports `~/.pi/agent/extensions/megai-test-guard/guard.mjs`
   live. It blocks a `git push` to dev whose range weakens tests (unless a commit
   carries `Test-Change:`) or exceeds `MEGAI_DIFF_LIMIT`. Errors fail open.

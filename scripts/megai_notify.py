@@ -58,7 +58,7 @@ def settings(env=None) -> dict:
             key, sep, value = line.strip().partition("=")
             if sep and key.strip() in KEYS:
                 out[key.strip()] = value.strip().strip("'\"")
-    except OSError:
+    except (OSError, ValueError):  # unreadable or not UTF-8: run on the defaults
         pass
     out.update({k: env[k] for k in KEYS if env.get(k)})
     return out
@@ -270,14 +270,14 @@ def main(argv=None) -> int:
     sub.add_parser("test", help="send a test notification and print where it went")
     sub.add_parser("last", help="print the last delivery (time, text, where it went)")
     args = parser.parse_args(argv)
-    cfg = settings()
 
     if args.command == "hook":
         try:
-            hook(args.agent, args.event, read_payload(args.payload), cfg)
+            hook(args.agent, args.event, read_payload(args.payload), settings())
         except Exception:  # noqa: BLE001 (a notification must never break the agent)
             pass
         return 0
+    cfg = settings()
     if args.command == "last":
         try:
             print((state_dir() / "last.json").read_text().strip())

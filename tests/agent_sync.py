@@ -32,7 +32,15 @@ with open(home / "claude-calls.log", "a") as log:
 config_dir = os.environ.get("CLAUDE_CONFIG_DIR")
 path = Path(config_dir) / ".claude.json" if config_dir else home / ".claude.json"
 data = json.loads(path.read_text()) if path.exists() else {}
-if sys.argv[1:4] == ["mcp", "add-json", "-s"]:
+if os.environ.get("FAKE_CLAUDE_FAIL"):
+    sys.stderr.write("error while running: " + " ".join(sys.argv[1:]) + "\\n")
+    sys.exit(1)
+if sys.argv[1:4] == ["plugin", "marketplace", "remove"]:
+    registry = (Path(config_dir) if config_dir else home / ".claude") / "plugins/known_marketplaces.json"
+    known = json.loads(registry.read_text())
+    del known[sys.argv[4]]
+    registry.write_text(json.dumps(known))
+elif sys.argv[1:4] == ["mcp", "add-json", "-s"]:
     data.setdefault("mcpServers", {})[sys.argv[5]] = json.loads(sys.argv[6])
     path.write_text(json.dumps(data))
 elif sys.argv[1:5] == ["mcp", "remove", "-s", "user"]:
@@ -122,9 +130,9 @@ class AgentSyncTest(unittest.TestCase):
     def tearDown(self):
         shutil.rmtree(self.tmp)
 
-    def run_sync(self, *args, path=None):
+    def run_sync(self, *args, path=None, extra_env=None):
         env = {**os.environ, "HOME": str(self.home), "PATH": path or f"{self.bin}:/usr/bin:/bin",
-               "PYTHONDONTWRITEBYTECODE": "1"}
+               "PYTHONDONTWRITEBYTECODE": "1", **(extra_env or {})}
         done = subprocess.run([sys.executable, str(SYNC), *args], env=env, capture_output=True, text=True,
                               timeout=60, check=False)
         self.assertEqual(done.returncode, 0, done.stderr)
@@ -364,6 +372,52 @@ class AgentSyncTest(unittest.TestCase):
         data = json.loads(settings.read_text())
         self.assertNotIn("SessionStart", data["hooks"])
         self.assertNotIn("extraKnownMarketplaces", data)
+
+    def test_failed_claude_mcp_call_never_prints_the_server_spec(self):
+        """Review megai#1796: an MCP spec can hold a credential (header, env)."""
+        mcp = self.home / ".pi/agent/mcp.json"
+        data = json.loads(mcp.read_text())
+        data["mcpServers"]["private"] = {"url": "https://mcp.example", "headers": {"Authorization": "Bearer s3ntinel-cred"}}
+        data["mcpServers"]["tool"] = {"command": "/bin/tool", "env": {"API_KEY": "s3ntinel-env"}}
+        mcp.write_text(json.dumps(data))
+        out = self.run_sync(extra_env={"FAKE_CLAUDE_FAIL": "1"})
+        self.assertIn("warn: claude mcp add private failed", out)
+        self.assertNotIn("s3ntinel", out)
+
+    def test_indented_codex_table_after_a_retired_one_survives(self):
+        with (self.home / ".codex/config.toml").open("a") as fh:
+            fh.write('\n[mcp_servers.orbit]\ncommand = "/bin/orbit"\nargs = [\n  "a",\n]\n'
+                     '  [mcp_servers.keep2]\n  command = "/bin/keep2"\n')
+        self.run_sync()
+        config = (self.home / ".codex/config.toml").read_text()
+        self.assertNotIn("orbit", config)
+        self.assertIn('  [mcp_servers.keep2]\n  command = "/bin/keep2"\n', config)
+        self.assertIn('model = "m"', config)
+
+    def test_linked_claude_settings_keeps_the_link_and_updates_its_target(self):
+        h = self.home
+        main = h / ".claude/settings.json"
+        write(h / ".claude-2/settings.json", main.read_text())
+        main.unlink()
+        main.symlink_to(h / ".claude-2/settings.json")
+        self.run_sync()
+        self.assertTrue(main.is_symlink())
+        for home in (".claude", ".claude-2"):
+            self.assertEqual(json.loads((h / home / "settings.json").read_text())["env"]["BASH_MAX_TIMEOUT_MS"], "7200000")
+        self.assertIn("in sync", self.run_sync().splitlines())
+
+    def test_registered_ecc_marketplace_is_removed_others_kept(self):
+        registry = self.home / ".claude/plugins/known_marketplaces.json"
+        write(registry, json.dumps({"ecc": {"source": {"repo": "x/ecc"}}, "official": {"source": {"repo": "a/b"}}}))
+        write(self.home / ".claude-2/settings.json", "{}")
+        (self.home / ".claude-2/plugins").symlink_to(self.home / ".claude/plugins")  # as T3's extra homes do
+        before = self.snapshot()
+        self.assertIn("claude plugin marketplace remove ecc", self.run_sync("--check"))
+        self.assertEqual(self.snapshot(), before)
+        self.run_sync()
+        self.assertEqual(list(json.loads(registry.read_text())), ["official"])
+        self.assertEqual([c for c in self.claude_calls() if c[0] == "plugin"], [["plugin", "marketplace", "remove", "ecc"]])
+        self.assertIn("in sync", self.run_sync().splitlines())
 
     def test_rex_hooks_stay_while_rex_is_installed(self):
         write(self.bin / "rex", "#!/bin/sh\n")
