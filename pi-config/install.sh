@@ -6,7 +6,7 @@
 # Installs, per user and without sudo:
 # - Pi, Pi-Bolt and the npm-installed Pi packages;
 # - the MCP servers (brokan, figma-console);
-# - megai-task-resources and megai-deliver;
+# - megai-task-resources, megai-deliver and megai-task-metrics;
 # - this snapshot's config into ~/.pi/agent, and the Codex CLI config into ~/.codex.
 # Logins are left to you; the list is printed at the end.
 #
@@ -353,13 +353,15 @@ fi
 
 # ---------------------------------------------------------------- megai-task-resources, megai-deliver
 if ! skip megai; then
-	step "megai-task-resources and megai-deliver (from MEGAI dev)"
+	step "megai-task-resources, megai-deliver and megai-task-metrics (from MEGAI dev)"
 	tmp=$(mktemp -d)
 	if git clone -q --depth 1 -b dev "$REPO_URL" "$tmp/megai" >>"$LOG" 2>&1; then
 		quiet python3 "$tmp/megai/scripts/install_task_resources.py" "$HOME" "$tmp/megai"
 		note "installed $BIN/megai-task-resources and $BIN/megai-deliver"
+		install -m 755 "$tmp/megai/scripts/megai_task_metrics.py" "$BIN/megai-task-metrics" 2>>"$LOG" &&
+			note "installed $BIN/megai-task-metrics" || warn "could not install megai-task-metrics (see log)"
 	else
-		warn "could not clone MEGAI dev; install megai-task-resources and megai-deliver later with scripts/install_task_resources.py"
+		warn "could not clone MEGAI dev; install megai-task-resources and megai-deliver later with scripts/install_task_resources.py, and megai-task-metrics with install -m 755 scripts/megai_task_metrics.py ~/.local/bin/megai-task-metrics"
 	fi
 	rm -rf "$tmp"
 fi
