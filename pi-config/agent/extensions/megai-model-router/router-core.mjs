@@ -3,6 +3,10 @@
 // current one. Keeping is the default: a switch costs the prompt cache, so the router
 // moves up whenever a task needs it and moves down only for clearly light requests.
 
+import { randomBytes } from 'node:crypto';
+import { mkdirSync, readFileSync, renameSync, statSync, unlinkSync, writeFileSync } from 'node:fs';
+import { dirname } from 'node:path';
+
 export const RANK = { fast: 1, deep: 2, critical: 3 };
 
 export const DEFAULT_CONFIG = {
@@ -227,39 +231,100 @@ export function retryAfterFromMessage(message) {
 
 const QUOTA_CAP_MS = 7 * 24 * 3600_000;
 
-/** Provider health from HTTP statuses: auth/quota/rate errors at once, 5xx after 3 within 2 minutes. */
-export function createHealth(config = DEFAULT_CONFIG, now = () => Date.now()) {
+const STORE_MAX_BYTES = 64 * 1024;
+
+/** provider -> until (ms) from untrusted JSON: finite positive numbers only, no prototype keys. */
+function cleanUntil(raw) {
+  const out = Object.create(null);
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return out;
+  for (const [k, v] of Object.entries(raw)) {
+    if (k && k.length <= 200 && k !== '__proto__' && typeof v === 'number' && Number.isFinite(v) && v > 0) out[k] = v;
+  }
+  return out;
+}
+
+/**
+ * Cooldowns shared by every Pi session through one JSON file ({ provider: untilMs }, nothing else).
+ * load() re-reads only when the file changed; a missing, corrupt or odd file is empty. save() writes
+ * atomically (temp + rename, 0600, directory 0700). Neither ever throws.
+ */
+export function createFileStore(file) {
+  let stamp = '';
+  let cache = cleanUntil(null);
+  return {
+    load() {
+      try {
+        const st = statSync(file);
+        if (!st.isFile() || st.size > STORE_MAX_BYTES) { stamp = ''; cache = cleanUntil(null); return cache; }
+        const s = `${st.ino}:${st.size}:${st.mtimeMs}`;
+        if (s !== stamp) { cache = cleanUntil(JSON.parse(readFileSync(file, 'utf8'))); stamp = s; }
+      } catch {
+        stamp = ''; cache = cleanUntil(null);
+      }
+      return cache;
+    },
+    save(data) {
+      const tmp = `${file}.${process.pid}.${randomBytes(4).toString('hex')}.tmp`;
+      try {
+        mkdirSync(dirname(file), { recursive: true, mode: 0o700 });
+        writeFileSync(tmp, `${JSON.stringify(cleanUntil(data))}\n`, { mode: 0o600, flag: 'wx' });
+        renameSync(tmp, file);
+      } catch {
+        try { unlinkSync(tmp); } catch { /* never created */ }
+      }
+    },
+  };
+}
+
+/**
+ * Provider health from HTTP statuses: auth/quota/rate errors at once, 5xx after 3 within 2 minutes.
+ * With a store ({ load(), save(obj) }), cooldowns are shared: one recorded by any session is honoured
+ * here, and a success here clears it for all. 5xx counts stay per session.
+ */
+export function createHealth(config = DEFAULT_CONFIG, now = () => Date.now(), store = undefined) {
   const until = new Map();
   const errors = new Map();
   const minutes = config.unhealthyMinutes ?? DEFAULT_CONFIG.unhealthyMinutes;
+  const shared = () => { try { return store?.load() ?? {}; } catch { return {}; } };
+  // Read-modify-write of the shared file; expired entries are dropped on every write.
+  const update = (provider, value) => {
+    if (!store) return;
+    const t = now();
+    const data = Object.create(null);
+    for (const [k, v] of Object.entries(shared())) if (v > t) data[k] = v;
+    if (value === undefined) delete data[provider]; else data[provider] = Math.max(value, data[provider] ?? 0);
+    try { store.save(data); } catch { /* the in-memory cooldown still applies */ }
+  };
+  const down = (provider, value) => { until.set(provider, value); update(provider, value); };
   return {
     record(provider, status, retryAfterSec) {
       if (!provider || !status) return false;
-      if (status < 400) { // a confirmed answer ends any cooldown
+      if (status < 400) { // a confirmed answer ends any cooldown, in every session
         errors.delete(provider);
         until.delete(provider);
+        if (store && Object.hasOwn(shared(), provider)) update(provider, undefined);
         return false;
       }
       const t = now();
       if ([401, 402, 403, 429].includes(status)) {
         // A stated wait (Retry-After or "resets in 4h") is honoured up to a week; otherwise the short cooldown.
         const ms = retryAfterSec > 0 ? Math.min(retryAfterSec * 1000, QUOTA_CAP_MS) : minutes * 60_000;
-        until.set(provider, t + ms);
+        down(provider, t + ms);
         return true;
       }
       if (status >= 500) {
         const list = (errors.get(provider) ?? []).filter((x) => t - x < 120_000);
         list.push(t);
         errors.set(provider, list);
-        if (list.length >= 3) { until.set(provider, t + minutes * 60_000); return true; }
+        if (list.length >= 3) { down(provider, t + minutes * 60_000); return true; }
       }
       return false;
     },
     markDown(provider) {
-      if (provider) until.set(provider, now() + minutes * 60_000);
+      if (provider) down(provider, now() + minutes * 60_000);
     },
     healthy(provider) {
-      const u = until.get(provider);
+      const u = Math.max(until.get(provider) ?? 0, store ? (shared()[provider] ?? 0) : 0);
       return !u || u <= now();
     },
   };

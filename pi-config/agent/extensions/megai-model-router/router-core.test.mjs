@@ -1,8 +1,11 @@
 // node --test router-core.test.mjs
 // Expected tiers are the routing table in README.md, written by hand per prompt.
 import assert from 'node:assert/strict';
+import { mkdtempSync, readFileSync, statSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import test from 'node:test';
-import { DEFAULT_CONFIG, streamErrorStatus, classify, createHealth, currentTier, decide, fallbackFor, validateConfig, tierCandidates, tierTarget, retryAfterFromMessage } from './router-core.mjs';
+import { createFileStore, DEFAULT_CONFIG, streamErrorStatus, classify, createHealth, currentTier, decide, fallbackFor, validateConfig, tierCandidates, tierTarget, retryAfterFromMessage } from './router-core.mjs';
 
 const TABLE = [
   // [prompt, expected tier (null = keep current model)]
@@ -225,4 +228,64 @@ test('cooldown: stated quota reset is honoured up to a week', () => {
   t = 4.6 * 3600_000; assert.equal(h.healthy('go'), true);
   h.record('go', 429, 30 * 86400); t += 8 * 86400_000; assert.equal(h.healthy('go'), true, 'capped at 7 days');
   h.record('go', 429, 2); t += 3000; assert.equal(h.healthy('go'), true, 'short Retry-After stays short');
+});
+
+// Cooldowns shared across sessions through a store (index.ts: ~/.pi/agent/state/megai-router-health.json).
+const tmpFile = () => join(mkdtempSync(join(tmpdir(), 'router-health-')), 'state', 'health.json');
+
+test('store: a cooldown recorded by one session is seen by a fresh session', () => {
+  const file = tmpFile(); let t = 1_000;
+  const a = createHealth(DEFAULT_CONFIG, () => t, createFileStore(file));
+  a.record('opencode-go', 429, 3 * 86400); // weekly quota, resets in 3 days
+  const b = createHealth(DEFAULT_CONFIG, () => t, createFileStore(file));
+  assert.equal(b.healthy('opencode-go'), false, 'skipped without a failing request of its own');
+  assert.equal(b.healthy('openai-codex'), true);
+  t += 3 * 86400_000 + 1; assert.equal(b.healthy('opencode-go'), true, 'eligible again after the stated reset');
+  assert.deepEqual(Object.keys(JSON.parse(readFileSync(file, 'utf8'))), ['opencode-go'], 'only provider -> until');
+  assert.equal(statSync(file).mode & 0o777, 0o600);
+  assert.equal(statSync(join(file, '..')).mode & 0o777, 0o700);
+});
+
+test('store: a session already running sees a cooldown recorded later by another', () => {
+  const file = tmpFile(); const t = 1_000;
+  const a = createHealth(DEFAULT_CONFIG, () => t, createFileStore(file));
+  const b = createHealth(DEFAULT_CONFIG, () => t, createFileStore(file));
+  assert.equal(b.healthy('openai-codex'), true);
+  a.record('openai-codex', 401);
+  assert.equal(b.healthy('openai-codex'), false);
+});
+
+test('store: a success clears the provider in the file too', () => {
+  const file = tmpFile(); const t = 1_000;
+  const a = createHealth(DEFAULT_CONFIG, () => t, createFileStore(file));
+  a.record('opencode-go', 429, 3600); a.record('openai-codex', 402);
+  const b = createHealth(DEFAULT_CONFIG, () => t, createFileStore(file));
+  b.record('opencode-go', 200);
+  assert.equal(b.healthy('opencode-go'), true);
+  assert.deepEqual(Object.keys(JSON.parse(readFileSync(file, 'utf8'))), ['openai-codex']);
+  assert.equal(createHealth(DEFAULT_CONFIG, () => t, createFileStore(file)).healthy('opencode-go'), true, 'a new session tries it again');
+});
+
+test('store: a corrupt, odd or missing file is empty and never throws', () => {
+  for (const body of ['{not json', '[1,2]', 'null', '{"__proto__": 9e15, "x": "soon", "y": -5}']) {
+    const file = tmpFile(); const store = createFileStore(file);
+    store.save({}); writeFileSync(file, body);
+    const h = createHealth(DEFAULT_CONFIG, () => 1_000, createFileStore(file));
+    for (const p of ['x', 'y', '__proto__', 'openai-codex']) assert.equal(h.healthy(p), true, `${body} ${p}`);
+    h.record('openai-codex', 429, 60);
+    assert.equal(createHealth(DEFAULT_CONFIG, () => 1_000, createFileStore(file)).healthy('openai-codex'), false, 'rewritten clean');
+  }
+  const missing = createHealth(DEFAULT_CONFIG, () => 0, createFileStore(join(tmpdir(), 'no-such-dir-router', '\0bad', 'h.json')));
+  assert.equal(missing.healthy('openai-codex'), true);
+  missing.record('openai-codex', 429); // an unwritable path keeps the in-memory cooldown
+  assert.equal(missing.healthy('openai-codex'), false);
+});
+
+test('store: expired entries are pruned on save', () => {
+  const file = tmpFile(); let t = 1_000;
+  const h = createHealth(DEFAULT_CONFIG, () => t, createFileStore(file));
+  h.record('a', 429, 60);
+  t += 61_000;
+  h.record('b', 429, 60);
+  assert.deepEqual(Object.keys(JSON.parse(readFileSync(file, 'utf8'))), ['b']);
 });

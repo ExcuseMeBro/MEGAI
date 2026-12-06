@@ -1,12 +1,15 @@
 // node --test index.test.mjs  (Node strips the TypeScript types of index.ts)
 // Drives the extension with a fake Pi API: every switch path, hard-off, Factory busy,
 // manual picks and fallback when the target model cannot be selected.
+// Hermetic: the config comes from MEGAI_ROUTER_CONFIG (DEFAULT_CONFIG unless a test says otherwise),
+// never from the config.json installed next to index.ts, and each harness gets its own health state dir.
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { mkdirSync, mkdtempSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
+import { DEFAULT_CONFIG } from './router-core.mjs';
 
 process.env.HOME = mkdtempSync(join(tmpdir(), 'router-test-')); // keeps the decision log out of the real home
 mkdirSync(join(process.env.HOME, '.pi/agent/prompts'), { recursive: true });
@@ -27,16 +30,21 @@ const COMMANDS = [
   prompt('big', join(process.env.HOME, '.pi/agent/prompts/big.md')),
   ...['proj', 'rep', 'args', 'pipe', 'odd', 'gone'].map(n => prompt(n, join(PROJECT, `.pi/prompts/${n}.md`))), // gone.md: loaded, then deleted
 ];
+const configFile = (config) => { const f = join(mkdtempSync(join(tmpdir(), 'router-config-')), 'config.json'); writeFileSync(f, JSON.stringify(config)); return f; };
+const DEFAULT_CONFIG_FILE = configFile(DEFAULT_CONFIG);
 const { default: router } = await import('./index.ts');
 const BUSY = Symbol.for('megai.factory.busy');
 const SWITCHING = Symbol.for('megai.router.switching');
 const DS_LEVELS = { off: null, minimal: null, low: 'low', medium: null, high: 'high', xhigh: null, max: 'max' };
 const DS = { provider: 'opencode-go', id: 'deepseek-v4.1-flash' };
 
-function harness({ argv = [], env = {}, setModel = () => true, busy = false, model = DS, thinking = 'high', idle = true, saved = false, cwd } = {}) {
+function harness({ argv = [], env = {}, setModel = () => true, busy = false, model = DS, thinking = 'high', idle = true, saved = false, cwd,
+  config = DEFAULT_CONFIG_FILE, stateDir = mkdtempSync(join(tmpdir(), 'router-state-')) } = {}) {
   process.argv = ['node', 'pi', ...argv];
   delete process.env.MEGAI_MODEL_ROUTER;
   delete process.env.MEGAI_FACTORY_PREP_WORKER;
+  process.env.MEGAI_ROUTER_CONFIG = config;
+  process.env.MEGAI_ROUTER_STATE_DIR = stateDir;
   Object.assign(process.env, env);
   globalThis[BUSY] = busy ? () => true : undefined;
   const handlers = {};
@@ -416,4 +424,27 @@ test('a second thinking pick made during the restoration wins', async () => {
   gates[1].resolve(true);
   await pending;
   assert.equal(h.st.thinking, 'max');
+});
+
+test('a quota cooldown recorded in one session is skipped by a new session', async () => {
+  const stateDir = mkdtempSync(join(tmpdir(), 'router-state-'));
+  const a = harness({ stateDir });
+  await a.prompt("payment webhook qo'sh");
+  await a.emit('before_provider_request', {});
+  await a.emit('after_provider_response', { status: 429, headers: { 'retry-after': String(3 * 86400) } });
+  const saved = JSON.parse(readFileSync(join(stateDir, 'megai-router-health.json'), 'utf8'));
+  assert.deepEqual(Object.keys(saved), ['openai-codex'], 'only the provider and its until');
+  const b = harness({ stateDir }); // a new Pi session
+  await b.prompt("payment webhook qo'sh");
+  assert.equal(b.st.model.provider, 'opencode-go', 'no first request to the exhausted provider');
+  const c = harness(); // a session with its own state dir: unaffected
+  await c.prompt("payment webhook qo'sh");
+  assert.equal(c.st.model.provider, 'openai-codex');
+});
+
+test('the config comes from MEGAI_ROUTER_CONFIG (all tiers on GPT)', async () => {
+  const gpt = { model: 'openai-codex/gpt-6.2-sol', thinking: 'high' };
+  const h = harness({ config: configFile({ ...DEFAULT_CONFIG, tiers: { fast: gpt, deep: gpt, critical: { ...gpt, thinking: 'xhigh' } } }) });
+  await h.prompt('auth qanday ishlaydi?');
+  assert.equal(at(h.st), 'openai-codex/gpt-6.2-sol:high', 'the fast tier is GPT here');
 });

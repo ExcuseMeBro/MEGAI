@@ -3,7 +3,7 @@ import { homedir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import type { ExtensionAPI } from '@earendil-works/pi-coding-agent';
-import { classify, createHealth, streamErrorStatus, retryAfterFromMessage, currentTier, decide, fallbackFor, tierTarget, validateConfig } from './router-core.mjs';
+import { classify, createFileStore, createHealth, streamErrorStatus, retryAfterFromMessage, currentTier, decide, fallbackFor, tierTarget, validateConfig } from './router-core.mjs';
 
 // megai-model-router: picks the session model per prompt (see README.md).
 // Hard off for the whole process when the model came from the command line
@@ -22,10 +22,11 @@ const IMAGE_TOKENS = 2000; // rough per-image budget for the context-fit check
 type Target = { tier: string; provider: string; id: string; thinking?: string };
 type Mode = 'auto' | 'off' | 'manual' | 'pinned';
 
+// MEGAI_ROUTER_CONFIG overrides the config.json next to this file (tests use it to stay hermetic).
 function loadConfig() {
   try {
-    const here = dirname(fileURLToPath(import.meta.url));
-    return validateConfig(JSON.parse(readFileSync(join(here, 'config.json'), 'utf8')));
+    const file = process.env.MEGAI_ROUTER_CONFIG || join(dirname(fileURLToPath(import.meta.url)), 'config.json');
+    return validateConfig(JSON.parse(readFileSync(file, 'utf8')));
   } catch {
     return validateConfig(undefined);
   }
@@ -98,7 +99,9 @@ function log(entry: Record<string, unknown>) {
 
 export default function (pi: ExtensionAPI) {
   const config = loadConfig();
-  const health = createHealth(config);
+  // Provider cooldowns shared by all sessions (provider -> until only); MEGAI_ROUTER_STATE_DIR moves it for tests.
+  const stateDir = process.env.MEGAI_ROUTER_STATE_DIR || join(AGENT, 'state');
+  const health = createHealth(config, () => Date.now(), createFileStore(join(stateDir, 'megai-router-health.json')));
   const hard = hardOff();
   let mode: Mode = hard ? 'off' : 'auto';
   // The router's own switch in flight: which events it expects, and whether the user acted meanwhile.

@@ -26,6 +26,10 @@ Rules that keep it from getting in the way:
   error inside the stream (counted once per request), is skipped for 10
   minutes (429 honours `retry-after`). When the running session's provider fails, it moves
   to the fallback tier after the run settles and says so.
+- Cooldowns are shared by all Pi sessions through `~/.pi/agent/state/megai-router-health.json`
+  (`{ provider: untilMs }` only; directory 0700, file 0600, written via temp + rename, re-read when it
+  changes, expired entries pruned on write). A new session skips a provider whose quota another
+  session already hit; a successful answer clears it for everyone. A missing or corrupt file counts as empty.
 - Hard off for the whole process when the model came from the command line
   (`--model`/`--provider`: Factory workers, reviewers, benchmarks, delegates), with
   `MEGAI_MODEL_ROUTER=0`, or in a Factory worker; `/route` cannot turn it on there.
@@ -44,4 +48,4 @@ Rules that keep it from getting in the way:
 Factory's `review.model: "auto"` in `factory.json` picks the reviewer from the other family
 than the writer (GPT Sol medium for a DeepSeek writer, DeepSeek high for a GPT writer).
 
-Tests: `node --test router-core.test.mjs index.test.mjs` (index.test drives the extension with a fake Pi API); Factory's reviewer: `node --test ../megai-factory/review-auto.test.mjs`.
+Tests: `node --test router-core.test.mjs index.test.mjs` (index.test drives the extension with a fake Pi API and is hermetic: `MEGAI_ROUTER_CONFIG` and `MEGAI_ROUTER_STATE_DIR` point it at DEFAULT_CONFIG and a temp state dir, so the installed `config.json` does not matter); Factory's reviewer: `node --test ../megai-factory/review-auto.test.mjs`.
