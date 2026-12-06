@@ -1,0 +1,261 @@
+#!/usr/bin/env python3
+"""Deliver a finished task branch to dev (and optionally main), then clean up.
+
+    megai-deliver [--main] [--remote origin] [--keep] <task-branch>
+
+Runs from anywhere inside the repository and replaces the manual delivery steps:
+fetch, rebase the task branch on <remote>/dev, fast-forward dev in the checkout that
+has it, push dev (one retry from fetch when remote dev moved), optionally push the same
+SHA to main, verify both with `git merge-base --is-ancestor`, then remove the task
+worktree and delete the branch locally and on the remote. Nothing is ever forced.
+
+The SHA is pushed before the local dev checkout is fast-forwarded to it, so a push that
+loses a race leaves local dev untouched and the retry can still fast-forward.
+
+Exit codes: 0 delivered, 2 refused before any push, 3 rebase conflict (left in
+progress), 4 git failure or timeout, 5 delivered but cleanup failed.
+"""
+import argparse
+import datetime
+import os
+import subprocess
+import sys
+import tempfile
+from pathlib import Path
+
+NETWORK_TIMEOUT = 120
+LOCAL_TIMEOUT = 600
+PROTECTED = {"dev", "main", "master"}
+
+
+class Stop(Exception):
+    def __init__(self, code, message):
+        super().__init__(message)
+        self.code = code
+
+
+def log(message):
+    print(f"megai-deliver: {message}", file=sys.stderr, flush=True)
+
+
+def git(cwd, *args, network=False, check=True):
+    """Run git; network calls get a 120 s budget and never wait on a credential prompt."""
+    env = {**os.environ, "GIT_TERMINAL_PROMPT": "0"} if network else None
+    timeout = NETWORK_TIMEOUT if network else LOCAL_TIMEOUT
+    try:
+        result = subprocess.run(["git", "-C", str(cwd), *args], text=True, capture_output=True,
+                                timeout=timeout, env=env, check=False)
+    except subprocess.TimeoutExpired:
+        raise Stop(4, f"git {' '.join(args)} timed out after {timeout} s in {cwd}") from None
+    if check and result.returncode:
+        detail = (result.stderr or result.stdout).strip()
+        raise Stop(4, f"git {' '.join(args)} failed in {cwd}:\n{detail}")
+    return result
+
+
+def out(cwd, *args, **kwargs):
+    return git(cwd, *args, **kwargs).stdout.strip()
+
+
+def worktrees(cwd):
+    """Map branch name -> worktree path; the first entry is the main worktree."""
+    found, path = {}, None
+    for line in out(cwd, "worktree", "list", "--porcelain").splitlines():
+        if line.startswith("worktree "):
+            path = Path(line[len("worktree "):])
+        elif line.startswith("branch refs/heads/") and path is not None:
+            found[line[len("branch refs/heads/"):]] = path
+    return found
+
+
+def dirty_paths(checkout):
+    """Paths with uncommitted changes, untracked files included (rename sources too)."""
+    raw = out(checkout, "status", "--porcelain=v1", "-z", "--untracked-files=all")
+    paths, entries = set(), iter(raw.split("\0"))
+    for entry in entries:
+        if not entry:
+            continue
+        paths.add(entry[3:])
+        if entry[0] in "RC":
+            paths.add(next(entries, ""))
+    return paths
+
+
+def operation_in_progress(checkout):
+    for name in ("rebase-merge", "rebase-apply", "MERGE_HEAD", "CHERRY_PICK_HEAD"):
+        if Path(out(checkout, "rev-parse", "--path-format=absolute", "--git-path", name)).exists():
+            return name
+    return None
+
+
+def wip_fallback(dev_checkout, task, remote, sha, blocked):
+    slug = task.removeprefix("task/").replace("/", "-")
+    wip = f"wip/{datetime.date.today():%Y-%m-%d}-{slug}"
+    c = f"git -C {dev_checkout}"
+    return (f"the dev checkout {dev_checkout} has uncommitted changes the fast-forward would overwrite: "
+            f"{', '.join(sorted(blocked))}\n"
+            f"Save them on a wip/ branch, then rerun megai-deliver {task}:\n"
+            f"  {c} switch -c {wip}\n"
+            f"  {c} add -A\n"
+            f"  {c} commit -m \"WIP: auto-saved uncommitted changes\"\n"
+            f"  {c} switch dev\n"
+            f"Or leave that checkout alone and push the tip directly: git push {remote} {sha}:refs/heads/dev")
+
+
+def rebase(task_checkout, task, remote):
+    result = git(task_checkout, "rebase", f"{remote}/dev", check=False)
+    if result.returncode == 0:
+        return
+    conflicts = out(task_checkout, "diff", "--name-only", "--diff-filter=U")
+    if operation_in_progress(task_checkout) in ("rebase-merge", "rebase-apply"):
+        raise Stop(3, f"rebase of {task} on {remote}/dev stopped on conflicts in {task_checkout}:\n"
+                      + "".join(f"  {path}\n" for path in conflicts.splitlines())
+                      + f"Resolve them, `git add` each file and run `git -C {task_checkout} rebase --continue`"
+                        f" (or `git rebase --abort`), run the tests, then rerun megai-deliver {task}.")
+    raise Stop(4, f"git rebase {remote}/dev failed in {task_checkout}:\n{(result.stderr or result.stdout).strip()}")
+
+
+def sha_of(cwd, ref):
+    return out(cwd, "rev-parse", "--verify", "--quiet", f"{ref}^{{commit}}", check=False)
+
+
+def is_ancestor(cwd, ancestor, descendant):
+    return git(cwd, "merge-base", "--is-ancestor", ancestor, descendant, check=False).returncode == 0
+
+
+def deliver_dev(task, task_checkout, dev_checkout, remote):
+    """Fetch, rebase, push dev; returns the delivered full SHA. One retry if dev moved."""
+    for attempt in (1, 2):
+        git(dev_checkout, "fetch", remote, network=True)
+        base = sha_of(dev_checkout, f"{remote}/dev")
+        if not base:
+            raise Stop(2, f"{remote}/dev does not exist")
+        rebase(task_checkout, task, remote)
+        sha = sha_of(dev_checkout, f"refs/heads/{task}")
+        git(dev_checkout, "merge", "--ff-only", "--quiet", f"{remote}/dev", check=False)
+        if not is_ancestor(dev_checkout, "dev", sha):
+            raise Stop(2, f"local dev in {dev_checkout} has commits that are not on {remote}/dev "
+                          f"(see `git -C {dev_checkout} log {remote}/dev..dev`); push or move them first")
+        changed = set(out(dev_checkout, "diff", "--name-only", "-z", "dev", sha).split("\0")) - {""}
+        blocked = changed & dirty_paths(dev_checkout)
+        if blocked:
+            raise Stop(2, wip_fallback(dev_checkout, task, remote, sha, blocked))
+        pushed = git(dev_checkout, "push", remote, f"{sha}:refs/heads/dev", network=True, check=False)
+        if pushed.returncode == 0:
+            git(dev_checkout, "merge", "--ff-only", "--quiet", sha)
+            return sha
+        git(dev_checkout, "fetch", remote, network=True)
+        if sha_of(dev_checkout, f"{remote}/dev") == base:
+            raise Stop(4, f"git push {remote} dev failed:\n{(pushed.stderr or pushed.stdout).strip()}")
+        if attempt == 1:
+            log(f"{remote}/dev moved while pushing; retry 1/1 from fetch")
+    raise Stop(4, f"{remote}/dev moved again during the retry; {task} was not delivered, rerun megai-deliver {task}")
+
+
+def cleanup(task, task_checkout, dev_checkout, remote):
+    problems = []
+    if task_checkout is not None and Path(task_checkout).exists():
+        if Path(task_checkout).resolve() == Path(dev_checkout).resolve():
+            problems.append(f"{task} is checked out in the dev checkout; not removing it")
+        else:
+            result = git(dev_checkout, "worktree", "remove", str(task_checkout), check=False)
+            if result.returncode:
+                problems.append(f"git worktree remove {task_checkout}: {result.stderr.strip()}")
+    if not problems:
+        # A pushed task branch tracks its pre-rebase remote copy, which `branch -d` would
+        # compare against; unset it so -d checks the dev HEAD that now contains the SHA.
+        git(dev_checkout, "branch", "--unset-upstream", task, check=False)
+        result = git(dev_checkout, "branch", "-d", task, check=False)
+        if result.returncode:
+            problems.append(f"git branch -d {task}: {result.stderr.strip()}")
+    listed = git(dev_checkout, "ls-remote", "--exit-code", "--heads", remote, f"refs/heads/{task}",
+                 network=True, check=False)
+    if listed.returncode == 0:
+        result = git(dev_checkout, "push", remote, "--delete", task, network=True, check=False)
+        if result.returncode:
+            problems.append(f"git push {remote} --delete {task}: {result.stderr.strip()}")
+    elif listed.returncode != 2:
+        problems.append(f"git ls-remote {remote}: {listed.stderr.strip()}")
+    return problems
+
+
+def run(args):
+    if args.task in PROTECTED or not args.task.strip():
+        raise Stop(2, f"refusing to deliver {args.task!r}: pass the task branch, e.g. task/<slug>")
+    probe = git(Path.cwd(), "rev-parse", "--path-format=absolute", "--git-common-dir", check=False)
+    if probe.returncode:
+        raise Stop(2, "not inside a git repository")
+    here = Path.cwd()
+    # The remote lands in `git push <remote> ...` argv; only a configured remote name may
+    # get there (`--remote=--force` must never become a force push).
+    if args.remote.startswith("-") or args.remote not in out(here, "remote").splitlines():
+        raise Stop(2, f"{args.remote!r} is not a configured remote of this repository")
+    if not sha_of(here, f"refs/heads/{args.task}"):
+        raise Stop(2, f"branch {args.task} does not exist")
+    trees = worktrees(here)
+    dev_checkout = trees.get("dev")
+    if dev_checkout is None:
+        raise Stop(2, "no checkout has dev checked out; create one (`git worktree add <path> dev`) and rerun")
+    if operation_in_progress(dev_checkout):
+        raise Stop(2, f"the dev checkout {dev_checkout} has a merge or rebase in progress; finish it first")
+    task_checkout, temporary = trees.get(args.task), False
+    if task_checkout is not None:
+        dirty = dirty_paths(task_checkout)
+        if dirty:
+            raise Stop(2, f"the task worktree {task_checkout} has uncommitted changes: "
+                          f"{', '.join(sorted(dirty)[:10])}\nCommit them on {args.task} and rerun.")
+        busy = operation_in_progress(task_checkout)
+        if busy:
+            raise Stop(2, f"the task worktree {task_checkout} has {busy} in progress; finish it first")
+    else:
+        # No worktree holds the branch: rebase it in a private one. It is removed after
+        # delivery and left in place on a conflict so the rebase can be finished there.
+        temporary = True
+        task_checkout = Path(tempfile.mkdtemp(prefix="megai-deliver-")) / "task"
+        git(dev_checkout, "worktree", "add", "--quiet", str(task_checkout), args.task)
+
+    sha = deliver_dev(args.task, task_checkout, dev_checkout, args.remote)
+    log(f"pushed {sha} to {args.remote}/dev")
+    targets = ["dev"]
+    if args.main:
+        pushed = git(dev_checkout, "push", args.remote, f"{sha}:refs/heads/main", network=True, check=False)
+        if pushed.returncode:
+            raise Stop(4, f"{sha} is on {args.remote}/dev, but the push to main was rejected (main is not an "
+                          f"ancestor, or a hook refused); nothing was forced:\n{pushed.stderr.strip()}")
+        targets.append("main")
+    git(dev_checkout, "fetch", args.remote, network=True)
+    for branch in targets:
+        if not is_ancestor(dev_checkout, sha, f"{args.remote}/{branch}"):
+            raise Stop(4, f"verification failed: {sha} is not an ancestor of {args.remote}/{branch}")
+
+    if args.keep:
+        status, code = "kept", 0
+        if temporary:
+            git(dev_checkout, "worktree", "remove", str(task_checkout), check=False)
+    else:
+        problems = cleanup(args.task, task_checkout, dev_checkout, args.remote)
+        for problem in problems:
+            log(f"cleanup: {problem}")
+        status, code = ("failed", 5) if problems else ("ok", 0)
+    if temporary and not task_checkout.exists():
+        task_checkout.parent.rmdir()
+    print(f"delivered {sha} {','.join(targets)} cleanup:{status}", flush=True)
+    return code
+
+
+def main(argv=None):
+    parser = argparse.ArgumentParser(prog="megai-deliver", description=__doc__.split("\n\n")[0])
+    parser.add_argument("--main", action="store_true", help="also push the same SHA to main (never forced)")
+    parser.add_argument("--remote", default="origin", help="remote to deliver to (default: origin)")
+    parser.add_argument("--keep", action="store_true", help="keep the task worktree and branches")
+    parser.add_argument("task", help="task branch, e.g. task/<slug>")
+    args = parser.parse_args(argv)
+    try:
+        return run(args)
+    except Stop as stop:
+        log(str(stop))
+        return stop.code
+
+
+if __name__ == "__main__":
+    sys.exit(main())

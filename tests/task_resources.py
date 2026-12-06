@@ -555,16 +555,21 @@ class LifecycleTests(unittest.TestCase):
             helper.write_text("old helper\n")
             replace = os.replace
 
+            deliver = home / ".local/bin/megai-deliver"
+            sources = {helper: installer.HELPER, deliver: installer.DELIVER}
+
             def publish(staged, target):
-                self.assertEqual(target, helper)
-                self.assertEqual(helper.read_text(), "old helper\n")
-                self.assertEqual(staged.read_bytes(), installer.HELPER.read_bytes())
+                if target == helper:
+                    self.assertEqual(helper.read_text(), "old helper\n")
+                self.assertEqual(staged.read_bytes(), sources[target].read_bytes())
                 self.assertTrue(os.access(staged, os.X_OK))
                 replace(staged, target)
 
             with patch.object(installer.os, "replace", side_effect=publish) as publication:
                 changed = installer.install(home=home, repo=repo)
-            publication.assert_called_once()
+            self.assertEqual([call.args[1] for call in publication.call_args_list], [helper, deliver])
+            self.assertIn(str(deliver), changed)
+            self.assertTrue(os.access(deliver, os.X_OK))
             self.assertIn(str(stale), changed)
             self.assertIn(installer.policy_block(), stale.read_text())
             self.assertTrue(stale.read_text().endswith("tail\n"))

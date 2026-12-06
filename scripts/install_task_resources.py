@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Install the task-resource helper and sync its policy block to agent configs."""
+"""Install the task-resource helper and megai-deliver, and sync the policy block to agent configs."""
 import os
 import stat
 import sys
@@ -9,6 +9,7 @@ from pathlib import Path
 BEGIN = "<!-- megai:task-resources:begin -->"
 END = "<!-- megai:task-resources:end -->"
 HELPER = Path(__file__).with_name("task_resources.py")
+DELIVER = Path(__file__).with_name("megai_deliver.py")
 POLICY = Path(__file__).resolve().parents[1] / "docs/task-resources-policy.md"
 TARGETS = (".pi/agent/AGENTS.md", ".codex/AGENTS.md", ".claude/CLAUDE.md")
 RULE = "pi-config/agent/rules/task-resources.md"
@@ -45,23 +46,32 @@ def sync_block(target, block):
     return True
 
 
-def install(home=None, repo=None):
-    home = Path(home or Path.home())
-    repo = Path(repo or REPO_TARGETS)
-    block = policy_block(repo / "docs/task-resources-policy.md")
-    installed = home / ".local/bin/megai-task-resources"
+def publish_executable(source, installed):
+    """Atomically replace `installed` with an executable copy of `source`."""
     installed.parent.mkdir(parents=True, exist_ok=True)
     with tempfile.NamedTemporaryFile(dir=installed.parent, delete=False) as staged:
         temp = Path(staged.name)
         try:
-            staged.write(HELPER.read_bytes())
+            staged.write(source.read_bytes())
             staged.close()
             mode = stat.S_IMODE(installed.stat().st_mode) if installed.exists() else 0o644
             temp.chmod(mode | stat.S_IEXEC | stat.S_IXGRP | stat.S_IXOTH)
             os.replace(temp, installed)
         finally:
             temp.unlink(missing_ok=True)
+
+
+def install(home=None, repo=None):
+    home = Path(home or Path.home())
+    repo = Path(repo or REPO_TARGETS)
+    block = policy_block(repo / "docs/task-resources-policy.md")
+    installed = home / ".local/bin/megai-task-resources"
+    publish_executable(HELPER, installed)
     changed = [str(installed)]
+    deliver = home / ".local/bin/megai-deliver"
+    if not deliver.is_file() or deliver.read_bytes() != DELIVER.read_bytes():
+        publish_executable(DELIVER, deliver)
+        changed.append(str(deliver))
     # The policy block points at this rule, so every install that writes the block ships it.
     rule = repo / RULE
     if not rule.is_file():

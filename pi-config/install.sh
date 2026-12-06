@@ -6,7 +6,7 @@
 # Installs, per user and without sudo:
 # - Pi, Pi-Bolt and the npm-installed Pi packages;
 # - the MCP servers (brokan, figma-console);
-# - megai-task-resources;
+# - megai-task-resources and megai-deliver;
 # - this snapshot's config into ~/.pi/agent, and the Codex CLI config into ~/.codex.
 # Logins are left to you; the list is printed at the end.
 #
@@ -351,15 +351,15 @@ if ! skip skillruntime && [ -f "$BLAST/go.mod" ]; then
 	fi
 fi
 
-# ---------------------------------------------------------------- megai-task-resources
+# ---------------------------------------------------------------- megai-task-resources, megai-deliver
 if ! skip megai; then
-	step "megai-task-resources (from MEGAI dev)"
+	step "megai-task-resources and megai-deliver (from MEGAI dev)"
 	tmp=$(mktemp -d)
 	if git clone -q --depth 1 -b dev "$REPO_URL" "$tmp/megai" >>"$LOG" 2>&1; then
 		quiet python3 "$tmp/megai/scripts/install_task_resources.py" "$HOME" "$tmp/megai"
-		note "installed $BIN/megai-task-resources"
+		note "installed $BIN/megai-task-resources and $BIN/megai-deliver"
 	else
-		warn "could not clone MEGAI dev; install megai-task-resources later with scripts/install_task_resources.py"
+		warn "could not clone MEGAI dev; install megai-task-resources and megai-deliver later with scripts/install_task_resources.py"
 	fi
 	rm -rf "$tmp"
 fi
