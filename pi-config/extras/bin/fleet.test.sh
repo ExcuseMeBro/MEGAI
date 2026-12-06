@@ -238,7 +238,8 @@ printf '#!/bin/sh\necho Linux\n' > "$T/bin/uname"; chmod +x "$T/bin/uname"
 "$WORKER" exec -- true >/dev/null 2>&1; check "a Linux caller is gated too (no OS exemption)" "$?" 3
 rm -f "$T/bin/uname"
 
-# auto balances by load (megai#1796): a busy worker and a free Mac bring `worker run` here.
+# auto balances by least connections (megai#1796): the job goes to the machine with fewer
+# heavy jobs; a tie, a full Mac or a saturated Mac keeps it on the worker.
 cat > "$T/bin/ssh" <<EOF
 #!/bin/sh
 echo "ssh \$*" >> "$T/ssh.log"
@@ -251,64 +252,92 @@ cat > "$T/bin/sysctl" <<EOF
 #!/bin/sh
 case "\$*" in *vm.loadavg*) echo "{ \$(cat "$T/mload") 1.00 1.00 }" ;; *hw.ncpu*) echo 16 ;; *) exit 1 ;; esac
 EOF
-chmod +x "$T/bin/ssh" "$T/bin/sysctl"
+printf '#!/bin/sh\ncat "%s/mps"\n' "$T" > "$T/bin/ps"
+chmod +x "$T/bin/ssh" "$T/bin/sysctl" "$T/bin/ps"
 export FLEET_BALANCE_LEDGER="$T/ledger"
+unset MEGAI_HEAVY_SLOTS FLEET_BALANCE FLEET_MAC_UP_TO
 git -C "$T" init -q bal && echo x > "$T/bal/a" && git -C "$T/bal" add a && git -C "$T/bal" commit -qm i || { echo "FAIL balance fixture repo"; exit 1; }
-# Worker reports load $1 on 20 CPUs with $2 jobs waiting; a new reading starts a new minute.
-wload() { printf '%s 50.00 55.00 3/100 1\n20\n%s\n' "$1" "${2:-0}" > "$T/wload"; rm -f "$FLEET_PROBE_CACHE" "$FLEET_BALANCE_LEDGER"; }
+# The worker reports $1 heavy jobs (load $2 on 20 CPUs); a new reading starts a new minute.
+wjobs() { printf '%s\n%s 1.00 1.00 3/100 1\n20\n' "$1" "${2:-4.00}" > "$T/wload"; rm -f "$FLEET_PROBE_CACHE" "$FLEET_BALANCE_LEDGER"; }
+# This Mac runs $1 heavy jobs: each is a slot launcher, its forked guardian and the shell that called it.
+mjobs() {
+  : > "$T/mps"; local i=0
+  echo "  1     0 /sbin/launchd" >> "$T/mps"
+  while [ "$i" -lt "$1" ]; do i=$((i + 1))
+    echo "${i}00     1 /bin/zsh -c megai-task-resources slot -t 3600 -- go test ./..." >> "$T/mps"
+    echo "${i}01 ${i}00 /opt/Python.app/Contents/MacOS/Python /Users/u/.local/bin/megai-task-resources slot -t 3600 -- go test ./..." >> "$T/mps"
+    echo "${i}02 ${i}01 /opt/Python.app/Contents/MacOS/Python /Users/u/.local/bin/megai-task-resources slot -t 3600 -- go test ./..." >> "$T/mps"
+    echo "${i}03 ${i}02 go test ./..." >> "$T/mps"
+  done
+}
 launched() { grep -c 'systemd-run --user' "$T/ssh.log" 2>/dev/null || true; }
 # Exit 3 = "run it on this Mac"; anything else means the job was sent (the fake ssh then ends the follow).
 run_job() { (cd "$T/bal" && WORKER_RECONNECT_FOR=0 "$WORKER" run "$@" --image busybox:1.37 -- true </dev/null >"$T/bal.out" 2>&1); }
 sent() { local before; before=$(launched); run_job "$@"; local rc=$?; [ "$rc" != 3 ] && [ "$(launched)" -gt "$before" ] && echo worker || echo "mac:$rc"; }
-"$FLEET" auto >/dev/null; echo 2.00 > "$T/mload"
-wload 40.00; before=$(launched); run_job; rc=$?
-check "auto + busy worker + free Mac: run exits 3" "$rc" 3
-check "busy worker: the message says busy and run it on this Mac" "$(grep -c 'is busy' "$T/bal.out"):$(grep -c 'run it on this Mac' "$T/bal.out")" 1:1
-check "busy worker: the message shows both loads" "$(grep -c 'load 40.00 on 20 CPUs.*load 2.00 on 16 CPUs' "$T/bal.out")" 1
-check "busy worker: the hint names --no-balance" "$(grep -c -- '--no-balance' "$T/bal.out")" 1
-check "busy worker: nothing was launched" "$(launched)" "$before"
-check "second job within a minute still comes to this Mac" "$(sent)" mac:3
-check "third job within a minute goes to the worker (this Mac took two)" "$(sent)" worker
-wload 40.00; echo 20.00 > "$T/mload"
-check "busy worker + busy Mac: the job stays on the worker" "$(sent)" worker
-echo 2.00 > "$T/mload"; wload 4.00
-check "calm worker: the job goes to the worker" "$(sent)" worker
-check "calm worker: a second job within a minute too" "$(sent)" worker
-check "calm worker: the third job within a minute comes to this Mac" "$(sent)" mac:3
-wload 4.00 2
-check "jobs waiting for a worker slot: the job comes to this Mac" "$(sent)" mac:3
-wload 40.00; check "--no-balance keeps the job on a busy worker" "$(sent --no-balance)" worker
-wload 40.00; check "FLEET_BALANCE=off keeps the job on a busy worker" "$(FLEET_BALANCE=off sent)" worker
-wload 40.00; check "FLEET_BUSY_AT raises the busy threshold" "$(FLEET_BUSY_AT=3 sent)" worker
-wload 40.00; check "FLEET_MAC_UP_TO lowers what this Mac takes" "$(FLEET_MAC_UP_TO=0.1 sent)" worker
-wload 40.00; check "a malformed threshold falls back to the default" "$(FLEET_BUSY_AT='1;id' sent)" mac:3
-wload 40.00; check "--light is never rebalanced" "$(sent --light)" worker
-wload 40.00; (cd "$T/bal" && "$WORKER" run --detach --image busybox:1.37 -- true </dev/null >"$T/bal.out" 2>&1)
+"$FLEET" auto >/dev/null; echo 2.00 > "$T/mload"; mjobs 0
+wjobs 3; before=$(launched); run_job; rc=$?
+check "auto, worker 3 jobs, Mac 0: run exits 3" "$rc" 3
+check "fewer jobs here: the message names least connections and run it on this Mac" "$(grep -c 'least connections' "$T/bal.out"):$(grep -c 'run it on this Mac' "$T/bal.out")" 1:1
+check "fewer jobs here: the message shows both counts" "$(grep -c 'has 3 heavy jobs and this Mac 0' "$T/bal.out")" 1
+check "fewer jobs here: the hint names --no-balance" "$(grep -c -- '--no-balance' "$T/bal.out")" 1
+check "fewer jobs here: nothing was launched" "$(launched)" "$before"
+check "worker 3, Mac just took 1: the next job comes here too" "$(sent)" mac:3
+check "worker 3, Mac just took 2: the next job comes here too" "$(sent)" mac:3
+check "worker 3, Mac just took 3: equal, the job goes to the worker" "$(sent)" worker
+wjobs 0; check "both idle: a tie goes to the worker" "$(sent)" worker
+check "worker just got 1, Mac 0: the next job comes to this Mac" "$(sent)" mac:3
+check "worker 1, Mac 1: a tie goes to the worker again" "$(sent)" worker
+wjobs 2; mjobs 2; check "worker 2, Mac 2 running: a tie goes to the worker" "$(sent)" worker
+wjobs 3; mjobs 2; check "Mac jobs are counted once each (launcher, guardian and shell are one job)" "$(sent)" mac:3
+wjobs 9; mjobs 3; check "this Mac's slots are full: the job stays on the worker" "$(sent)" worker
+wjobs 9; mjobs 1; check "MEGAI_HEAVY_SLOTS bounds what this Mac takes" "$(MEGAI_HEAVY_SLOTS=1 sent)" worker
+wjobs 9; mjobs 0; echo 20.00 > "$T/mload"
+check "a saturated Mac (load 20 on 16 CPUs) takes nothing" "$(sent)" worker
+check "FLEET_MAC_UP_TO moves that limit" "$(wjobs 9; FLEET_MAC_UP_TO=2 sent)" mac:3
+echo 2.00 > "$T/mload"
+wjobs 9; check "a malformed limit falls back to the default" "$(FLEET_MAC_UP_TO='1;id' sent)" mac:3
+wjobs 9; check "--no-balance keeps the job on the worker" "$(sent --no-balance)" worker
+wjobs 9; check "FLEET_BALANCE=off keeps the job on the worker" "$(FLEET_BALANCE=off sent)" worker
+wjobs 9; check "--light is never rebalanced" "$(sent --light)" worker
+wjobs 9; (cd "$T/bal" && "$WORKER" run --detach --image busybox:1.37 -- true </dev/null >"$T/bal.out" 2>&1)
 check "--detach is never rebalanced" "$?:$(grep -c 'detached job .* started' "$T/bal.out")" 0:1
-wload 40.00; "$WORKER" exec -- true >/dev/null 2>&1; check "exec is never rebalanced" "$?" 0
-wload 40.00; "$WORKER" agent start x >/dev/null 2>&1; check "agent start is never rebalanced" "$?" 0
-"$FLEET" mac+worker >/dev/null; wload 40.00
-check "mac+worker: a busy worker still gets the job" "$(sent)" worker
+wjobs 9; "$WORKER" exec -- true >/dev/null 2>&1; check "exec is never rebalanced" "$?" 0
+wjobs 9; "$WORKER" agent start x >/dev/null 2>&1; check "agent start is never rebalanced" "$?" 0
+"$FLEET" mac+worker >/dev/null; wjobs 9
+check "mac+worker: the worker gets the job whatever the counts" "$(sent)" worker
 "$FLEET" auto >/dev/null
 # The worker's answer is data, never code: only numbers are cached, printed or compared.
-wload 40.00; printf '$(touch %s/pwned) 1 1\n20\n0\n' "$T" > "$T/wload"
-check "a non-numeric load reading means worker" "$(sent)" worker
-check "a non-numeric load reading is not evaluated or cached" "$([ -e "$T/pwned" ] && echo ran):$(grep -c 'touch' "$FLEET_PROBE_CACHE")" ":0"
-wload 40.00; printf '40.00 1 1\n0\n0\n' > "$T/wload"
+wjobs 9; printf '$(touch %s/pwned)\n4.00 1 1\n20\n' "$T" > "$T/wload"
+check "a non-numeric job count means worker" "$(sent)" worker
+check "a non-numeric reading is not evaluated or cached" "$([ -e "$T/pwned" ] && echo ran):$(grep -c 'touch' "$FLEET_PROBE_CACHE")" ":0"
+wjobs 9; printf '9\n4.00 1 1\n0\n' > "$T/wload"
 check "zero CPUs in the reading means worker" "$(sent)" worker
-wload 40.00; printf 'FAKE_REMOTE_OUT\n' > "$T/wload"
-check "an answer without a load reading means worker" "$(sent)" worker
-wload 40.00; echo 2.00 > "$T/mload"
-out=$("$WORKER" probe 2>&1); check "probe prints the worker load" "$(echo "$out" | grep -c 'load 40.00 on 20 CPUs, 0 waiting')" 1
-check "the probe cache holds the validated reading" "$(grep -cE '^up [0-9]+ 40\.00 20 0$' "$FLEET_PROBE_CACHE")" 1
+wjobs 9; printf 'FAKE_REMOTE_OUT\n' > "$T/wload"
+check "an answer without a reading means worker" "$(sent)" worker
+wjobs 9; : > "$T/mps"; printf '#!/bin/sh\nexit 1\n' > "$T/bin/ps"
+check "an unreadable process list on this Mac means worker" "$(sent)" worker
+printf '#!/bin/sh\ncat "%s/mps"\n' "$T" > "$T/bin/ps"; mjobs 0
+wjobs 5 30.50
+out=$("$WORKER" probe 2>&1); check "probe prints the worker's jobs and load" "$(echo "$out" | grep -c '5 heavy jobs, load 30.50 on 20 CPUs')" 1
+check "the probe cache holds the validated reading" "$(grep -cE '^up [0-9]+ 5 30\.50 20$' "$FLEET_PROBE_CACHE")" 1
 before=$(ssh_calls); out=$("$WORKER" balance 2>&1)
-check "worker balance names this Mac for the next job (cached probe, no ssh)" "$(echo "$out" | grep -c 'next heavy job: this Mac'):$(ssh_calls)" "1:$before"
+check "worker balance names this Mac for the next job (cached probe, no ssh)" "$(echo "$out" | grep -c 'next heavy job: this Mac (least connections: worker 5 jobs, this Mac 0'):$(ssh_calls)" "1:$before"
 check "worker balance leaves the ledger alone" "$([ -e "$FLEET_BALANCE_LEDGER" ] && echo written)" ""
 check "fleet status shows where the next job goes" "$("$FLEET" | grep -c 'next heavy job: this Mac')" 1
 check "fleet status keeps the reachable line" "$("$FLEET" | grep -c 'auto (worker reachable)')" 1
-wload 4.00; check "worker balance names the worker when it is calm" "$("$WORKER" balance 2>&1 | grep -c 'next heavy job: the worker')" 1
-ln -s "$T/elsewhere" "$T/ledger.link"; wload 40.00
+wjobs 0; check "worker balance names the worker on a tie" "$("$WORKER" balance 2>&1 | grep -c 'next heavy job: the worker')" 1
+wjobs 5; printf 'up %s\n' "$(date +%s)" > "$FLEET_PROBE_CACHE"; before=$(ssh_calls)
+check "worker balance asks again when the cached answer has no reading" "$("$WORKER" balance 2>&1 | grep -c 'next heavy job: this Mac (least connections: worker 5 jobs'):$(( $(ssh_calls) > before ))" 1:1
+ln -s "$T/elsewhere" "$T/ledger.link"; wjobs 5
 FLEET_BALANCE_LEDGER="$T/ledger.link" run_job; check "a symlinked ledger is not written" "$?:$([ -e "$T/elsewhere" ] && echo written)" "3:"
-rm -f "$T/bin/sysctl" "$FLEET_PROBE_CACHE"
+# One machine off: the other takes everything.
+cp "$T/bin/ssh" "$T/bin/ssh.load"; cp "$T/bin/ssh.down" "$T/bin/ssh"; wjobs 0; mjobs 3
+check "worker off: the job runs on this Mac even with its slots full" "$(sent)" mac:3
+check "worker off: the message says it does not answer" "$(grep -c 'does not answer' "$T/bal.out")" 1
+rm -f "$FLEET_PROBE_CACHE"; check "worker off: worker balance names this Mac" "$("$WORKER" balance 2>&1 | grep -c 'next heavy job: this Mac (.*does not answer)')" 1
+rm -f "$FLEET_PROBE_CACHE"; check "worker off: fleet says unreachable" "$("$FLEET" | grep -c 'auto (worker unreachable)')" 1
+cp "$T/bin/ssh.load" "$T/bin/ssh"; wjobs 0; mjobs 0
+check "worker back: jobs go to it again" "$(sent)" worker
+rm -f "$T/bin/sysctl" "$T/bin/ps" "$FLEET_PROBE_CACHE"
 
 echo "$n checks, $([ $fail = 0 ] && echo PASS || echo FAIL)"; exit $fail

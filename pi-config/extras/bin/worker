@@ -19,13 +19,16 @@
 #   worker probe                          exit 0 when the worker answers ssh, 1 when not
 #   worker balance                        where the next heavy job goes, and both loads
 #
-# Balance (megai#1796): in `auto`, `worker run` also exits 3 ("run it on this Mac") when the
-# worker is busy (load per CPU at least $FLEET_BUSY_AT, default 1.0, or jobs waiting for a
-# slot) while this Mac has room (load per CPU under $FLEET_MAC_UP_TO, default 0.75, and at
-# least 0.25 below the worker's). Jobs this Mac placed in the last minute count against
-# their side, so parallel sessions do not all move at once. Never rebalanced: `--no-balance`,
-# FLEET_BALANCE=off, `--detach`, `--light`, `exec`, `agent start`, mode `mac+worker`, and a
-# worker whose load is unknown.
+# Balance (megai#1796): in `auto`, `worker run` picks the machine by least connections.
+# The job goes to the machine running fewer heavy jobs: the worker's count is its active
+# `worker run` jobs (running or waiting for a slot) plus Forgejo CI tasks, this Mac's count
+# is its `megai-task-resources slot` jobs. Jobs this Mac placed in the last 30 seconds
+# count for their side, so parallel sessions do not all pick the same machine. A tie goes
+# to the worker. This Mac takes a job only while it has a free slot ($MEGAI_HEAVY_SLOTS,
+# default 3) and its load per CPU is under $FLEET_MAC_UP_TO (default 1.0). "This Mac"
+# means exit 3 ("run it on this Mac"), the same answer as for a worker that is off.
+# Never rebalanced: `--no-balance`, FLEET_BALANCE=off, `--detach`, `--light`, `exec`,
+# `agent start`, mode `mac+worker`, and a count that cannot be read.
 #
 # Hybrid jobs: every `worker run` job is owned by a systemd user unit on the worker
 # (user lingering is on), not by the ssh connection. A normal run streams output and
@@ -238,12 +241,13 @@ fleet_mode() {
 # Is the worker answering, and how busy is it? One short ssh round trip, cached for
 # FLEET_PROBE_TTL seconds (default 30) so a down worker costs one ConnectTimeout, not one
 # per call. The cache is only a hint: a regular file (not a symlink) holding
-# "up|down EPOCH [LOAD1 CPUS WAITING]"; anything else is ignored.
-# The same round trip reads the worker's load: its 1-minute load average, CPU count and the
-# live jobs waiting for a build slot. The answer is data from another machine: only a
-# reading that is three plain numbers is kept (PROBE_LOAD), cached, printed or compared.
-PROBE_CMD='cat /proc/loadavg 2>/dev/null; nproc 2>/dev/null; n=0; for t in "$HOME"/worker/locks/queue/*; do p=$(cat "$t" 2>/dev/null) && [ -n "$p" ] && kill -0 "$p" 2>/dev/null && n=$((n+1)); done; echo $n'
-LOAD_RE='^[0-9]{1,5}(\.[0-9]{1,3})?\ [1-9][0-9]{0,3}\ [0-9]{1,5}$'
+# "up|down EPOCH [JOBS LOAD1 CPUS]"; anything else is ignored.
+# The same round trip reads how busy the worker is: its heavy jobs (active `worker-*`
+# units, running or waiting for a slot, plus Forgejo CI task containers), its 1-minute
+# load average and its CPU count. The answer is data from another machine: only a reading
+# that is three plain numbers is kept (PROBE_LOAD), cached, printed or compared.
+PROBE_CMD='n=$(systemctl --user list-units --type=service --state=active,activating --no-legend --plain "worker-*" 2>/dev/null | wc -l); c=$(timeout 2 docker -H unix:///run/kiri/docker.sock ps -q --filter name=FORGEJO-ACTIONS-TASK 2>/dev/null | wc -l); echo $((n + c)); cat /proc/loadavg 2>/dev/null; nproc 2>/dev/null'
+LOAD_RE='^[0-9]{1,4}\ [0-9]{1,5}(\.[0-9]{1,3})?\ [1-9][0-9]{0,3}$'
 PROBE_LOAD=""
 probe_worker() {
   # $1=fresh: do not trust a cached "up" (a job is about to be sent); a cached "down" still
@@ -270,7 +274,7 @@ probe_worker() {
     state=up; else state=down; fi
   load=""
   if [ "$state" = up ]; then
-    load=$(printf '%s\n' "$out" | head -n 3 | LC_ALL=C awk 'NR==1{l=$1} NR==2{c=$1} NR==3{q=$1} END{print l, c, q}') || load=""
+    load=$(printf '%s\n' "$out" | head -n 3 | LC_ALL=C awk 'NR==1{j=$1} NR==2{l=$1} NR==3{c=$1} END{print j, l, c}') || load=""
     [[ "$load" =~ $LOAD_RE ]] && PROBE_LOAD="$load" || load=""
   fi
   if mkdir -p "$(dirname "$cache")" 2>/dev/null && tmp=$(mktemp "$cache.XXXXXX" 2>/dev/null); then
@@ -290,14 +294,33 @@ local_load() {
   fi
   [[ "$l" =~ $NUM_RE && "$c" =~ ^[1-9][0-9]{0,3}$ ]] && echo "$l $c"
 }
-# Jobs this Mac placed in the last minute: load averages lag by about that long, so without
-# this every parallel session would read the same quiet machine and pick it together.
+# Heavy jobs on this machine: `megai-task-resources slot` runs, holding a slot or waiting for
+# one. Each run is a launcher plus the guardian it forks, and usually a shell whose command
+# line repeats the text; only a non-shell process whose parent is not another match counts.
+# The slot lock files are not probed: taking one, even briefly, would look busy to a job.
+local_jobs() {
+  local out
+  out=$(ps -axo pid=,ppid=,command= 2>/dev/null) && [ -n "$out" ] || return 1
+  printf '%s\n' "$out" | LC_ALL=C awk '
+    index($0, "megai-task-resources slot") && $3 !~ /(^|\/)-?[a-z]*sh$/ { pid[$1] = $2 }
+    END { n = 0; for (p in pid) if (!(pid[p] in pid)) n++; print n }'
+}
+# How many heavy jobs this Mac may hold: the slot helper's own bound.
+local_slots() {
+  local n="${MEGAI_HEAVY_SLOTS:-3}"
+  [[ "$n" =~ ^[0-9]{1,2}$ ]] || n=3
+  [ "$n" -ge 1 ] || n=1; [ "$n" -le 6 ] || n=6
+  echo "$n"
+}
+# Jobs this Mac placed in the last 30 seconds. A placed job takes a while to show up as a
+# running one (upload and unit start there, the agent's next call here), so without this
+# every parallel session would count the same machines and pick the same one.
 # The ledger is a hint: a regular file (never a symlink) of "EPOCH mac|worker" lines.
 LEDGER="${FLEET_BALANCE_LEDGER:-$HOME/.cache/fleet/placed}"
 ledger_ok() { [ ! -L "$LEDGER" ] && { [ ! -e "$LEDGER" ] || [ -f "$LEDGER" ]; }; }
 placed() {
   ledger_ok && [ -f "$LEDGER" ] || { echo 0; return; }
-  LC_ALL=C awk -v now="$(date +%s)" -v side="$1" '$1 ~ /^[0-9]+$/ && now - $1 >= 0 && now - $1 < 60 && $2 == side {n++} END{print n+0}' "$LEDGER" 2>/dev/null || echo 0
+  LC_ALL=C awk -v now="$(date +%s)" -v side="$1" '$1 ~ /^[0-9]+$/ && now - $1 >= 0 && now - $1 < 30 && $2 == side {n++} END{print n+0}' "$LEDGER" 2>/dev/null || echo 0
 }
 note_placed() {
   local tmp
@@ -307,21 +330,21 @@ note_placed() {
   fi
   printf '%s %s\n' "$(date +%s)" "$1" >> "$LEDGER" 2>/dev/null || true
 }
-# Where a heavy job should go, from PROBE_LOAD and this machine's load:
-# prints "mac|worker WLOAD WCPUS WAITING MLOAD MCPUS", or nothing when either load is unknown.
+# Least connections, from PROBE_LOAD and this machine: prints
+# "mac|worker WORKER_JOBS MAC_JOBS WLOAD WCPUS MLOAD MCPUS", or nothing when a count is unknown.
 balance() {
-  local mine busy="${FLEET_BUSY_AT:-1.0}" room="${FLEET_MAC_UP_TO:-0.75}"
+  local mine jobs slots upto="${FLEET_MAC_UP_TO:-1.0}"
   [ -n "$PROBE_LOAD" ] || return 1
   mine=$(local_load) || return 1
-  [[ "$busy" =~ $NUM_RE ]] || busy=1.0
-  [[ "$room" =~ $NUM_RE ]] || room=0.75
-  # shellcheck disable=SC2086  # both readings are validated number lists
-  LC_ALL=C awk -v busy="$busy" -v room="$room" -v pw="$(placed worker)" -v pm="$(placed mac)" 'BEGIN {
+  jobs=$(local_jobs) || return 1
+  [[ "$jobs" =~ ^[0-9]{1,4}$ ]] || return 1
+  [[ "$upto" =~ $NUM_RE ]] || upto=1.0
+  slots=$(local_slots)
+  LC_ALL=C awk -v upto="$upto" -v slots="$slots" -v jobs="$jobs" -v pw="$(placed worker)" -v pm="$(placed mac)" 'BEGIN {
     split(ARGV[1], w, " "); split(ARGV[2], m, " ")
-    wl = w[1] / w[2] + 0.5 * pw; if (w[3] > 0 && wl < busy) wl = busy
-    ml = m[1] / m[2] + 0.5 * pm
-    side = (wl >= busy && ml < room && ml + 0.25 <= wl) ? "mac" : "worker"
-    print side, w[1], w[2], w[3], m[1], m[2] }' "$PROBE_LOAD" "$mine"
+    jw = w[1] + pw; jm = jobs + pm
+    side = (jm < jw && jm < slots && m[1] / m[2] < upto) ? "mac" : "worker"
+    print side, jw, jm, w[2], w[3], m[1], m[2] }' "$PROBE_LOAD" "$mine"
 }
 # This wrapper is the Mac's; the gate always applies here. The worker PC has its own
 # wrapper (HOST bro@127.0.0.1) without a gate, so jobs started on the worker itself are
@@ -331,7 +354,7 @@ if [ "$cmd" = probe ]; then
   if probe_worker; then
     if [ -n "$PROBE_LOAD" ]; then
       # shellcheck disable=SC2086
-      set -- $PROBE_LOAD; echo "worker: $HOST answers (load $1 on $2 CPUs, $3 waiting)"
+      set -- $PROBE_LOAD; echo "worker: $HOST answers ($1 heavy jobs, load $2 on $3 CPUs)"
     else echo "worker: $HOST answers"; fi
     exit 0
   fi
@@ -343,12 +366,14 @@ if [ "$cmd" = balance ]; then
     mac+worker) echo "next heavy job: the worker (fleet mode is mac+worker, no balancing)"; exit 0 ;;
   esac
   probe_worker || { echo "next heavy job: this Mac ($HOST does not answer)"; exit 0; }
+  # A cached answer without a reading (written by an older wrapper still running): ask again.
+  [ -n "$PROBE_LOAD" ] || probe_worker fresh || { echo "next heavy job: this Mac ($HOST does not answer)"; exit 0; }
   case "${FLEET_BALANCE:-on}" in off|0|no|false) echo "next heavy job: the worker (FLEET_BALANCE is off)"; exit 0 ;; esac
-  v=$(balance) || { echo "next heavy job: the worker (load unknown)"; exit 0; }
+  v=$(balance) || { echo "next heavy job: the worker (job counts unknown)"; exit 0; }
   # shellcheck disable=SC2086
   set -- $v
   [ "$1" = mac ] && where="this Mac" || where="the worker"
-  echo "next heavy job: $where (worker load $2 on $3 CPUs, $4 waiting; this Mac load $5 on $6 CPUs)"
+  echo "next heavy job: $where (least connections: worker $2 jobs, this Mac $3 of $(local_slots) slots; load $4 on $5 CPUs there, $6 on $7 here)"
   exit 0
 fi
 # In auto the probe runs after a command's own validation, right before its first ssh,
@@ -360,8 +385,8 @@ auto_gate() {
   echo "worker: run it on this Mac now (local heavy-job rules apply); exit 3 means fall back." >&2
   exit 3
 }
-# auto + a worker that answers: `worker run` still comes back to this Mac (exit 3) when the
-# worker is busy and this Mac has room. Called once per run, right after auto_gate's probe.
+# auto + a worker that answers: `worker run` still comes back to this Mac (exit 3) when
+# this Mac runs fewer heavy jobs. Called once per run, right after auto_gate's probe.
 balance_gate() {
   [ "$FLEET_MODE" = auto ] || return 0
   local v=""
@@ -375,7 +400,7 @@ balance_gate() {
     return 0
   fi
   note_placed mac
-  echo "worker: fleet mode is 'auto' and $HOST is busy (load $2 on $3 CPUs, $4 waiting) while this Mac has room (load $5 on $6 CPUs), so this job runs on this Mac." >&2
+  echo "worker: fleet mode is 'auto' (least connections): $HOST has $2 heavy jobs and this Mac $3, so this job runs on this Mac." >&2
   echo "worker: run it on this Mac now (local heavy-job rules apply); exit 3 means fall back. If it cannot run here, repeat it with: worker run --no-balance ..." >&2
   exit 3
 }
@@ -615,7 +640,7 @@ ship() {
 
 # Options are valid: in auto, a down worker sends the job back to the Mac (exit 3) before
 # any shipping precondition (Git tree, credential files) is judged for the worker; so does a
-# busy worker while this Mac has room.
+# worker running more heavy jobs than this Mac.
 auto_gate
 balance_gate
 

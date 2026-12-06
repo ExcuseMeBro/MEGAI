@@ -119,8 +119,9 @@ receipt/backup and focused verification.
 - Iterative pytest: read `~/.pi/agent/rules/testscope.md` first.
 - Where heavy work runs is one switch, `fleet` (`mac`, `mac+worker`, `auto`); only the user
   changes it. The user's choice is `auto`: send every heavy test, build, type-check, install
-  and independent gate with `worker run`. It balances the two machines by load: the job stays
-  on the worker, or `worker` exits 3 (worker busy or down) and it runs on this Mac at once.
+  and independent gate with `worker run`. It balances the two machines by least connections:
+  the job stays on the worker, or `worker` exits 3 (this Mac runs fewer heavy jobs, or the
+  worker is off) and it runs on this Mac at once.
   Before such a job read `~/.pi/agent/rules/fleet.md`
   (and `~/.pi/agent/rules/worker.md` before the first `worker run` of a session). Whenever a
   heavy job runs on the Mac (`mac` mode, or `worker` exited 3), first read
