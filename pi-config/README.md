@@ -250,7 +250,7 @@ curl -fsSL https://raw.githubusercontent.com/ExcuseMeBro/MEGAI/pi/install.sh | b
 | ⚡ | **Pi-Bolt** | Official `pi-bolt.opensec.in` installer, pinned to `PIBOLT_VERSION`. |
 | ⚙️ | **Config** | `agent/` into `~/.pi/agent`, and `extras/config` into `~/.config`. |
 | 📚 | **Pi packages** | `npm ci` from the lockfile: exact versions, with the same peer handling Pi uses. |
-| 🔌 | **MCP servers** | agentmemory and figma-console from their lockfiles. brokan builds with `cargo install --locked` at a pinned revision; rustup is installed if needed. |
+| 🔌 | **MCP servers** | figma-console from its lockfile. brokan builds with `cargo install --locked` at a pinned revision; rustup is installed if needed. |
 | 🧹 | **megai-task-resources** | Installed from MEGAI `dev`. |
 | 💬 | **crit** | `crit/install-crit.sh`: sha256-pinned crit v0.24.0, sharing off, Claude Code/Codex skill variants, `megai-crit-findings`. |
 | 🛣️ | **PATH** | Adds `~/.local/bin` to `~/.zprofile` if it is missing. |
@@ -308,7 +308,6 @@ agent/                 → ~/.pi/agent
 ├── mcp.json           📋 brokan · 🧠 engram · 🎨 figma-console · 🛡️ securitycontext · 📡 beacon
 └── npm/               package.json + package-lock.json
 extras/
-├── agentmemory-package/   lockfile for the retired agentmemory MCP (export.sh still copies it)
 ├── figma-console-mcp/     lockfile for the Figma MCP
 └── config/billion-context/billion-context.json   subagents off, no auto-update, pi inline lane (megai#1684)
 codex/                 → ~/.codex: config.toml (tokens as ${VAR}), AGENTS.md, keep-going Stop hook

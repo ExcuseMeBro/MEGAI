@@ -5,7 +5,7 @@
 #
 # Installs, per user and without sudo:
 # - Pi, Pi-Bolt and the npm-installed Pi packages;
-# - the MCP servers (brokan, agentmemory, figma-console);
+# - the MCP servers (brokan, figma-console);
 # - megai-task-resources;
 # - this snapshot's config into ~/.pi/agent, and the Codex CLI config into ~/.codex.
 # Logins are left to you; the list is printed at the end.
@@ -248,8 +248,8 @@ if ! skip packages; then
 fi
 
 if ! skip mcp; then
-	step "MCP servers: agentmemory, figma-console"
-	for d in agentmemory-package figma-console-mcp; do
+	step "MCP servers: figma-console"
+	for d in figma-console-mcp; do
 		[ -d "$HERE/extras/$d" ] || continue
 		mkdir -p "$SHARE/$d"
 		cp "$HERE/extras/$d/package.json" "$HERE/extras/$d/package-lock.json" "$SHARE/$d/"
@@ -397,9 +397,7 @@ Done. What is left is logging in:
   4. MCP servers that use OAuth: /mcp inside Pi.
   5. brokan: run 'brokan service install' to keep the board running; set up board Sync
      in its Settings to bring your board over.
-  6. agentmemory starts its own engine on first use. Memories are not copied; they live in
-     ~/.agentmemory on the old Mac.
-  7. Codex CLI: 'codex login' (ChatGPT). Its config runs with no approvals and no sandbox.
+  6. Codex CLI: 'codex login' (ChatGPT). Its config runs with no approvals and no sandbox.
 EOF
 if [ ${#WARNINGS[@]} -gt 0 ]; then
 	printf '\nWarnings:\n'

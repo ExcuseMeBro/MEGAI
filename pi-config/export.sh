@@ -50,7 +50,7 @@ mkdir -p agent/npm extras
 [ -f "$A/factory.json" ] && cp "$A/factory.json" agent/factory.json
 cp "$A/npm/package.json" "$A/npm/package-lock.json" agent/npm/
 
-for d in agentmemory-package figma-console-mcp; do
+for d in figma-console-mcp; do
 	if [ -f "$HOME/.local/share/$d/package.json" ]; then
 		mkdir -p "extras/$d"
 		cp "$HOME/.local/share/$d/package.json" "$HOME/.local/share/$d/package-lock.json" "extras/$d/"
