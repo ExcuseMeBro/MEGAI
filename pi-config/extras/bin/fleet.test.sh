@@ -243,7 +243,7 @@ rm -f "$T/bin/uname"
 cat > "$T/bin/ssh" <<EOF
 #!/bin/sh
 echo "ssh \$*" >> "$T/ssh.log"
-case "\$*" in *proc/loadavg*) cat "$T/wload"; exit 0 ;; esac
+case "\$*" in *fleet1*) cat "$T/wload"; exit 0 ;; esac
 [ -t 0 ] || cat >/dev/null
 echo FAKE_REMOTE_OUT
 exit 0
@@ -258,7 +258,9 @@ export FLEET_BALANCE_LEDGER="$T/ledger"
 unset MEGAI_HEAVY_SLOTS FLEET_BALANCE FLEET_MAC_UP_TO
 git -C "$T" init -q bal && echo x > "$T/bal/a" && git -C "$T/bal" add a && git -C "$T/bal" commit -qm i || { echo "FAIL balance fixture repo"; exit 1; }
 # The worker reports $1 heavy jobs (load $2 on 20 CPUs); a new reading starts a new minute.
-wjobs() { printf '%s\n%s 1.00 1.00 3/100 1\n20\n' "$1" "${2:-4.00}" > "$T/wload"; rm -f "$FLEET_PROBE_CACHE" "$FLEET_BALANCE_LEDGER"; }
+wjobs() { printf 'fleet1 %s %s 20\n' "$1" "${2:-4.00}" > "$T/wload"; rm -f "$FLEET_PROBE_CACHE" "$FLEET_BALANCE_LEDGER"; }
+# The same, a moment later: the reading changes, what was just placed is still remembered.
+wnow() { printf 'fleet1 %s %s 20\n' "$1" "${2:-4.00}" > "$T/wload"; rm -f "$FLEET_PROBE_CACHE"; }
 # This Mac runs $1 heavy jobs: each is a slot launcher, its forked guardian and the shell that called it.
 mjobs() {
   : > "$T/mps"; local i=0
@@ -307,11 +309,21 @@ wjobs 9; "$WORKER" agent start x >/dev/null 2>&1; check "agent start is never re
 check "mac+worker: the worker gets the job whatever the counts" "$(sent)" worker
 "$FLEET" auto >/dev/null
 # The worker's answer is data, never code: only numbers are cached, printed or compared.
-wjobs 9; printf '$(touch %s/pwned)\n4.00 1 1\n20\n' "$T" > "$T/wload"
+wjobs 9; printf 'fleet1 $(touch %s/pwned) 4.00 20\n' "$T" > "$T/wload"
 check "a non-numeric job count means worker" "$(sent)" worker
 check "a non-numeric reading is not evaluated or cached" "$([ -e "$T/pwned" ] && echo ran):$(grep -c 'touch' "$FLEET_PROBE_CACHE")" ":0"
-wjobs 9; printf '9\n4.00 1 1\n0\n' > "$T/wload"
+wjobs 9; printf 'fleet1 9 4.00 0\n' > "$T/wload"
 check "zero CPUs in the reading means worker" "$(sent)" worker
+wjobs 9; printf 'fleet1 9 invalid 4.00 20 invalid\n' > "$T/wload"
+check "a reading with extra words means worker" "$(sent):$(grep -c invalid "$FLEET_PROBE_CACHE")" worker:0
+wjobs 9; printf 'fleet1 9 4.00 20 invalid\n' > "$T/wload"
+check "a reading with a trailing word means worker" "$(sent):$(grep -c ' 9 4.00 20' "$FLEET_PROBE_CACHE")" worker:0
+wjobs 9; printf 'fleet1 9 4.00 20\nfleet1 0 0.10 20\n' > "$T/wload"
+check "two readings in one answer mean worker" "$(sent):$(grep -c ' 4.00 20' "$FLEET_PROBE_CACHE")" worker:0
+wjobs 9; printf 'Welcome to the worker\nfleet1 9 4.00 20\n' > "$T/wload"
+check "a banner before the reading means worker" "$(sent)" worker
+wjobs 9; { printf 'fleet1 9 4.00 20 '; head -c 200000 /dev/zero | tr '\0' 'x'; echo; } > "$T/wload"
+check "an oversized answer means worker, and the worker still counts as up" "$(sent):$(grep -c '^up [0-9]*$' "$FLEET_PROBE_CACHE")" worker:1
 wjobs 9; printf 'FAKE_REMOTE_OUT\n' > "$T/wload"
 check "an answer without a reading means worker" "$(sent)" worker
 wjobs 9; : > "$T/mps"; printf '#!/bin/sh\nexit 1\n' > "$T/bin/ps"
@@ -338,6 +350,76 @@ rm -f "$FLEET_PROBE_CACHE"; check "worker off: worker balance names this Mac" "$
 rm -f "$FLEET_PROBE_CACHE"; check "worker off: fleet says unreachable" "$("$FLEET" | grep -c 'auto (worker unreachable)')" 1
 cp "$T/bin/ssh.load" "$T/bin/ssh"; wjobs 0; mjobs 0
 check "worker back: jobs go to it again" "$(sent)" worker
+# Each job counts once: a placed job that the next reading already shows is not added again.
+wjobs 0; mjobs 1; check "worker 0, Mac 1: the job goes to the worker" "$(sent)" worker
+wnow 1; check "that job now shows in the reading: worker 1, Mac 1 is a tie, not 2 to 1" "$(sent)" worker
+# A submission the worker never got leaves nothing behind.
+wjobs 0; mjobs 0; mkdir -p "$T/nogit"
+(cd "$T/nogit" && "$WORKER" run --image busybox:1.37 -- true </dev/null >/dev/null 2>&1); check "outside Git: run is refused after the gate" "$?" 2
+check "a refused submission is forgotten: both idle is still a tie" "$(sent)" worker
+# Only the slot helper itself is a heavy job, not a command line that mentions it.
+wjobs 1; mjobs 0
+echo "900     1 /usr/bin/vim notes-on-megai-task-resources slot.md" >> "$T/mps"
+echo "901     1 /usr/bin/grep -r megai-task-resources slot ." >> "$T/mps"
+check "a process that only mentions the slot helper is not a job" "$(sent)" mac:3
+wjobs 2; mjobs 0; echo "910     1 /Users/u/.local/bin/megai-task-resources slot -t 60 -- make" >> "$T/mps"
+echo "911     1 /usr/bin/python3 /Users/u/.local/bin/megai-task-resources slot -t 60 -- make" >> "$T/mps"
+check "the helper run directly or through an interpreter is a job each" "$(sent)" worker
+# This Mac's slot bound is read the way the slot helper reads it.
+wjobs 9; mjobs 1; check "MEGAI_HEAVY_SLOTS=001 is one slot" "$(MEGAI_HEAVY_SLOTS=001 sent)" worker
+wjobs 9; mjobs 1; check "MEGAI_HEAVY_SLOTS=' +1 ' is one slot" "$(MEGAI_HEAVY_SLOTS=' +1 ' sent)" worker
+wjobs 9; mjobs 1; check "MEGAI_HEAVY_SLOTS=-4 is one slot" "$(MEGAI_HEAVY_SLOTS=-4 sent)" worker
+wjobs 9; mjobs 4; check "MEGAI_HEAVY_SLOTS=99 is six slots" "$(MEGAI_HEAVY_SLOTS=99 sent)" mac:3
+wjobs 9; mjobs 2; check "MEGAI_HEAVY_SLOTS=many is the default three" "$(MEGAI_HEAVY_SLOTS=many sent)" mac:3
+# A ledger named "-" is a file, not stdin.
+wjobs 9; mjobs 0; printf '%s mac 3 t1\n' "$(date +%s)" > "$T/bal/-"
+check "a ledger named - is read as a file" "$(FLEET_BALANCE_LEDGER=- sent)" worker
+rm -f "$T/bal/-"; rm -rf "$T/bal/-.lock"
+# Two sessions at the same moment and one free slot here: one gets it.
+wjobs 9; mjobs 2
+printf '#!/bin/sh\nsleep 0.4\ncat "%s/mps"\n' "$T" > "$T/bin/ps"
+(cd "$T/bal" && WORKER_RECONNECT_FOR=0 "$WORKER" run --image busybox:1.37 -- true </dev/null >"$T/p1.out" 2>&1; echo $? > "$T/p1.rc") &
+(cd "$T/bal" && WORKER_RECONNECT_FOR=0 "$WORKER" run --image busybox:1.37 -- true </dev/null >"$T/p2.out" 2>&1; echo $? > "$T/p2.rc") &
+wait
+check "two callers, one free slot here: exactly one comes to this Mac" "$(cat "$T/p1.rc" "$T/p2.rc" | grep -c '^3$')" 1
+printf '#!/bin/sh\ncat "%s/mps"\n' "$T" > "$T/bin/ps"
+check "the lock is released" "$([ -e "$T/ledger.lock" ] && echo held)" ""
+wjobs 9; mjobs 0; mkdir "$T/ledger.lock"; touch -t 202001010000 "$T/ledger.lock"
+check "a lock left behind by a dead caller is taken over" "$(sent):$([ -e "$T/ledger.lock" ] && echo held)" "mac:3:"
+# The probe command itself, run against stand-ins for the worker's tools: a tool that fails
+# gives no reading (the job stays on the worker) and never makes the worker look off.
+mkdir -p "$T/rbin"
+cat > "$T/bin/ssh" <<EOF
+#!/bin/sh
+echo "ssh \$*" >> "$T/ssh.log"
+for a; do last=\$a; done
+case "\$last" in *fleet1*) PATH="$T/rbin:\$PATH" sh -c "\$last"; exit \$? ;; esac
+[ -t 0 ] || cat >/dev/null
+echo FAKE_REMOTE_OUT
+exit 0
+EOF
+tool() { printf '#!/bin/sh\n%s\n' "$2" > "$T/rbin/$1"; chmod +x "$T/rbin/$1"; }
+tools_ok() {
+  tool systemctl 'printf "worker-a.service loaded active running a\nworker-b.service loaded activating start b\n"'
+  tool timeout 'shift; exec "$@"'
+  tool docker 'echo abc123'
+  tool nproc 'echo 20'
+  tool cut 'echo 4.00'
+  rm -f "$FLEET_PROBE_CACHE" "$FLEET_BALANCE_LEDGER"
+}
+mjobs 0; tools_ok
+check "the real probe command counts units and CI containers" "$("$WORKER" probe 2>&1 | grep -c '3 heavy jobs, load 4.00 on 20 CPUs')" 1
+tools_ok; tool systemctl 'exit 1'
+out=$("$WORKER" probe 2>&1); check "systemctl fails: the worker answers, without a reading" "$?:$(echo "$out" | grep -c 'answers$')" 0:1
+rm -f "$FLEET_PROBE_CACHE"; check "systemctl fails: the job stays on the worker" "$(sent)" worker
+tools_ok; tool docker 'exit 1'
+out=$("$WORKER" probe 2>&1); rm -f "$FLEET_PROBE_CACHE"
+check "docker fails: no reading, the job stays on the worker" "$(echo "$out" | grep -c 'heavy jobs'):$(sent)" 0:worker
+tools_ok; tool nproc 'exit 1'
+"$WORKER" probe >/dev/null 2>&1; check "nproc fails: the worker still counts as up" "$?" 0
+tools_ok; tool systemctl 'true'; tool docker 'true'
+check "no units and no CI containers is zero jobs" "$("$WORKER" probe 2>&1 | grep -c '(0 heavy jobs, load 4.00 on 20 CPUs)')" 1
+cp "$T/bin/ssh.load" "$T/bin/ssh"
 rm -f "$T/bin/sysctl" "$T/bin/ps" "$FLEET_PROBE_CACHE"
 
 echo "$n checks, $([ $fail = 0 ] && echo PASS || echo FAIL)"; exit $fail

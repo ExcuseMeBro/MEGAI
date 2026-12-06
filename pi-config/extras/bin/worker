@@ -22,8 +22,9 @@
 # Balance (megai#1796): in `auto`, `worker run` picks the machine by least connections.
 # The job goes to the machine running fewer heavy jobs: the worker's count is its active
 # `worker run` jobs (running or waiting for a slot) plus Forgejo CI tasks, this Mac's count
-# is its `megai-task-resources slot` jobs. Jobs this Mac placed in the last 30 seconds
-# count for their side, so parallel sessions do not all pick the same machine. A tie goes
+# is its `megai-task-resources slot` jobs. A job this Mac placed in the last 30 seconds
+# counts for its side until it shows up as running (once, never twice), and sessions decide
+# one at a time, so parallel sessions do not all pick the same machine. A tie goes
 # to the worker. This Mac takes a job only while it has a free slot ($MEGAI_HEAVY_SLOTS,
 # default 3) and its load per CPU is under $FLEET_MAC_UP_TO (default 1.0). "This Mac"
 # means exit 3 ("run it on this Mac"), the same answer as for a worker that is off.
@@ -143,10 +144,13 @@ stream_cmd() {
     else tail -c +$(( $2 + 1 )) \"\$d/out\"; tail -c +$(( $3 + 1 )) \"\$d/err\" >&2; fi"
 }
 
-stream_dir="" job="" stop_on_exit=0 keep=0 LIST=""
+stream_dir="" job="" stop_on_exit=0 keep=0 LIST="" LEDGER_LOCKED=0 placed_token=""
 # Local copies of what already arrived, so a resumed stream starts at the right byte.
 new_stream_dir() { stream_dir=$(mktemp -d "${TMPDIR:-/tmp}/worker-stream.XXXXXX"); : > "$stream_dir/o"; : > "$stream_dir/e"; }
 on_exit() {
+  # A job that was counted for the worker but never started there is not a job.
+  [ -z "$placed_token" ] || forget_placed
+  ledger_unlock
   [ -z "$stream_dir" ] || rm -rf "$stream_dir"
   [ -z "$LIST" ] || rm -f "$LIST"
   [ "$stop_on_exit" = 1 ] && [ -n "$job" ] || return 0
@@ -244,10 +248,14 @@ fleet_mode() {
 # "up|down EPOCH [JOBS LOAD1 CPUS]"; anything else is ignored.
 # The same round trip reads how busy the worker is: its heavy jobs (active `worker-*`
 # units, running or waiting for a slot, plus Forgejo CI task containers), its 1-minute
-# load average and its CPU count. The answer is data from another machine: only a reading
-# that is three plain numbers is kept (PROBE_LOAD), cached, printed or compared.
-PROBE_CMD='n=$(systemctl --user list-units --type=service --state=active,activating --no-legend --plain "worker-*" 2>/dev/null | wc -l); c=$(timeout 2 docker -H unix:///run/kiri/docker.sock ps -q --filter name=FORGEJO-ACTIONS-TASK 2>/dev/null | wc -l); echo $((n + c)); cat /proc/loadavg 2>/dev/null; nproc 2>/dev/null'
+# load average and its CPU count, as ONE record "fleet1 JOBS LOAD1 CPUS", printed only when
+# every tool answered; a tool that fails gives no record, and the command still ends 0, so a
+# missing reading never makes the worker look off. The answer is data from another machine:
+# at most 256 bytes are kept, and only an answer that is exactly that one record is used
+# (PROBE_LOAD, "JOBS LOAD1 CPUS"), cached, printed or compared.
+PROBE_CMD='u=$(systemctl --user list-units --type=service --state=active,activating --no-legend --plain "worker-*" 2>/dev/null) && c=$(timeout 2 docker -H unix:///run/kiri/docker.sock ps -q --filter name=FORGEJO-ACTIONS-TASK 2>/dev/null) && l=$(cut -d" " -f1 /proc/loadavg 2>/dev/null) && p=$(nproc 2>/dev/null) && echo "fleet1 $(( $(printf "%s\n" "$u" | grep -c .) + $(printf "%s\n" "$c" | grep -c .) )) $l $p"; :'
 LOAD_RE='^[0-9]{1,4}\ [0-9]{1,5}(\.[0-9]{1,3})?\ [1-9][0-9]{0,3}$'
+RECORD_RE='^fleet1\ ([0-9]{1,4}\ [0-9]{1,5}(\.[0-9]{1,3})?\ [1-9][0-9]{0,3})$'
 PROBE_LOAD=""
 probe_worker() {
   # $1=fresh: do not trust a cached "up" (a job is about to be sent); a cached "down" still
@@ -270,13 +278,11 @@ probe_worker() {
   # with it): a host that accepts the connection but never finishes `true` counts as down.
   local deadline=()
   command -v perl >/dev/null 2>&1 && deadline=(perl -e 'alarm shift; exec @ARGV or exit 127' "$((limit + 1))")
-  if out=$(${deadline[@]+"${deadline[@]}"} ssh -o BatchMode=yes -o ConnectTimeout="$limit" -o ServerAliveInterval=1 -o ServerAliveCountMax=1 "$HOST" "$PROBE_CMD" </dev/null 2>/dev/null); then
+  # ssh's own status decides up or down; `head` bounds what is kept and `cat` drains the rest.
+  if out=$(${deadline[@]+"${deadline[@]}"} ssh -o BatchMode=yes -o ConnectTimeout="$limit" -o ServerAliveInterval=1 -o ServerAliveCountMax=1 "$HOST" "$PROBE_CMD" </dev/null 2>/dev/null | { LC_ALL=C head -c 256; cat >/dev/null; }; exit "${PIPESTATUS[0]}"); then
     state=up; else state=down; fi
   load=""
-  if [ "$state" = up ]; then
-    load=$(printf '%s\n' "$out" | head -n 3 | LC_ALL=C awk 'NR==1{j=$1} NR==2{l=$1} NR==3{c=$1} END{print j, l, c}') || load=""
-    [[ "$load" =~ $LOAD_RE ]] && PROBE_LOAD="$load" || load=""
-  fi
+  if [ "$state" = up ] && [[ "$out" =~ $RECORD_RE ]]; then load="${BASH_REMATCH[1]}"; PROBE_LOAD="$load"; fi
   if mkdir -p "$(dirname "$cache")" 2>/dev/null && tmp=$(mktemp "$cache.XXXXXX" 2>/dev/null); then
     printf '%s %s%s\n' "$state" "$now" "${load:+ $load}" > "$tmp" && mv -f "$tmp" "$cache" || rm -f "$tmp"
   fi
@@ -295,40 +301,91 @@ local_load() {
   [[ "$l" =~ $NUM_RE && "$c" =~ ^[1-9][0-9]{0,3}$ ]] && echo "$l $c"
 }
 # Heavy jobs on this machine: `megai-task-resources slot` runs, holding a slot or waiting for
-# one. Each run is a launcher plus the guardian it forks, and usually a shell whose command
-# line repeats the text; only a non-shell process whose parent is not another match counts.
+# one. Only the helper itself counts: it is the program, or the script its interpreter
+# runs, and `slot` is its first argument; a command line that merely mentions it (a shell's
+# -c text, an editor, grep) is not a job. Each run is a launcher plus the guardian it forks:
+# a match whose parent is another match is the same job.
 # The slot lock files are not probed: taking one, even briefly, would look busy to a job.
 local_jobs() {
   local out
   out=$(ps -axo pid=,ppid=,command= 2>/dev/null) && [ -n "$out" ] || return 1
   printf '%s\n' "$out" | LC_ALL=C awk '
-    index($0, "megai-task-resources slot") && $3 !~ /(^|\/)-?[a-z]*sh$/ { pid[$1] = $2 }
+    function base(s) { sub(/^.*\//, "", s); return s }
+    (base($3) == "megai-task-resources" && $4 == "slot") || (base($4) == "megai-task-resources" && $5 == "slot") { pid[$1] = $2 }
     END { n = 0; for (p in pid) if (!(pid[p] in pid)) n++; print n }'
 }
-# How many heavy jobs this Mac may hold: the slot helper's own bound.
+# How many heavy jobs this Mac may hold: the slot helper's own bound, read the way it reads
+# it (scripts/task_resources.py heavy_slot_count: int() of MEGAI_HEAVY_SLOTS, default 3 when
+# it is not a number, then clamped to 1..6).
 local_slots() {
-  local n="${MEGAI_HEAVY_SLOTS:-3}"
-  [[ "$n" =~ ^[0-9]{1,2}$ ]] || n=3
+  local n="${MEGAI_HEAVY_SLOTS-3}"
+  n="${n#"${n%%[![:space:]]*}"}"; n="${n%"${n##*[![:space:]]}"}"
+  [[ "$n" =~ ^[+-]?[0-9]+(_[0-9]+)*$ ]] || { echo 3; return; }
+  case "$n" in -*) echo 1; return ;; esac
+  n="${n#+}"; n="${n//_/}"
+  while [ "${#n}" -gt 1 ] && [ "${n#0}" != "$n" ]; do n="${n#0}"; done
+  [ "${#n}" -le 2 ] || { echo 6; return; }
   [ "$n" -ge 1 ] || n=1; [ "$n" -le 6 ] || n=6
   echo "$n"
 }
-# Jobs this Mac placed in the last 30 seconds. A placed job takes a while to show up as a
+# What this Mac placed in the last 30 seconds. A placed job takes a while to show up as a
 # running one (upload and unit start there, the agent's next call here), so without this
 # every parallel session would count the same machines and pick the same one.
-# The ledger is a hint: a regular file (never a symlink) of "EPOCH mac|worker" lines.
+# The ledger is a hint: a regular file (never a symlink) of "EPOCH mac|worker COUNT TOKEN"
+# lines, COUNT being that machine's job count including the placed job. A machine's count is
+# the larger of what is running there and the newest such COUNT, so a job is counted once:
+# when it shows up as running it replaces its own entry instead of adding to it.
 LEDGER="${FLEET_BALANCE_LEDGER:-$HOME/.cache/fleet/placed}"
+case "$LEDGER" in /*) ;; *) LEDGER="./$LEDGER" ;; esac
 ledger_ok() { [ ! -L "$LEDGER" ] && { [ ! -e "$LEDGER" ] || [ -f "$LEDGER" ]; }; }
-placed() {
+FRESH='$1 ~ /^[0-9]+$/ && now - $1 >= 0 && now - $1 < 30 && NF == 4 && $3 ~ /^[0-9]+$/ && length($3) <= 4'
+pending() {
   ledger_ok && [ -f "$LEDGER" ] || { echo 0; return; }
-  LC_ALL=C awk -v now="$(date +%s)" -v side="$1" '$1 ~ /^[0-9]+$/ && now - $1 >= 0 && now - $1 < 30 && $2 == side {n++} END{print n+0}' "$LEDGER" 2>/dev/null || echo 0
+  LC_ALL=C awk -v now="$(date +%s)" -v side="$1" "$FRESH"' && $2 == side && $3 + 0 > n {n = $3 + 0} END{print n + 0}' < "$LEDGER" 2>/dev/null || echo 0
 }
-note_placed() {
+# Read, decide and write are one step for all sessions on this Mac: a lock directory next to
+# the ledger, waited for at most 2 seconds; one older than 10 seconds was left by a caller
+# that died and is taken over. Without the lock the ledger still works, as a weaker hint.
+ledger_lock() {
+  local lock="$LEDGER.lock" i=0 at
+  LEDGER_LOCKED=0
+  ledger_ok && mkdir -p "$(dirname "$LEDGER")" 2>/dev/null || return 0
+  while [ "$i" -lt 40 ]; do
+    if mkdir "$lock" 2>/dev/null; then LEDGER_LOCKED=1; return 0; fi
+    [ -d "$lock" ] && [ ! -L "$lock" ] || return 0
+    at=$(stat -c %Y "$lock" 2>/dev/null || stat -f %m "$lock" 2>/dev/null) || at=""
+    if [[ "$at" =~ ^[0-9]{1,11}$ ]] && [ $(( $(date +%s) - at )) -gt 10 ]; then rmdir "$lock" 2>/dev/null || true; fi
+    sleep 0.05; i=$((i + 1))
+  done
+  return 0
+}
+ledger_unlock() {
+  [ "$LEDGER_LOCKED" = 1 ] || return 0
+  LEDGER_LOCKED=0; rmdir "$LEDGER.lock" 2>/dev/null || true
+}
+# rewrite_ledger AWK_FILTER [NEW_LINE]: keep the fresh lines the filter passes, add NEW_LINE.
+rewrite_ledger() {
   local tmp
   ledger_ok && mkdir -p "$(dirname "$LEDGER")" 2>/dev/null || return 0
-  if [ -f "$LEDGER" ] && [ "$(wc -l < "$LEDGER" 2>/dev/null | tr -d ' ')" -gt 200 ] 2>/dev/null; then
-    if tmp=$(mktemp "$LEDGER.XXXXXX" 2>/dev/null); then tail -n 40 "$LEDGER" > "$tmp" 2>/dev/null && mv -f "$tmp" "$LEDGER" || rm -f "$tmp"; fi
-  fi
-  printf '%s %s\n' "$(date +%s)" "$1" >> "$LEDGER" 2>/dev/null || true
+  tmp=$(mktemp "$LEDGER.XXXXXX" 2>/dev/null) || return 0
+  {
+    if [ -f "$LEDGER" ]; then LC_ALL=C awk -v now="$(date +%s)" -v token="$placed_token" "$FRESH && $1" < "$LEDGER" 2>/dev/null | tail -n 200; fi
+    [ -z "${2:-}" ] || printf '%s\n' "$2"
+  } > "$tmp" 2>/dev/null && mv -f "$tmp" "$LEDGER" 2>/dev/null || rm -f "$tmp"
+  return 0
+}
+# note_placed SIDE COUNT: remember that SIDE now has COUNT jobs. Call with the lock held.
+note_placed() {
+  local token="$$-$RANDOM$RANDOM"
+  rewrite_ledger 1 "$(date +%s) $1 $2 $token"
+  [ "$1" != worker ] || placed_token="$token"
+}
+# The job counted for the worker never started there: drop its entry.
+forget_placed() {
+  ledger_lock
+  rewrite_ledger '$4 != token'
+  placed_token=""
+  ledger_unlock
 }
 # Least connections, from PROBE_LOAD and this machine: prints
 # "mac|worker WORKER_JOBS MAC_JOBS WLOAD WCPUS MLOAD MCPUS", or nothing when a count is unknown.
@@ -340,9 +397,9 @@ balance() {
   [[ "$jobs" =~ ^[0-9]{1,4}$ ]] || return 1
   [[ "$upto" =~ $NUM_RE ]] || upto=1.0
   slots=$(local_slots)
-  LC_ALL=C awk -v upto="$upto" -v slots="$slots" -v jobs="$jobs" -v pw="$(placed worker)" -v pm="$(placed mac)" 'BEGIN {
+  LC_ALL=C awk -v upto="$upto" -v slots="$slots" -v jobs="$jobs" -v pw="$(pending worker)" -v pm="$(pending mac)" 'BEGIN {
     split(ARGV[1], w, " "); split(ARGV[2], m, " ")
-    jw = w[1] + pw; jm = jobs + pm
+    jw = (pw > w[1] + 0) ? pw : w[1] + 0; jm = (pm > jobs + 0) ? pm : jobs + 0
     side = (jm < jw && jm < slots && m[1] / m[2] < upto) ? "mac" : "worker"
     print side, jw, jm, w[2], w[3], m[1], m[2] }' "$PROBE_LOAD" "$mine"
 }
@@ -389,17 +446,23 @@ auto_gate() {
 # this Mac runs fewer heavy jobs. Called once per run, right after auto_gate's probe.
 balance_gate() {
   [ "$FLEET_MODE" = auto ] || return 0
-  local v=""
-  if [ "$no_balance" = 0 ] && [ "$detach" = 0 ] && [ "$light" = 0 ]; then
-    case "${FLEET_BALANCE:-on}" in off|0|no|false) ;; *) v=$(balance) || v="" ;; esac
-  fi
+  # A light job is not a heavy one: it is neither rebalanced nor counted.
+  [ "$light" = 0 ] || return 0
+  local v="" side
+  ledger_lock
+  v=$(balance) || v=""
   # shellcheck disable=SC2086
   set -- $v
-  if [ "${1:-}" != mac ]; then
-    [ "$light" = 1 ] || note_placed worker
+  side="${1:-}"
+  # Never rebalanced, but still counted for the worker when the counts are known.
+  if [ "$no_balance" = 1 ] || [ "$detach" = 1 ]; then side=worker; fi
+  case "${FLEET_BALANCE:-on}" in off|0|no|false) side=worker ;; esac
+  if [ -z "$v" ]; then ledger_unlock; return 0; fi
+  if [ "$side" != mac ]; then
+    note_placed worker "$(($2 + 1))"; ledger_unlock
     return 0
   fi
-  note_placed mac
+  note_placed mac "$(($3 + 1))"; ledger_unlock
   echo "worker: fleet mode is 'auto' (least connections): $HOST has $2 heavy jobs and this Mac $3, so this job runs on this Mac." >&2
   echo "worker: run it on this Mac now (local heavy-job rules apply); exit 3 means fall back. If it cannot run here, repeat it with: worker run --no-balance ..." >&2
   exit 3
@@ -843,6 +906,7 @@ remote "w=$jobdir/.worker; : > \$w/out; : > \$w/err; echo \"\$(date '+%F %T') $m
   systemd-run --user --quiet --collect --unit=worker-$job --description='worker job $job' \
   bash -c 'bash \"\$1/job.sh\" > \"\$1/out\" 2> \"\$1/err\"; echo \$? > \"\$1/rc\"' _ \$w" \
   || die "could not start the job on the worker"
+placed_token=""  # the unit runs: from here the probe counts this job
 
 if [ "$detach" = 1 ]; then
   stop_on_exit=0
