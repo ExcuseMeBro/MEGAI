@@ -41,8 +41,24 @@ env.GIT_OPTIONAL_LOCKS = '0';
 env.GIT_NO_LAZY_FETCH = '1'; // a partial clone must not contact its promisor remote while we read
 // Never let an uncaught error print captured Git output (it may hold unredacted diff text).
 process.on('uncaughtException', e => { console.error(`review: ${String(e?.message ?? e).split('\n')[0].slice(0, 200)}`); process.exit(2); });
+// Every setup subprocess has a deadline: a stalled Git or tar (slow volume, lock) ends the review with exit 4
+// and a clear message instead of hanging before the reviewer timer starts (megai#1790). Checked before any
+// caller's try/catch can mistake the timeout for an ordinary "no".
+const SETUP_MS = Number(process.env.MEGAI_REVIEW_SETUP_TIMEOUT_MS) || 120_000;
+let setupDir = null;
+const setupRun = (cmd, args, opts, what) => {
+  try { return execFileSync(cmd, args, { ...opts, timeout: SETUP_MS, killSignal: 'SIGKILL' }); }
+  catch (e) {
+    if (e?.code === 'ETIMEDOUT' || e?.signal === 'SIGKILL') {
+      console.error(`review: setup timed out after ${SETUP_MS / 1000}s (${what}); no verdict.`);
+      if (setupDir) { try { rmSync(setupDir, { recursive: true, force: true }); } catch { /* temp */ } }
+      process.exit(4);
+    }
+    throw e;
+  }
+};
 // No repo-configured helpers (external diff, textconv, fsmonitor) run while building the packet.
-const git = (...a) => execFileSync('git', ['-c', 'core.fsmonitor=false', '-c', 'diff.external=', ...a], { env, encoding: 'utf8', maxBuffer: 64 * 1024 * 1024 });
+const git = (...a) => setupRun('git', ['-c', 'core.fsmonitor=false', '-c', 'diff.external=', ...a], { env, encoding: 'utf8', maxBuffer: 64 * 1024 * 1024 }, `git ${a[0]}`);
 let root;
 try { root = git('rev-parse', '--show-toplevel').trim(); } catch { fail('run from inside a Git worktree'); }
 process.chdir(root);
@@ -71,7 +87,7 @@ if (opt.goalFile) {
 // Presence comes from each tree; reads are blob-only, size-checked and quiet (no checkout, filters or stderr).
 const treeOf = c => new Set(git('ls-tree', '-r', '-z', '--name-only', c).split('\0').filter(Boolean));
 const baseTree = treeOf(baseSha), headTree = treeOf(head);
-const quiet = (...a) => execFileSync('git', ['-c', 'core.fsmonitor=false', ...a], { env, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'], maxBuffer: 2 * 1024 * 1024 });
+const quiet = (...a) => setupRun('git', ['-c', 'core.fsmonitor=false', ...a], { env, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'], maxBuffer: 2 * 1024 * 1024 }, `git ${a[0]}`);
 const blob = (c, tree, path) => {
   if (!tree.has(path)) return { text: null };
   try {
@@ -95,9 +111,16 @@ const CHECKS_TRAILER = /^Checks-Change:\s*\S.{3,}$/im;
 const checks = { base: cb.text ?? null, fork: cf.text ?? null, head: ch.text ?? null, baseError: Boolean(cb.error),
   forkError: Boolean(cf.error), headError: Boolean(ch.error), approved: CHECKS_TRAILER.test(git('log', '--format=%B', `${mergeBase}..${head}`)) };
 const dir = mkdtempSync(join(tmpdir(), 'megai-review-'));
+setupDir = dir;
 // The reviewer (and megai-blast) see a clean export of the pinned commit, not the live worktree (no untracked or ignored files).
 const tree = join(dir, 'tree');
-execFileSync('/bin/sh', ['-c', 'mkdir -p "$1" && git -c core.fsmonitor=false archive --format=tar "$2" | tar -x -C "$1"', 'sh', tree, head], { cwd: root, env, stdio: ['ignore', 'ignore', 'pipe'] });
+// Two bounded steps (no shell pipeline whose halves could outlive a timeout).
+const tarPath = join(dir, 'head.tar');
+setupRun('git', ['-c', 'core.fsmonitor=false', 'archive', '--format=tar', '-o', tarPath, head], { cwd: root, env, stdio: ['ignore', 'ignore', 'pipe'] }, 'git archive');
+mkdirSync(tree, { recursive: true });
+setupRun('tar', ['-x', '-C', tree, '-f', tarPath], { env, stdio: ['ignore', 'ignore', 'pipe'] }, 'tar -x');
+rmSync(tarPath, { force: true });
+setupDir = null;
 // Informational only: an unexpected error (disk full, permissions) becomes "unavailable", never a failed review.
 let impact;
 try { impact = computeImpact(); } catch (e) { impact = { unavailable: `impact failed: ${String(e?.message ?? e).split('\n')[0].slice(0, 160)}` }; }
@@ -126,7 +149,14 @@ const listed = model => {
 };
 const primaryListed = listed(opt.model);
 if (primaryListed === null) fail(`\`${pi} --list-models\` failed`);
-if (!primaryListed) fail(`model ${opt.model} is not an exact entry in \`${pi} --list-models\``);
+// Pi lists only models it can use, so a primary without a login is missing here. Then the named fallback
+// (exact entry, never a fuzzy match) reviews instead, and the output says so (megai#1790).
+if (!primaryListed) {
+  const fb = opt.fallbackModel !== 'off' && opt.fallbackModel !== opt.model && listed(opt.fallbackModel) ? opt.fallbackModel : null;
+  if (!fb) fail(`model ${opt.model} is not an exact entry in \`${pi} --list-models\` (not logged in?) and no listed fallback`);
+  console.log(`reviewer: ${opt.model} not available in \`${pi} --list-models\` (not logged in?); using ${fb}`);
+  opt.model = fb;
+}
 const piArgs = model => ['-p', '--no-session', ...isolation, '--tools', READ_ONLY_TOOLS, '--model', model, `@${packetPath}`, 'Review this change now, in the required format.'];
 // Timeout counts awake time; a reviewer the timer stopped after the Mac slept (its model
 // connection is usually dead by then) gets one fresh attempt (megai#1731). A timed-out final

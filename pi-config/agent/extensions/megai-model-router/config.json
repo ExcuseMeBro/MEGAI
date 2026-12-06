@@ -1,0 +1,62 @@
+{
+  "tiers": {
+    "fast": {
+      "model": "opencode-go/deepseek-v4.1-flash",
+      "thinking": "high",
+      "backups": [
+        {
+          "model": "openai-codex/gpt-6.2-sol",
+          "thinking": "medium"
+        },
+        {
+          "model": "anthropic/claude-sonnet-5-5",
+          "thinking": "high"
+        },
+        {
+          "model": "antigravity/gemini-4-hydrogen",
+          "thinking": "high"
+        }
+      ]
+    },
+    "deep": {
+      "model": "openai-codex/gpt-6.2-sol",
+      "thinking": "high",
+      "backups": [
+        {
+          "model": "anthropic/claude-opus-5-5",
+          "thinking": "high"
+        },
+        {
+          "model": "opencode-go/deepseek-v4.1-flash",
+          "thinking": "high"
+        },
+        {
+          "model": "antigravity/gemini-4-hydrogen",
+          "thinking": "high"
+        }
+      ]
+    },
+    "critical": {
+      "model": "openai-codex/gpt-6.2-sol",
+      "thinking": "xhigh",
+      "backups": [
+        {
+          "model": "anthropic/claude-opus-5-5",
+          "thinking": "xhigh"
+        },
+        {
+          "model": "antigravity/gemini-4-hydrogen",
+          "thinking": "high"
+        }
+      ]
+    }
+  },
+  "fallback": {
+    "fast": "deep",
+    "deep": "fast",
+    "critical": "deep"
+  },
+  "unhealthyMinutes": 10,
+  "contextHeadroom": 0.85,
+  "longPromptChars": 1500
+}

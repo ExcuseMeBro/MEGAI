@@ -544,6 +544,9 @@ class LifecycleTests(unittest.TestCase):
                 (ROOT / "docs/task-resources-policy.md").read_text())
             (repo / "pi-defaults").mkdir()
             (repo / "pi-defaults/AGENTS.md").write_text("# Pi\n")
+            rule = repo / "pi-config/agent/rules/task-resources.md"
+            rule.parent.mkdir(parents=True)
+            rule.write_text((ROOT / "pi-config/agent/rules/task-resources.md").read_text())
             stale = home / ".claude/CLAUDE.md"
             stale.parent.mkdir(parents=True)
             stale.write_text("# Claude\n\n" + installer.BEGIN + "\nold\n" + installer.END + "\n\ntail\n")
@@ -566,6 +569,9 @@ class LifecycleTests(unittest.TestCase):
             self.assertIn(installer.policy_block(), stale.read_text())
             self.assertTrue(stale.read_text().endswith("tail\n"))
             self.assertTrue(os.access(home / ".local/bin/megai-task-resources", os.X_OK))
+            # The block points at this rule; every install that writes the block ships it (megai#1790).
+            self.assertIn("~/.pi/agent/rules/task-resources.md", installer.policy_block())
+            self.assertEqual((home / ".pi/agent/rules/task-resources.md").read_text(), rule.read_text())
             self.assertEqual(installer.install(home=home, repo=repo),
                              [str(home / ".local/bin/megai-task-resources")])
             (repo / "docs/task-resources-policy.md").write_text("no markers")

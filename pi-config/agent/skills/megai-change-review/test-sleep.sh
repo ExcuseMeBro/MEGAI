@@ -23,7 +23,7 @@ bad() { echo "FAIL $1 :: $2"; failn=$((failn+1)); }
 
 cat > "$T/pi" <<'PI'
 #!/bin/bash
-for a in "$@"; do [[ $a == --list-models ]] && { printf 'provider model\nfake reviewer\nfake other\n'; exit 0; }; done
+for a in "$@"; do [[ $a == --list-models ]] && { printf 'provider model\n'; [[ -n ${FAKE_NO_PRIMARY:-} ]] || echo 'fake reviewer'; echo 'fake other'; exit 0; }; done
 n=$(( $(cat "$FAKE_COUNT" 2>/dev/null || echo 0) + 1 )); echo $n > "$FAKE_COUNT"
 prev=; for a in "$@"; do [[ $prev == --model ]] && echo "$a" >> "$FAKE_COUNT.models"; prev=$a; done
 mode=${FAKE_MODES%%,*}; [[ $n -ge 2 ]] && mode=${FAKE_MODES##*,}
@@ -75,4 +75,12 @@ FAKE_MODES=quota,ok review --fallback-model fake/other
 FAKE_MODES=quota,quota review --fallback-model off
 [[ $rc == 2 && $(cat "$T/count") == 1 ]] && grep -q 'no fallback model' "$T/out" && grep -q 'reviewer stderr: 429' "$T/out" && ok "provider quota without fallback: exit 2 with the provider's message, no retry" || bad "provider quota no fallback" "rc=$rc $(cat "$T/out")"
 
+# 5. primary model not listed (no login) but the fallback is: the fallback reviews, named in the output.
+FAKE_NO_PRIMARY=1 FAKE_MODES=ok,ok review --fallback-model fake/other
+[[ $rc == 0 && $(tr '\n' ' ' < "$T/count.models") == "fake/other " ]] && grep -q 'fake/reviewer not available' "$T/out" && ok "unlisted primary: one attempt on the listed fallback" || bad "unlisted primary" "rc=$rc models=$(cat "$T/count.models" 2>/dev/null) $(cat "$T/out")"
+# 6. a stalled git archive during setup ends with exit 4 inside the setup deadline, before any reviewer run.
+mkdir -p "$T/slowbin"; REALGIT=$(command -v git)
+printf '#!/bin/bash\nfor a in "$@"; do [[ $a == archive ]] && exec sleep 600; done\nexec %s "$@"\n' "$REALGIT" > "$T/slowbin/git"; chmod +x "$T/slowbin/git"
+PATH="$T/slowbin:$PATH" MEGAI_REVIEW_SETUP_TIMEOUT_MS=3000 FAKE_MODES=ok,ok review
+[[ $rc == 4 && $took -lt 30 && ! -s "$T/count" ]] && grep -q 'setup timed out after 3s (git archive)' "$T/out" && ok "stalled setup git: exit 4 after ${took}s, no reviewer run" || bad "stalled setup" "rc=$rc took=$took $(cat "$T/out")"
 echo "passed $pass, failed $failn"; [[ $failn == 0 ]]

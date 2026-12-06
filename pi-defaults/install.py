@@ -489,6 +489,9 @@ def install(reset=False, remove_omp=False):
     (shared / "bin").mkdir(exist_ok=True)
     shutil.copy2(REPO / "bin/megai", shared / "bin/megai")
     (shared / "bin/megai").chmod(0o755)
+    # AGENTS.md's task-resources block points at this rule (megai#1790).
+    (agent / "rules").mkdir(parents=True, exist_ok=True)
+    shutil.copy2(REPO / "pi-config/agent/rules/task-resources.md", agent / "rules/task-resources.md")
     shutil.copytree(SOURCE / "extensions", agent / "extensions", dirs_exist_ok=True,
                     ignore=shutil.ignore_patterns("megai-command-receipts", "project-rules.ts"))
     headroom = agent / "extensions/megai-headroom"

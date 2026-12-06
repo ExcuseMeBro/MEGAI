@@ -11,6 +11,7 @@ END = "<!-- megai:task-resources:end -->"
 HELPER = Path(__file__).with_name("task_resources.py")
 POLICY = Path(__file__).resolve().parents[1] / "docs/task-resources-policy.md"
 TARGETS = (".pi/agent/AGENTS.md", ".codex/AGENTS.md", ".claude/CLAUDE.md")
+RULE = "pi-config/agent/rules/task-resources.md"
 REPO_TARGETS = Path(__file__).resolve().parents[1]
 
 
@@ -61,6 +62,15 @@ def install(home=None, repo=None):
         finally:
             temp.unlink(missing_ok=True)
     changed = [str(installed)]
+    # The policy block points at this rule, so every install that writes the block ships it.
+    rule = repo / RULE
+    if not rule.is_file():
+        raise Refused(f"{rule} is missing; the policy block refers to it")
+    rule_target = home / ".pi/agent/rules/task-resources.md"
+    if not rule_target.is_file() or rule_target.read_bytes() != rule.read_bytes():
+        rule_target.parent.mkdir(parents=True, exist_ok=True)
+        rule_target.write_bytes(rule.read_bytes())
+        changed.append(str(rule_target))
     for target in (repo / "pi-defaults/AGENTS.md", *(home / name for name in TARGETS)):
         if sync_block(target, block):
             changed.append(str(target))
