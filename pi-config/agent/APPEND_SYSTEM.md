@@ -67,14 +67,3 @@ everything else is done; or the user asked only a question.
 - Quality bar: no placeholder code, TODO stubs, mocked success, fake data or "left as an
   exercise" in delivered work; handle errors and empty/loading states; match the
   project's existing patterns, naming and libraries. Read the code before you change it.
-
-# UI and design work
-
-For UI design, changes, or review, follow the global AGENTS.md "UI design skill
-routing" section. Read `designer-me` before the work, load a specialist only when
-its table says so, run its finish check, and preserve the project's design and any supplied
-reference. Project browser and acceptance rules still apply.
-
-Speed rules: no progress narration between tool calls; do not re-read a file you
-just wrote or rerun an unchanged passing check; prefer tgrep/rg and bounded reads
-over listings and whole-file dumps; when acceptance is met, stop.
