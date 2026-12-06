@@ -17,6 +17,15 @@
 # so the caller runs the job on this Mac. Existing jobs can always be inspected and stopped.
 #
 #   worker probe                          exit 0 when the worker answers ssh, 1 when not
+#   worker balance                        where the next heavy job goes, and both loads
+#
+# Balance (megai#1796): in `auto`, `worker run` also exits 3 ("run it on this Mac") when the
+# worker is busy (load per CPU at least $FLEET_BUSY_AT, default 1.0, or jobs waiting for a
+# slot) while this Mac has room (load per CPU under $FLEET_MAC_UP_TO, default 0.75, and at
+# least 0.25 below the worker's). Jobs this Mac placed in the last minute count against
+# their side, so parallel sessions do not all move at once. Never rebalanced: `--no-balance`,
+# FLEET_BALANCE=off, `--detach`, `--light`, `exec`, `agent start`, mode `mac+worker`, and a
+# worker whose load is unknown.
 #
 # Hybrid jobs: every `worker run` job is owned by a systemd user unit on the worker
 # (user lingering is on), not by the ssh connection. A normal run streams output and
@@ -78,6 +87,8 @@
 #   --fetch PATH       copy PATH (relative to the tree) back here after a successful run
 #   --keep             keep the job dir on the worker (printed path) for debugging
 #   --detach           start and return at once (see above); default --timeout becomes 14400
+#   --no-balance       in `auto`, keep this job on the worker even when it is busy (a job
+#                      that cannot run on this Mac, or one this Mac's preflight refused)
 #
 # Slots adapt to the machine: WORKER_BASE_SLOTS (default 3) build slots are always open;
 # the rest, up to WORKER_SLOTS (default 6), open one a minute while CPU, memory and disk
@@ -224,19 +235,28 @@ fleet_mode() {
   fi
   echo mac
 }
-# Is the worker answering? One short ssh round trip, cached for FLEET_PROBE_TTL seconds
-# (default 30) so a down worker costs one ConnectTimeout, not one per call. The cache is
-# only a hint: a regular file (not a symlink) holding "up|down EPOCH"; anything else is ignored.
+# Is the worker answering, and how busy is it? One short ssh round trip, cached for
+# FLEET_PROBE_TTL seconds (default 30) so a down worker costs one ConnectTimeout, not one
+# per call. The cache is only a hint: a regular file (not a symlink) holding
+# "up|down EPOCH [LOAD1 CPUS WAITING]"; anything else is ignored.
+# The same round trip reads the worker's load: its 1-minute load average, CPU count and the
+# live jobs waiting for a build slot. The answer is data from another machine: only a
+# reading that is three plain numbers is kept (PROBE_LOAD), cached, printed or compared.
+PROBE_CMD='cat /proc/loadavg 2>/dev/null; nproc 2>/dev/null; n=0; for t in "$HOME"/worker/locks/queue/*; do p=$(cat "$t" 2>/dev/null) && [ -n "$p" ] && kill -0 "$p" 2>/dev/null && n=$((n+1)); done; echo $n'
+LOAD_RE='^[0-9]{1,5}(\.[0-9]{1,3})?\ [1-9][0-9]{0,3}\ [0-9]{1,5}$'
+PROBE_LOAD=""
 probe_worker() {
   # $1=fresh: do not trust a cached "up" (a job is about to be sent); a cached "down" still
   # answers at once so a dead worker costs one probe per TTL, not one per call.
-  local cache="${FLEET_PROBE_CACHE:-$HOME/.cache/fleet/probe}" ttl="${FLEET_PROBE_TTL:-30}" now state at tmp
+  local cache="${FLEET_PROBE_CACHE:-$HOME/.cache/fleet/probe}" ttl="${FLEET_PROBE_TTL:-30}" now state at load out tmp
+  PROBE_LOAD=""
   case "$ttl" in ''|*[!0-9]*) ttl=30 ;; esac
   now=$(date +%s)
-  if [ -f "$cache" ] && [ ! -L "$cache" ] && read -r state at < "$cache" 2>/dev/null &&
+  if [ -f "$cache" ] && [ ! -L "$cache" ] && read -r state at load < "$cache" 2>/dev/null &&
      [[ "$state" =~ ^(up|down)$ && "$at" =~ ^[1-9][0-9]{8,10}$ ]]; then
     at=$((10#$at))
     if [ $((now - at)) -ge 0 ] && [ $((now - at)) -lt "$ttl" ] && { [ "$state" = down ] || [ "${1:-}" != fresh ]; }; then
+      if [ "$state" = up ] && [[ "$load" =~ $LOAD_RE ]]; then PROBE_LOAD="$load"; fi
       [ "$state" = up ]; return
     fi
   fi
@@ -246,20 +266,90 @@ probe_worker() {
   # with it): a host that accepts the connection but never finishes `true` counts as down.
   local deadline=()
   command -v perl >/dev/null 2>&1 && deadline=(perl -e 'alarm shift; exec @ARGV or exit 127' "$((limit + 1))")
-  if ${deadline[@]+"${deadline[@]}"} ssh -o BatchMode=yes -o ConnectTimeout="$limit" -o ServerAliveInterval=1 -o ServerAliveCountMax=1 "$HOST" true </dev/null >/dev/null 2>&1; then
+  if out=$(${deadline[@]+"${deadline[@]}"} ssh -o BatchMode=yes -o ConnectTimeout="$limit" -o ServerAliveInterval=1 -o ServerAliveCountMax=1 "$HOST" "$PROBE_CMD" </dev/null 2>/dev/null); then
     state=up; else state=down; fi
+  load=""
+  if [ "$state" = up ]; then
+    load=$(printf '%s\n' "$out" | head -n 3 | LC_ALL=C awk 'NR==1{l=$1} NR==2{c=$1} NR==3{q=$1} END{print l, c, q}') || load=""
+    [[ "$load" =~ $LOAD_RE ]] && PROBE_LOAD="$load" || load=""
+  fi
   if mkdir -p "$(dirname "$cache")" 2>/dev/null && tmp=$(mktemp "$cache.XXXXXX" 2>/dev/null); then
-    printf '%s %s\n' "$state" "$now" > "$tmp" && mv -f "$tmp" "$cache" || rm -f "$tmp"
+    printf '%s %s%s\n' "$state" "$now" "${load:+ $load}" > "$tmp" && mv -f "$tmp" "$cache" || rm -f "$tmp"
   fi
   [ "$state" = up ]
+}
+# This machine's "LOAD1 CPUS" (macOS sysctl, else /proc); prints nothing when unknown.
+NUM_RE='^[0-9]{1,5}(\.[0-9]{1,3})?$'
+local_load() {
+  local l="" c=""
+  l=$(LC_ALL=C sysctl -n vm.loadavg 2>/dev/null | tr -d '{}' | awk '{print $1}') || l=""
+  c=$(LC_ALL=C sysctl -n hw.ncpu 2>/dev/null) || c=""
+  if ! [[ "$l" =~ $NUM_RE && "$c" =~ ^[1-9][0-9]{0,3}$ ]]; then
+    l=$(cut -d' ' -f1 /proc/loadavg 2>/dev/null) || l=""
+    c=$(nproc 2>/dev/null) || c=""
+  fi
+  [[ "$l" =~ $NUM_RE && "$c" =~ ^[1-9][0-9]{0,3}$ ]] && echo "$l $c"
+}
+# Jobs this Mac placed in the last minute: load averages lag by about that long, so without
+# this every parallel session would read the same quiet machine and pick it together.
+# The ledger is a hint: a regular file (never a symlink) of "EPOCH mac|worker" lines.
+LEDGER="${FLEET_BALANCE_LEDGER:-$HOME/.cache/fleet/placed}"
+ledger_ok() { [ ! -L "$LEDGER" ] && { [ ! -e "$LEDGER" ] || [ -f "$LEDGER" ]; }; }
+placed() {
+  ledger_ok && [ -f "$LEDGER" ] || { echo 0; return; }
+  LC_ALL=C awk -v now="$(date +%s)" -v side="$1" '$1 ~ /^[0-9]+$/ && now - $1 >= 0 && now - $1 < 60 && $2 == side {n++} END{print n+0}' "$LEDGER" 2>/dev/null || echo 0
+}
+note_placed() {
+  local tmp
+  ledger_ok && mkdir -p "$(dirname "$LEDGER")" 2>/dev/null || return 0
+  if [ -f "$LEDGER" ] && [ "$(wc -l < "$LEDGER" 2>/dev/null | tr -d ' ')" -gt 200 ] 2>/dev/null; then
+    if tmp=$(mktemp "$LEDGER.XXXXXX" 2>/dev/null); then tail -n 40 "$LEDGER" > "$tmp" 2>/dev/null && mv -f "$tmp" "$LEDGER" || rm -f "$tmp"; fi
+  fi
+  printf '%s %s\n' "$(date +%s)" "$1" >> "$LEDGER" 2>/dev/null || true
+}
+# Where a heavy job should go, from PROBE_LOAD and this machine's load:
+# prints "mac|worker WLOAD WCPUS WAITING MLOAD MCPUS", or nothing when either load is unknown.
+balance() {
+  local mine busy="${FLEET_BUSY_AT:-1.0}" room="${FLEET_MAC_UP_TO:-0.75}"
+  [ -n "$PROBE_LOAD" ] || return 1
+  mine=$(local_load) || return 1
+  [[ "$busy" =~ $NUM_RE ]] || busy=1.0
+  [[ "$room" =~ $NUM_RE ]] || room=0.75
+  # shellcheck disable=SC2086  # both readings are validated number lists
+  LC_ALL=C awk -v busy="$busy" -v room="$room" -v pw="$(placed worker)" -v pm="$(placed mac)" 'BEGIN {
+    split(ARGV[1], w, " "); split(ARGV[2], m, " ")
+    wl = w[1] / w[2] + 0.5 * pw; if (w[3] > 0 && wl < busy) wl = busy
+    ml = m[1] / m[2] + 0.5 * pm
+    side = (wl >= busy && ml < room && ml + 0.25 <= wl) ? "mac" : "worker"
+    print side, w[1], w[2], w[3], m[1], m[2] }' "$PROBE_LOAD" "$mine"
 }
 # This wrapper is the Mac's; the gate always applies here. The worker PC has its own
 # wrapper (HOST bro@127.0.0.1) without a gate, so jobs started on the worker itself are
 # never affected. No exemption is inferred from the OS or the HOST string.
 FLEET_MODE=$(fleet_mode)
 if [ "$cmd" = probe ]; then
-  if probe_worker; then echo "worker: $HOST answers"; exit 0; fi
+  if probe_worker; then
+    if [ -n "$PROBE_LOAD" ]; then
+      # shellcheck disable=SC2086
+      set -- $PROBE_LOAD; echo "worker: $HOST answers (load $1 on $2 CPUs, $3 waiting)"
+    else echo "worker: $HOST answers"; fi
+    exit 0
+  fi
   echo "worker: $HOST does not answer"; exit 1
+fi
+if [ "$cmd" = balance ]; then
+  case "$FLEET_MODE" in
+    mac) echo "next heavy job: this Mac (fleet mode is mac)"; exit 0 ;;
+    mac+worker) echo "next heavy job: the worker (fleet mode is mac+worker, no balancing)"; exit 0 ;;
+  esac
+  probe_worker || { echo "next heavy job: this Mac ($HOST does not answer)"; exit 0; }
+  case "${FLEET_BALANCE:-on}" in off|0|no|false) echo "next heavy job: the worker (FLEET_BALANCE is off)"; exit 0 ;; esac
+  v=$(balance) || { echo "next heavy job: the worker (load unknown)"; exit 0; }
+  # shellcheck disable=SC2086
+  set -- $v
+  [ "$1" = mac ] && where="this Mac" || where="the worker"
+  echo "next heavy job: $where (worker load $2 on $3 CPUs, $4 waiting; this Mac load $5 on $6 CPUs)"
+  exit 0
 fi
 # In auto the probe runs after a command's own validation, right before its first ssh,
 # so a usage error stays exit 2 and costs no round trip.
@@ -268,6 +358,25 @@ auto_gate() {
   probe_worker fresh && return 0
   echo "worker: fleet mode is 'auto' and $HOST does not answer, so this job runs on this Mac." >&2
   echo "worker: run it on this Mac now (local heavy-job rules apply); exit 3 means fall back." >&2
+  exit 3
+}
+# auto + a worker that answers: `worker run` still comes back to this Mac (exit 3) when the
+# worker is busy and this Mac has room. Called once per run, right after auto_gate's probe.
+balance_gate() {
+  [ "$FLEET_MODE" = auto ] || return 0
+  local v=""
+  if [ "$no_balance" = 0 ] && [ "$detach" = 0 ] && [ "$light" = 0 ]; then
+    case "${FLEET_BALANCE:-on}" in off|0|no|false) ;; *) v=$(balance) || v="" ;; esac
+  fi
+  # shellcheck disable=SC2086
+  set -- $v
+  if [ "${1:-}" != mac ]; then
+    [ "$light" = 1 ] || note_placed worker
+    return 0
+  fi
+  note_placed mac
+  echo "worker: fleet mode is 'auto' and $HOST is busy (load $2 on $3 CPUs, $4 waiting) while this Mac has room (load $5 on $6 CPUs), so this job runs on this Mac." >&2
+  echo "worker: run it on this Mac now (local heavy-job rules apply); exit 3 means fall back. If it cannot run here, repeat it with: worker run --no-balance ..." >&2
   exit 3
 }
 if [ "$FLEET_MODE" = mac ]; then
@@ -391,7 +500,7 @@ case "$cmd" in
 esac
 
 image="" build="" ref="" cd_dir="" env_file="" cpus=18 memory=16g memory_set=0 network=bridge
-as_root=0 timeout_s=3600 timeout_set=0 ram="" once=0 light=0 cpus_set=0 pool=slot detach=0 engine=kiri
+as_root=0 timeout_s=3600 timeout_set=0 ram="" once=0 light=0 cpus_set=0 pool=slot detach=0 engine=kiri no_balance=0
 envs=() caches=() fetches=() nfetch=0
 while [ $# -gt 0 ]; do
   case "$1" in
@@ -424,6 +533,7 @@ while [ $# -gt 0 ]; do
       fetches+=("$fp"); nfetch=$((nfetch+1)); shift 2 ;;
     --keep) keep=1; shift ;;
     --detach) detach=1; shift ;;
+    --no-balance) no_balance=1; shift ;;
     --) shift; break ;;
     *) die "unknown run option '$1'" ;;
   esac
@@ -504,8 +614,10 @@ ship() {
 }
 
 # Options are valid: in auto, a down worker sends the job back to the Mac (exit 3) before
-# any shipping precondition (Git tree, credential files) is judged for the worker.
+# any shipping precondition (Git tree, credential files) is judged for the worker; so does a
+# busy worker while this Mac has room.
 auto_gate
+balance_gate
 
 # What to ship.
 if top=$(git rev-parse --show-toplevel 2>/dev/null); then

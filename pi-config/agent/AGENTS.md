@@ -118,11 +118,12 @@ receipt/backup and focused verification.
   its cause, never by weakening the test.
 - Iterative pytest: read `~/.pi/agent/rules/testscope.md` first.
 - Where heavy work runs is one switch, `fleet` (`mac`, `mac+worker`, `auto`); only the user
-  changes it. The user's choice is `auto`: every heavy test, build, type-check, install and
-  independent gate goes to the worker through `worker run` while it answers, and runs on this
-  Mac at once when `worker` exits 3. Before such a job read `~/.pi/agent/rules/fleet.md`
+  changes it. The user's choice is `auto`: send every heavy test, build, type-check, install
+  and independent gate with `worker run`. It balances the two machines by load: the job stays
+  on the worker, or `worker` exits 3 (worker busy or down) and it runs on this Mac at once.
+  Before such a job read `~/.pi/agent/rules/fleet.md`
   (and `~/.pi/agent/rules/worker.md` before the first `worker run` of a session). Whenever a
-  heavy job runs on the Mac (`mac` mode, or the worker is down), first read
+  heavy job runs on the Mac (`mac` mode, or `worker` exited 3), first read
   `~/.pi/agent/rules/local-heavy-jobs.md` (memory preflight, foreground
   `~/.local/bin/megai-task-resources slot`, busy slot, up to five parallel sessions).
 
