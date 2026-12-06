@@ -18,3 +18,7 @@ prompt never holds for runs started earlier. TUI and print modes are unchanged.
 `bash()` jobs of the ipython tool are held by the ipython extension itself.
 
 Test: `node --test tests/pi-rpc-hold.test.mjs`.
+
+## Blocking delegates (megai#1792)
+
+In a held session every `acp_delegate` call is made blocking (`async:false`, set in `tool_call`): the call returns the delegate's result when it finishes, and several calls in one message run concurrently. The model no longer loops on `acp_delegate_wait` (300 s per call). The delegates' own hard limits are off in `~/.config/billion-context/billion-context.json` (`pi.subagents`: sync and async timeout 0; a delegate with no output for 120 min is still stopped).

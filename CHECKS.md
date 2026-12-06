@@ -16,3 +16,4 @@
 - router cooldown recorded in one Pi session is skipped by a new session (router-core.test.mjs store cases) (source: megai#1792)
 - `python3 -m unittest tests.megai_deliver` passes (source: megai#1792)
 - test-sleep.sh finishes in under 60 s (source: megai#1792)
+- `node --test tests/pi-rpc-hold.test.mjs` passes: in an rpc session acp_delegate calls run blocking, so no acp_delegate_wait loops (source: megai#1792)

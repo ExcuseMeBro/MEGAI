@@ -30,7 +30,7 @@ test('prompt: rpc and MEGAI_RPC_HOLD=1 add the rule; tui, print and =0 do not', 
     const opts = { sections: {} };
     await s.h.before_agent_start({ systemPromptOptions: opts, systemPrompt: '' }, s.ctx);
     assert.equal(Boolean(opts.sections.rpc_host), held, `${mode} env=${env}`);
-    if (held) assert.match(opts.sections.rpc_host, /acp_delegate_wait/);
+    if (held) assert.match(opts.sections.rpc_host, /async:false is forced[\s\S]*ONE message/);
   }
   const s = await load('rpc');
   const bare = {};
@@ -152,4 +152,21 @@ test('rpc: a recovery notice with the result header releases the run', async () 
   await delegate(s, 'del_r_1', 'running');
   await s.h.message_end({ message: { role: 'toolResult', content: [{ type: 'text', text: 'other output\n\nRecovery notice:\nDelegate **oracle** (runId `del_r_1`) completed (exit 0)\n\nFull result: /tmp/r.md' }] } }, s.ctx);
   assert.equal(await settle(s), undefined);
+});
+
+test('rpc: acp_delegate calls are made blocking (no wait loops); tui and other tools unchanged (megai#1792)', async () => {
+  const s = await load('rpc');
+  const call = { toolName: 'acp_delegate', input: { agent: 'oracle', task: 't' } };
+  await s.h.tool_call(call, s.ctx);
+  assert.equal(call.input.async, false, 'default async becomes sync');
+  const explicit = { toolName: 'acp_delegate', input: { agent: 'oracle', task: 't', async: true } };
+  await s.h.tool_call(explicit, s.ctx);
+  assert.equal(explicit.input.async, false, 'explicit async becomes sync');
+  const other = { toolName: 'bash', input: { command: 'ls' } };
+  await s.h.tool_call(other, s.ctx);
+  assert.deepEqual(other.input, { command: 'ls' });
+  const tui = await load('tui');
+  const tc = { toolName: 'acp_delegate', input: { agent: 'oracle', task: 't' } };
+  await tui.h.tool_call(tc, tui.ctx);
+  assert.equal(tc.input.async, undefined, 'tui keeps async');
 });

@@ -27,7 +27,18 @@ const NOTICE = /\[acp_delegate (?:completed|FAILED|cancelled|timed out)[^\n]*?ru
 // "Delegate **<agent>** (runId `<id>`) completed (exit 0)".
 const RESULT_HEADER = /Delegate \*\*[^*\n]+\*\* \(runId `(del_[\w-]+)`\) (?:completed|failed|cancelled|timed out)/gi;
 
-const DELEGATE_RULE = '- acp_delegate async runs: call acp_delegate_wait({ runId, timeout: 300000 }) and call it again on a wait timeout until the run finishes (this overrides "do not keep waiting"), or acp_delegate_cancel a run you no longer need;';
+// megai#1792: async delegates made the model loop on acp_delegate_wait (capped at 300 s per call) for hours.
+// Here every acp_delegate call runs blocking (async:false is forced in tool_call): one call returns the result,
+// and several calls in one message run concurrently (Pi executes sibling tool calls in parallel).
+const DELEGATE_RULE = '- acp_delegate here always blocks until the delegate finishes and returns its result (async:false is forced): for parallel work put all acp_delegate calls in ONE message, they run concurrently; never loop on acp_delegate_wait;';
+
+/** In a held (rpc) session, make an acp_delegate call blocking. Returns true when it changed the input. */
+export function forceSync(event: any): boolean {
+  if (event?.toolName !== 'acp_delegate' || !event.input || typeof event.input !== 'object') return false;
+  if (event.input.async === false) return false;
+  event.input.async = false;
+  return true;
+}
 
 /** The rpc_host prompt section; the delegate line only when the acp_delegate tool is active. */
 export function holdRule(tools: unknown): string {
@@ -115,6 +126,10 @@ export default function (pi: ExtensionAPI) {
     if (opts.forceSystemPrompt !== undefined) return { systemPrompt: `${event.systemPrompt ?? ''}\n\n<rpc_host>\n${rule}\n</rpc_host>` };
     const sections = (opts.sections ??= {});
     sections.rpc_host = rule;
+  });
+
+  pi.on('tool_call', async (event: any) => {
+    if (hold) forceSync(event);
   });
 
   pi.on('tool_result', async (event: any) => {
