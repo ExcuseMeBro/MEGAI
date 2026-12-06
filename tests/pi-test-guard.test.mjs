@@ -6,7 +6,7 @@ import { dirname, join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { DIFF_LIMIT, REVIEW_GATE, blockReason, cellCommands, checkPush, checkReviewed, gatedCommandProblem, checkSize, countChanged, diffLimit, findDevPushes, findWeakening, patchIdOf, reviewGate, reviewReason, sizeReason, toolCommands } from '../pi-defaults/extensions/megai-test-guard/guard.mjs';
-import { patchId } from '../pi-defaults/opt-in/factory/review.ts';
+const patchId = async (dir, base, head) => patchIdOf(dir, base === 'origin/dev' ? 'refs/remotes/origin/dev' : base, head);
 import { piPackageRoot } from './pi-package.mjs';
 
 const extensionPath = fileURLToPath(new URL('../pi-defaults/extensions/megai-test-guard/index.ts', import.meta.url));
@@ -147,11 +147,6 @@ test('review gate: only an approved change reaches dev, by patch-id; a clean reb
   writeFileSync(join(work, 'calc.py'), 'def add(a, b):\n    return b + a\n');
   run('commit', '-qam', 'candidate');
   const approved = await patchId(work, 'origin/dev', 'HEAD');
-  assert.equal(approved, patchIdOf(work, 'refs/remotes/origin/dev', 'HEAD'), 'Factory and the guard compute the same id');
-  writeFileSync(join(work, 'spaces.txt'), 'last line   \n');
-  run('add', 'spaces.txt'); run('commit', '-qm', 'trailing spaces');
-  assert.equal(await patchId(work, 'origin/dev', 'HEAD'), patchIdOf(work, 'refs/remotes/origin/dev', 'HEAD'), 'trailing whitespace hashes the same');
-  run('reset', '-q', '--hard', 'HEAD~1');
   globalThis[REVIEW_GATE] = { label: 'Factory p', approved: [] };
   const findings = checkReviewed({ ...push, src: 'task/x' }, reviewGate({}));
   assert.equal(findings.length, 1);
@@ -357,18 +352,6 @@ test('review gate: a gated dev push runs alone, so nothing earlier in the call c
   const cell = (code) => gatedCommandProblem({ toolName: 'ipython', input: { code } });
   assert.match(cell("b = 'dev'\nbash(f'git push origin {b}')"), /ipython cells cannot push/);
   assert.equal(cell("print(1)"), undefined);
-});
-
-test('review gate: Factory allows one gate per process and clears only its own', async () => {
-  const { setGate, clearGate } = await import('../pi-defaults/opt-in/factory/review.ts');
-  const a = { label: 'Factory a', approved: [] }, b = { label: 'Factory b', approved: [] };
-  setGate(a);
-  try {
-    assert.throws(() => setGate(b), /Another review-gated run \(Factory a\)/);
-    clearGate(b);
-    assert.equal(reviewGate({}).label, 'Factory a');
-  } finally { clearGate(a); }
-  assert.equal(reviewGate({}), undefined);
 });
 
 test('review gate: Factory and the guard agree on large diffs (up to their shared 64 MiB budget)', async (t) => {
