@@ -1210,12 +1210,32 @@ class DiskTests(unittest.TestCase):
             (derived / "Build").mkdir(parents=True)
             (derived / "Build/blob").write_bytes(b"x" * 4096)
             out = io.StringIO()
-            m.reclaim(emit=lambda line: out.write(line + "\n"), home=home, xcode=True)
-            preview = [json.loads(line) for line in out.getvalue().splitlines()]
-            self.assertEqual(preview[0]["action"], "preview")
+            # Hermetic: an xcodebuild elsewhere on this machine must not decide the test.
+            with patch.object(m, "xcodebuild_running", return_value=False):
+                m.reclaim(emit=lambda line: out.write(line + "\n"), home=home, xcode=True)
+                preview = [json.loads(line) for line in out.getvalue().splitlines()]
+                self.assertEqual(preview[0]["action"], "preview")
+                self.assertTrue(derived.exists())
+                m.reclaim(apply=True, emit=lambda line: None, home=home, xcode=True)
+                self.assertFalse(derived.exists())
+
+    def test_xcode_reclaim_refuses_when_check_reports_xcodebuild(self):
+        with tempfile.TemporaryDirectory() as temp:
+            home = Path(temp)
+            derived = home / "Library/Developer/Xcode/DerivedData"
+            (derived / "Build").mkdir(parents=True)
+            with patch.object(m, "xcodebuild_running", return_value=True):
+                with self.assertRaises(m.Refused):
+                    m.reclaim(apply=True, emit=lambda line: None, home=home, xcode=True)
             self.assertTrue(derived.exists())
-            m.reclaim(apply=True, emit=lambda line: None, home=home, xcode=True)
-            self.assertFalse(derived.exists())
+
+    def test_xcodebuild_running_reads_process_table(self):
+        rows = [{"pid": 2, "ppid": 1, "command": "/usr/bin/python3 x.py"}]
+        with patch.object(m, "processes", return_value=rows):
+            self.assertFalse(m.xcodebuild_running())
+        rows.append({"pid": 3, "ppid": 1, "command": "/Applications/Xcode.app/x/xcodebuild -scheme A"})
+        with patch.object(m, "processes", return_value=rows):
+            self.assertTrue(m.xcodebuild_running())
 
     def test_xcode_refuses_while_building(self):
         with tempfile.TemporaryDirectory() as temp:

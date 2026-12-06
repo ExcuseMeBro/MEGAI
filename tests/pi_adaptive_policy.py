@@ -6,6 +6,7 @@ import re
 import sys
 import unittest
 
+sys.path.insert(0, str(__import__("pathlib").Path(__file__).resolve().parent))  # unittest discovery
 from slim_distribution import ROOT, Slim
 
 

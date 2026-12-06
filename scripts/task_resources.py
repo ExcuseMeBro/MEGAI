@@ -1069,11 +1069,16 @@ def compact_kiri(image, apply=False, emit=print, punch=punch_hole, running=kiri_
     return plan
 
 
+def xcodebuild_running(rows=None):
+    """True when any process on this machine is an xcodebuild (tests patch this seam)."""
+    return any(row["command"].split(" ")[0].rsplit("/", 1)[-1].startswith("xcodebuild")
+               for row in (rows if rows is not None else processes()))
+
+
 def xcode_derived_data(home, rows=None):
     root = Path(home) / "Library/Developer/Xcode/DerivedData"
-    for row in rows if rows is not None else processes():
-        if row["command"].split(" ")[0].rsplit("/", 1)[-1].startswith("xcodebuild"):
-            raise Refused("xcodebuild is running; refusing to drop DerivedData")
+    if xcodebuild_running(rows):
+        raise Refused("xcodebuild is running; refusing to drop DerivedData")
     return root if root.is_dir() else None
 
 

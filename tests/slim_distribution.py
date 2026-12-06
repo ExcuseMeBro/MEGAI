@@ -38,6 +38,9 @@ class Slim(unittest.TestCase):
         (self.bin / "python3").symlink_to(sys.executable)
         for name in ("tgrep", "codedb", "ruff", "pi", "omp", "claude", "codex", "npm", "npx", "curl", "node"):
             self.stub(name, 'printf "%s\\n" "$0 $*" >>"$HOME/calls"\nexit 0\n')
+        # megai only checks that rg exists; a host without a real ripgrep binary
+        # (e.g. only a shell-function shim) must not decide these tests.
+        self.stub("rg", 'echo "ripgrep 14.1.1"\n')
         (self.megai / "state.json").write_text('{"tools":{},"agents":{},"ports":{"agent-memory":3111},"keep":{"value":42}}\n')
         self.project = self.root / "project"
         self.project.mkdir()
