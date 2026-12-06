@@ -11,11 +11,13 @@ import type { ExtensionAPI } from '@earendil-works/pi-coding-agent';
  *   (details.kind "delegate", details.runId, details.status);
  * - when the model tries to end the run while one of them still runs, continues the run
  *   with a visible message asking for acp_delegate_wait. Bounded: NUDGES_IN_A_ROW without
- *   progress on a pending run in between, NUDGES_MAX per run. TUI and print modes are unchanged.
+ *   progress on a pending run in between, NUDGES_MAX per run. TUI and print modes are unchanged;
+ * - runs every acp_delegate in the background and bounds each acp_delegate_wait to WAIT_MS, so
+ *   no single tool call holds the run (and the user's messages) for a whole delegate (megai#1819).
  */
 export const CUSTOM_TYPE = 'megai-rpc-hold';
 export const NUDGES_IN_A_ROW = 3;
-export const NUDGES_MAX = 120; // 120 waits of 300 s = 10 h
+export const NUDGES_MAX = 120; // 120 nudges of one 180 s wait slice = 6 h
 // Only a terminal status ends a hold; any other or unknown status keeps the run pending.
 const TERMINAL = new Set(['completed', 'failed', 'cancelled', 'timed out', 'timedout']);
 const DELEGATE_TOOLS = new Set(['acp_delegate', 'acp_delegate_wait', 'acp_delegate_cancel']);
@@ -27,17 +29,42 @@ const NOTICE = /\[acp_delegate (?:completed|FAILED|cancelled|timed out)[^\n]*?ru
 // "Delegate **<agent>** (runId `<id>`) completed (exit 0)".
 const RESULT_HEADER = /Delegate \*\*[^*\n]+\*\* \(runId `(del_[\w-]+)`\) (?:completed|failed|cancelled|timed out)/gi;
 
-// megai#1792: async delegates made the model loop on acp_delegate_wait (capped at 300 s per call) for hours.
-// Here every acp_delegate call runs blocking (async:false is forced in tool_call): one call returns the result,
-// and several calls in one message run concurrently (Pi executes sibling tool calls in parallel).
-const DELEGATE_RULE = '- acp_delegate here always blocks until the delegate finishes and returns its result (async:false is forced): for parallel work put all acp_delegate calls in ONE message, they run concurrently; never loop on acp_delegate_wait; the batch returns only when its slowest delegate ends, so a quick delegate whose result unblocks other work gets its own earlier call, and each task names its focused test scope (delegates cannot start delegates: megai-delegate-lane);';
+// megai#1819 (replaces megai#1792's forced async:false): a blocking acp_delegate held the parent in ONE tool call
+// for 10-80 min. Pi delivers steering messages only after the current tool calls finish, so the user's messages
+// went unread, the run showed no progress, and Stop killed the sync child (SIGTERM, exit 143) and its work.
+// Now every delegate runs async (a background child survives Stop), and the run waits for it in bounded
+// acp_delegate_wait slices: each slice returns within WAIT_MS, so queued user messages are read in between.
+export const WAIT_MS = 180_000;
+const WAIT_MIN_MS = 60_000;
+const DELEGATE_RULE = `- acp_delegate here always runs in the background (async is forced) and returns its runId at once; launch independent delegates in ONE message, do any other work you have, then call acp_delegate_wait for each (several in one message run concurrently). A wait returns after at most ${WAIT_MS / 1000} s; while the run is still going call acp_delegate_wait again (the "do NOT retry" advice of that tool does not apply here) and answer any new user message first. Stop no longer kills a running delegate: after an interrupted turn, wait on its runId instead of starting it again (delegates cannot start delegates: megai-delegate-lane);`;
+const WAIT_TIMEOUT_TEXT = (runId: string) => `Delegate \`${runId}\` is still running (this wait ended first; this host keeps the turn open until it finishes). Handle any new user message or other ready work first, then call acp_delegate_wait({ runId: "${runId}" }) again. Do not end the turn and do not start it again.`;
 
-/** In a held (rpc) session, make an acp_delegate call blocking. Returns true when it changed the input. */
-export function forceSync(event: any): boolean {
+/** In a held (rpc) session, make an acp_delegate call run in the background. Returns true when it changed the input. */
+export function forceAsync(event: any): boolean {
   if (event?.toolName !== 'acp_delegate' || !event.input || typeof event.input !== 'object') return false;
-  if (event.input.async === false) return false;
-  event.input.async = false;
+  if (event.input.async === true) return false;
+  event.input.async = true;
   return true;
+}
+
+/** acp_delegate_wait takes ms (values below 1000 are seconds); a missing or short timeout becomes one WAIT_MS slice. */
+export function boundWait(event: any): boolean {
+  if (event?.toolName !== 'acp_delegate_wait' || !event.input || typeof event.input !== 'object') return false;
+  const t = Number(event.input.timeout);
+  const ms = Number.isFinite(t) && t > 0 ? (t < 1000 ? t * 1000 : t) : 0;
+  if (ms >= WAIT_MIN_MS && ms <= WAIT_MS) return false;
+  event.input.timeout = WAIT_MS;
+  return true;
+}
+
+/** A wait slice that ended with the run still going: replace "do NOT keep waiting" with "wait again". */
+export function waitTimeoutPatch(event: any): { content: { type: 'text'; text: string }[] } | undefined {
+  if (event?.toolName !== 'acp_delegate_wait' || event?.isError) return undefined;
+  const d = event?.details;
+  if (d?.kind !== 'delegate' || typeof d.runId !== 'string') return undefined;
+  if (TERMINAL.has(String(d.status ?? '').toLowerCase())) return undefined;
+  if (!/still running|timed out/i.test(textOf(event.content))) return undefined;
+  return { content: [{ type: 'text', text: WAIT_TIMEOUT_TEXT(d.runId) }] };
 }
 
 /** The rpc_host prompt section; the delegate line only when the acp_delegate tool is active. */
@@ -79,9 +106,10 @@ export function trackToolResult(pending: Pending, event: any): boolean {
   if (d?.kind !== 'delegate' || typeof d.runId !== 'string') return false;
   if (TERMINAL.has(String(d.status ?? '').toLowerCase())) return pending.delete(d.runId);
   if (pending.has(d.runId)) return true; // still running (e.g. a wait timeout)
-  // Only a new async launch joins the hold; a sync call (async:false) returns after the
-  // run ended, and a wait/cancel on an unknown id belongs to an earlier request.
-  if (tool !== 'acp_delegate' || event.input?.async === false) return false;
+  // A new async launch joins the hold, and so does a still-running run of an earlier request
+  // (e.g. one that survived Stop) once this request waits on it (megai#1819). A sync call
+  // (async:false) returns after the run ended; a cancel on an unknown id is not a hold.
+  if (tool === 'acp_delegate_cancel' || (tool === 'acp_delegate' && event.input?.async === false)) return false;
   pending.set(d.runId, String(d.agent ?? 'delegate'));
   return true;
 }
@@ -99,7 +127,7 @@ export function buildNudge(pending: Pending, round: number): string {
   return [
     `[megai rpc-hold ${round}] ${pending.size} background delegate run(s) you started are still running: ${list}.`,
     'This host shows only the current run, so do not end the turn yet.',
-    'Call acp_delegate_wait({ runId, timeout: 300000 }) for each (again after a wait timeout), then finish the task with their results.',
+    `Call acp_delegate_wait({ runId, timeout: ${WAIT_MS} }) for each (again while it is still running), then finish the task with their results.`,
     'Cancel a run with acp_delegate_cancel only if it is no longer needed.',
   ].join(' ');
 }
@@ -129,11 +157,13 @@ export default function (pi: ExtensionAPI) {
   });
 
   pi.on('tool_call', async (event: any) => {
-    if (hold) forceSync(event);
+    if (hold) { forceAsync(event); boundWait(event); }
   });
 
   pi.on('tool_result', async (event: any) => {
-    if (hold && trackToolResult(pending, event)) inRow = 0;
+    if (!hold) return;
+    if (trackToolResult(pending, event)) inRow = 0;
+    return waitTimeoutPatch(event);
   });
 
   pi.on('message_end', async (event: any) => {
