@@ -3,6 +3,9 @@
 `megai-agent-sync` makes Claude Code and Codex follow the same working setup as
 Pi. Pi's `~/.pi/agent` is the single source; the other two are generated from it.
 Change rules, skills, prompts or MCP servers in Pi, then run the sync again.
+Triggered rules stay in `~/.pi/agent/rules/` and are read from there; the sync
+refuses to render when AGENTS.md names a rule file that is not installed, so copy
+new `pi-config/agent/rules/*.md` files there first.
 
 ```bash
 python3 scripts/install_agent_sync.py --sync   # install from this repo and sync

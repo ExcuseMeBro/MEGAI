@@ -138,9 +138,21 @@ def write(path: Path, text: str, receipt: Receipt, mode: int | None = None):
 
 # ---------------------------------------------------------------- instructions
 
+def missing_rules(*texts: str) -> list[str]:
+    """Rule files the instructions point at (`~/.pi/agent/rules/X.md`) but PI lacks."""
+    names = sorted({m for t in texts for m in re.findall(r"~/\.pi/agent/rules/([\w.-]+\.md)", t)})
+    return [n for n in names if not (PI / "rules" / n).is_file()]
+
+
 def render_instructions(agent: str) -> str:
     agents = (PI / "AGENTS.md").read_text().rstrip()
     append = (PI / "APPEND_SYSTEM.md").read_text().rstrip()
+    # Claude and Codex read the triggered rules from ~/.pi/agent/rules directly, so a
+    # rule moved out of AGENTS.md must be installed there before the rendering is useful.
+    missing = missing_rules(agents, append)
+    if missing:
+        sys.exit("missing rule file(s) referenced by AGENTS.md: "
+                 + ", ".join(str(PI / "rules" / n) for n in missing))
     name = {"claude": "Claude Code", "codex": "Codex"}[agent]
     preface = PREFACE.format(agent=name, extra=EXTRA[agent])
     return f"{GENERATED}\n\n{preface}\n{agents}\n\n{append}\n"

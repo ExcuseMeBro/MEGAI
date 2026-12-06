@@ -136,6 +136,28 @@ class AgentSyncTest(unittest.TestCase):
         self.assertFalse((self.home / ".pi/agent/local-change-receipts").exists())
         self.assertFalse((self.home / "claude-calls.log").exists())
 
+    def test_missing_referenced_rule_fails_before_writing(self):
+        pi = self.home / ".pi/agent"
+        agents = pi / "AGENTS.md"
+        agents.write_text(agents.read_text() + "\nBefore delivery read `~/.pi/agent/rules/delivery.md`.\n")
+        env = {**os.environ, "HOME": str(self.home), "PATH": f"{self.bin}:/usr/bin:/bin",
+               "PYTHONDONTWRITEBYTECODE": "1"}
+        done = subprocess.run([sys.executable, str(SYNC)], env=env, capture_output=True, text=True,
+                              timeout=60, check=False)
+        self.assertNotEqual(done.returncode, 0)
+        self.assertIn("rules/delivery.md", done.stderr)
+        self.assertFalse((self.home / ".claude/CLAUDE.md").exists())
+        write(pi / "rules/delivery.md", "# Delivery\n")
+        self.run_sync()
+        self.assertIn("rules/delivery.md", (self.home / ".claude/CLAUDE.md").read_text())
+
+    def test_repo_rules_cover_every_reference(self):
+        text = "".join((ROOT / "pi-config/agent" / n).read_text() for n in ("AGENTS.md", "APPEND_SYSTEM.md"))
+        import re
+        names = set(re.findall(r"~/\.pi/agent/rules/([\w.-]+\.md)", text))
+        self.assertTrue(names)
+        self.assertEqual([n for n in sorted(names) if not (ROOT / "pi-config/agent/rules" / n).is_file()], [])
+
     def test_full_sync_then_in_sync(self):
         self.run_sync()
         h = self.home
