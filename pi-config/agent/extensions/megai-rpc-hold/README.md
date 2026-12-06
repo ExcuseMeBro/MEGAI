@@ -22,3 +22,5 @@ Test: `node --test tests/pi-rpc-hold.test.mjs`.
 ## Blocking delegates (megai#1792)
 
 In a held session every `acp_delegate` call is made blocking (`async:false`, set in `tool_call`): the call returns the delegate's result when it finishes, and several calls in one message run concurrently. The model no longer loops on `acp_delegate_wait` (300 s per call). The delegates' own hard limits are off in `~/.config/billion-context/billion-context.json` (`pi.subagents`: sync and async timeout 0; a delegate with no output for 120 min is still stopped).
+
+The rule also says the batch returns when its slowest delegate ends: a quick delegate whose result unblocks other work gets its own earlier call, and each task names its focused test scope. The delegates themselves follow `megai-delegate-lane` (no nested delegates, no sleep polling; megai#1818).

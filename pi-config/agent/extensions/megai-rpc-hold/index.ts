@@ -30,7 +30,7 @@ const RESULT_HEADER = /Delegate \*\*[^*\n]+\*\* \(runId `(del_[\w-]+)`\) (?:comp
 // megai#1792: async delegates made the model loop on acp_delegate_wait (capped at 300 s per call) for hours.
 // Here every acp_delegate call runs blocking (async:false is forced in tool_call): one call returns the result,
 // and several calls in one message run concurrently (Pi executes sibling tool calls in parallel).
-const DELEGATE_RULE = '- acp_delegate here always blocks until the delegate finishes and returns its result (async:false is forced): for parallel work put all acp_delegate calls in ONE message, they run concurrently; never loop on acp_delegate_wait;';
+const DELEGATE_RULE = '- acp_delegate here always blocks until the delegate finishes and returns its result (async:false is forced): for parallel work put all acp_delegate calls in ONE message, they run concurrently; never loop on acp_delegate_wait; the batch returns only when its slowest delegate ends, so a quick delegate whose result unblocks other work gets its own earlier call, and each task names its focused test scope (delegates cannot start delegates: megai-delegate-lane);';
 
 /** In a held (rpc) session, make an acp_delegate call blocking. Returns true when it changed the input. */
 export function forceSync(event: any): boolean {
