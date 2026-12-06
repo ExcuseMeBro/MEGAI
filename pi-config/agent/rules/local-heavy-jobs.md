@@ -18,9 +18,10 @@
   The helper rechecks memory for slots 2–N. Keep workers in the foreground job's
   group, or have their runner handle cancellation and wait for them to stop.
   Legacy `/usr/bin/lockf -k` still occupies slot 1; keep all lock files.
-  Set the tool timeout above the slot wait plus run (Pi ipython `bash(..., timeout=None)`,
-  Codex `timeout_ms`); never end the turn with the job "queued". Exit 75 means no slot
-  was obtained before the deadline if the helper printed a timeout.
+  Set a bounded tool timeout above the slot wait plus run (bash tool `timeout`, Codex
+  `timeout_ms`; at most 2 h in total, never unbounded); never end the turn with the job
+  "queued". Exit 75 means no slot was obtained before the deadline if the helper printed a
+  timeout. Shorten the slot wait (`-t 900`) when the job itself is long.
 - If the slot is still busy after that wait or the preflight does not pass, do not
   poll or retry unchanged. Keep the candidate, finish lightweight checks and diff review, and
   record the exact pending gate in Brokan without moving it to `review`. In fleet

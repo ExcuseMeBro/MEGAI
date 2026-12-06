@@ -6,13 +6,13 @@
 # Installs, per user and without sudo:
 # - Pi, Pi-Bolt and the npm-installed Pi packages;
 # - the MCP servers (brokan, agentmemory, figma-console);
-# - Unharnessed's ipython kernel and megai-task-resources;
+# - megai-task-resources;
 # - this snapshot's config into ~/.pi/agent, and the Codex CLI config into ~/.codex.
 # Logins are left to you; the list is printed at the end.
 #
 # Safe to run again: existing config files are backed up first. Credentials, sessions and
 # trust decisions in ~/.pi/agent are never touched. Skip steps with PI_RESTORE_SKIP, a
-# comma list of: pi,pibolt,config,codex,packages,mcp,brokan,kernel,uitaste,skillruntime,megai,crit,ecc.
+# comma list of: pi,pibolt,config,codex,packages,mcp,brokan,uitaste,skillruntime,megai,crit.
 set -euo pipefail
 
 REPO_URL="${PI_RESTORE_REPO:-https://github.com/ExcuseMeBro/MEGAI.git}"
@@ -130,9 +130,10 @@ if ! skip config; then
 		keep=$(mktemp -d) && mv "$A/skills/ui-taste/library/screens" "$keep/screens"
 	fi
 	for d in defaults extensions prompts rules skills local-packages; do rm -rf "${A:?}/$d"; done
-	(cd "$HERE/agent" && tar cf - --exclude uh-kernel .) | (cd "$A" && tar xf -)
+	(cd "$HERE/agent" && tar cf - .) | (cd "$A" && tar xf -)
 	if [ -n "$keep" ]; then mv "$keep/screens" "$A/skills/ui-taste/library/screens" && rmdir "$keep"; fi
-	mkdir -p "$A/uh-kernel" && cp "$HERE/agent/uh-kernel/SOURCE" "$A/uh-kernel/SOURCE"
+	# Retired (megai#1790): the ipython kernel and ECC are no longer part of this setup.
+	rm -rf "$A/uh-kernel" "$A/local-packages/ecc-pi-core-"*
 	python3 -I - "$A/mcp.json" "$HOME" "$NODE" <<'PY'
 import sys, pathlib
 p, home, node = pathlib.Path(sys.argv[1]), sys.argv[2], sys.argv[3]
@@ -233,7 +234,7 @@ os.chmod(dst, 0o600)
 print(" ".join(sorted(set(missing))))
 PY
 ) || die "Codex config"
-	[ -z "$missing" ] || warn "Codex config.toml still has placeholders for: $missing (export them and run with PI_RESTORE_SKIP=pi,pibolt,config,packages,mcp,brokan,kernel,megai, or edit $CX/config.toml)"
+	[ -z "$missing" ] || warn "Codex config.toml still has placeholders for: $missing (export them and run with PI_RESTORE_SKIP=pi,pibolt,config,packages,mcp,brokan,megai, or edit $CX/config.toml)"
 	command -v codex >/dev/null || warn "codex CLI is not installed; config is in place for when it is"
 	note "config.toml, AGENTS.md, hooks restored"
 fi
@@ -272,23 +273,6 @@ if ! skip brokan; then
 		quiet cargo install --locked --git "$BROKAN_REPO" --rev "$BROKAN_REV" --root "$HOME/.local" brokan
 		note "$("$BIN/brokan" --version)"
 	fi
-fi
-
-# ---------------------------------------------------------------- ipython kernel
-if ! skip kernel; then
-	step "ipython kernel (Python $PYTHON_VERSION + unharnessed-runtime ${UNHARNESSED_REV:0:7})"
-	if ! command -v uv >/dev/null; then
-		fetch https://astral.sh/uv/install.sh "$DL/uv.sh"
-		env UV_INSTALL_DIR="$BIN" UV_NO_MODIFY_PATH=1 sh "$DL/uv.sh" >>"$LOG" 2>&1 </dev/null || die "uv installer"
-	fi
-	quiet uv python install "$PYTHON_VERSION"
-	rm -rf "$A/uh-kernel/venv"
-	quiet uv venv --seed --python "$PYTHON_VERSION" "$A/uh-kernel/venv"
-	quiet uv pip install --python "$A/uh-kernel/venv/bin/python" -r "$HERE/agent/uh-kernel/requirements.txt" \
-		"unharnessed-runtime @ git+$UNHARNESSED_REPO@$UNHARNESSED_REV#subdirectory=unharnessed-runtime"
-	"$A/uh-kernel/venv/bin/python" -c 'import rlm.repl, rlm.bash, pandas' >>"$LOG" 2>&1 || die "kernel import check"
-	"$A/uh-kernel/venv/bin/python" -m pip freeze >"$A/uh-kernel/freeze.txt" 2>>"$LOG" || true
-	note "kernel ok"
 fi
 
 # ---------------------------------------------------------------- ui-taste screenshots
@@ -390,20 +374,6 @@ if ! skip crit && [ -f "$HERE/crit/install-crit.sh" ]; then
 		note "$(tail -1 "$LOG")"
 	else
 		warn "crit setup stopped: $(tail -1 "$LOG") (backups in ~/.pi/agent/local-change-receipts/crit-1609-*); fix that, then run this restore again (PI_RESTORE_SKIP limits the steps)"
-	fi
-fi
-
-# ---------------------------------------------------------------- ecc (affaan-m/ECC, everything on)
-# ecc/install-ecc.sh: ECC's own install paths from its README, pinned to one commit: the ecc@ecc plugin
-# for Claude Code (hooks on, profile standard) plus every rule pack in ~/.claude/rules/ecc, the ecc@ecc
-# plugin for Codex with its SessionStart hook trusted, and a check that the config step restored
-# ecc-pi-core for Pi. It needs node 18+ and backs up the plugin configs first.
-if ! skip ecc && [ -f "$HERE/ecc/install-ecc.sh" ]; then
-	step "ECC (Claude Code + Codex plugins, rules, ecc-pi-core)"
-	if bash "$HERE/ecc/install-ecc.sh" >>"$LOG" 2>&1; then
-		note "$(tail -1 "$LOG")"
-	else
-		warn "ECC setup stopped: $(tail -1 "$LOG") (backups in ~/.pi/agent/local-change-receipts/ecc-1659-*); fix that, then run this restore again (PI_RESTORE_SKIP limits the steps)"
 	fi
 fi
 

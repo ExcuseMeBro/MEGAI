@@ -51,8 +51,8 @@ everything else is done; or the user asked only a question.
    behavior; on the final candidate run the required suites ONCE. A failure is fixed
    at its cause, never by weakening the test.
 5. Review once: read the complete diff for correctness, edge cases and leftovers,
-   then `diff-security`, then the independent checker and `CHECKS.md` per AGENTS.md
-   Verification. Fix, rerun only the affected checks.
+   then `diff-security` and `CHECKS.md`; the independent checker only when AGENTS.md
+   Verification requires it (risk area or large diff). Fix, rerun only affected checks.
 6. Deliver per AGENTS.md. Brokan: status change at start, one evidence note at end.
 7. Report in at most 10 lines: what changed, SHA/delivery, tests run with proof,
    assumptions, real risks. No restating the request, no tool narration.

@@ -1,6 +1,6 @@
 ---
 name: megai-change-review
-description: Independent pre-delivery review of a committed code change — merge risk, change stack reading order, blast radius from external input to sinks, and at most 8 severity-ranked findings that passing tests miss. Use after tests pass and before delivering any non-trivial agent-written change; pairs with diff-security.
+description: Independent pre-delivery review of a committed code change — merge risk, change stack reading order, blast radius from external input to sinks, and at most 8 severity-ranked findings that passing tests miss. Use once before delivery only for a change in a risk area (auth, money, secrets, migrations, infra, installers, guards) or over ~400 changed lines; small low-risk changes skip it.
 ---
 
 # Change review
@@ -11,15 +11,17 @@ process** that sees only the goal, the diff and the repository.
 
 ## When
 
-- After the task's tests pass and the change is committed in the task worktree, before sync/merge/push.
-- Skip only for docs-only or single-line mechanical changes; say "review: skipped (docs-only)".
+- Only for a change in a risk area (auth/permissions, money/payments, secrets/crypto, untrusted-input parsing,
+  data/schema migrations, production deploy/infra, installers, guards, acceptance gates) or over about 400 changed
+  non-test lines. Run it once, on the final committed candidate, before sync/merge/push.
+- Everything else takes the light path (AGENTS.md Verification): say `review: skipped (light path)`.
 
 ## Run
 
 From the task worktree root:
 
 ```sh
-node ~/.pi/agent/skills/megai-change-review/review.mjs --base <remote>/dev --goal-file <acceptance.md> --fail-on high
+node ~/.pi/agent/skills/megai-change-review/review.mjs --base <remote>/dev --goal-file <acceptance.md> --fail-on critical
 ```
 
 - `--base`: the branch the task started from (`origin/dev`, or the snapshot branch such as `origin/for-ustama`).
@@ -71,19 +73,21 @@ callbacks passed through one shared function are filtered per argument, but an i
 still links to every implementation, so a path can be infeasible (1 of 10 sampled on backend-v2).
 
 Exit codes: `0` report written; `3` with `--fail-on`: a finding at or above it, a FAIL check or a check removed without
-`Checks-Change:`; `2` setup error, malformed report or cut/unreadable `CHECKS.md` (rerun once; if it fails again,
-review the diff yourself with the same template and say so).
+`Checks-Change:`; `2` setup error, malformed report or cut/unreadable `CHECKS.md`; `4` reviewer timed out. Exit 2 or 4 is not a
+blocker and is never rerun: write `review: unavailable (<reason>)` under NOT CHECKED and deliver on your own diff review.
 
 ## Act on the report
 
 1. Read `report.md`. Treat every finding as a claim to verify in code, not as a fact. When a human reviews the change in Crit (`/crit`), `megai-crit-findings <report.md>` posts the findings as inline comments.
-2. For each **critical/high** finding that holds: write the failing test first, then the smallest fix, rerun affected tests.
-   If it does not hold, write one line of evidence (file:line, test name) why.
-3. Medium/low: fix when cheap and in scope; otherwise note it in the Brokan task.
-4. Re-run the review only when the fix changed behavior beyond the finding or a check failed. At most 3 review
-   rounds; after that record the exact blocker in Brokan and report instead of looping.
-5. Record one line in the delivery note / Brokan comment:
-   `review: risk <R>; <n> findings (<k> high) — <fixed / rebutted / noted>; checks <p> pass / <f> fail / <n> n/a; reviewer <model>; head <sha>`.
+2. **Critical** that holds: failing test first, smallest fix, rerun affected tests. This, or a FAIL check, is the
+   only thing that blocks delivery.
+3. **High** that holds: fix it the same way when it is in scope; otherwise note it in the Brokan task. A high that
+   does not hold gets one line of evidence (file:line, test name). Highs do not block and do not trigger a rerun.
+4. Medium/low: fix only when cheap and in scope; otherwise ignore or note.
+5. At most one re-review, and only after fixing a critical or a FAIL check. Never rerun to get a better verdict:
+   a fresh run finds fresh nits, and that loop cost more time than it saved (megai#1790: 1,270 runs in 3 days).
+6. Record one line in the delivery note / Brokan comment:
+   `review: risk <R>; <n> findings (<k> critical, <h> high) — <fixed / rebutted / noted>; checks <p> pass / <f> fail / <n> n/a; reviewer <model>; head <sha>`.
 
 The report format (risk line, change stack, blast radius, ranked findings with where/scenario/tests/fix, verdict) is
 fixed in `review-core.mjs` so reports are comparable across tasks.

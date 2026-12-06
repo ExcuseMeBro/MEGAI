@@ -41,7 +41,7 @@ PY
 	}
 fi
 rm -rf agent extras codex
-mkdir -p agent/npm agent/uh-kernel extras
+mkdir -p agent/npm extras
 
 (cd "$A" && rsync -a --exclude node_modules --exclude .DS_Store --exclude __pycache__ \
 	--exclude /skills/ui-taste/library/screens \
@@ -73,9 +73,6 @@ done
 mkdir -p extras/bin
 cp "$fleet_stage/fleet" "$fleet_stage/worker" "$fleet_stage/fleet.test.sh" extras/bin/
 
-KPY="$A/uh-kernel/venv/bin/python"
-"$KPY" -m pip freeze --exclude-editable | grep -v -i '^unharnessed-runtime' >agent/uh-kernel/requirements.txt
-cp "$A/uh-kernel/SOURCE" agent/uh-kernel/SOURCE
 
 python3 -I - "$A" "$HERE" "$HOME" <<'PY'
 import json, sys, re, pathlib
@@ -124,7 +121,6 @@ fi
 # Versions the installer reproduces.
 pibolt=$(sed -n 's/^Pi-Bolt \([0-9.]*\) .*/\1/p' "$HOME/.pi-bolt/pi-bolt-darwin-arm64/pi-bolt.txt")
 pi_version=$(cat "$A/install/current-version")
-uh_rev=$(awk '{print $2}' "$A/uh-kernel/SOURCE")
 brokan_rev=$(sed -n 's/^BROKAN_REV=//p' versions.env 2>/dev/null || true)
 if [ -d "$HOME/PROJECTS/brokan/.git" ] && command -v brokan >/dev/null; then
 	r=$(git -C "$HOME/PROJECTS/brokan" rev-parse HEAD)
@@ -133,9 +129,6 @@ fi
 cat >versions.env <<EOF
 PI_VERSION=$pi_version
 PIBOLT_VERSION=bolt-v$pibolt
-PYTHON_VERSION=$("$KPY" -c 'import sys; print("%d.%d" % sys.version_info[:2])')
-UNHARNESSED_REPO=https://github.com/unharnessed-agent/Unharnessed
-UNHARNESSED_REV=$uh_rev
 BROKAN_REPO=https://github.com/ExcuseMeBro/brokan
 BROKAN_REV=$brokan_rev
 EOF
