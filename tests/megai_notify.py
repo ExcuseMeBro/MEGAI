@@ -117,6 +117,25 @@ class NotifyTest(unittest.TestCase):
         self.assertEqual([notify.duration_text(s) for s in (20, 59 * 60, 3 * 3600 + 5 * 60)],
                          ["20 s", "59 min", "3 h 05 min"])
 
+    def test_telegram_falls_back_to_curl_when_python_has_no_ca_store(self):
+        import ssl, urllib.error
+        cfg = {"TELEGRAM_BOT_TOKEN": "123456:" + "a" * 35, "TELEGRAM_CHAT_ID": "42"}
+        bad = urllib.error.URLError(ssl.SSLCertVerificationError("self-signed certificate in certificate chain"))
+        runs = []
+        def fake_run(argv, **kw):
+            runs.append((argv, kw.get("input", "")))
+            return mock.Mock(returncode=0, stdout="200", stderr="")
+        with mock.patch.object(notify.urllib.request, "urlopen", side_effect=bad), \
+             mock.patch.object(notify.shutil, "which", return_value="/usr/bin/curl"), \
+             mock.patch.object(notify.subprocess, "run", side_effect=fake_run):
+            self.assertEqual(notify.telegram(cfg, "Pi needs you", "api"), "sent")
+        argv, stdin = runs[0]
+        self.assertNotIn(cfg["TELEGRAM_BOT_TOKEN"], " ".join(argv), "the token never goes on the command line")
+        self.assertIn(cfg["TELEGRAM_BOT_TOKEN"], stdin)
+        with mock.patch.object(notify.urllib.request, "urlopen", side_effect=bad), \
+             mock.patch.object(notify.shutil, "which", return_value=None):
+            self.assertEqual(notify.telegram(cfg, "t", "b"), "failed: URLError")
+
     def test_settings_file_then_environment(self):
         cfg = self.home / ".config/megai/notify.env"
         cfg.parent.mkdir(parents=True)

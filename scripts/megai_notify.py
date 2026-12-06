@@ -30,6 +30,7 @@ import os
 import platform
 import re
 import shutil
+import ssl
 import subprocess
 import sys
 import time
@@ -165,7 +166,28 @@ def telegram(cfg: dict, title: str, body: str) -> str:
     except urllib.error.HTTPError as exc:
         return f"failed: HTTP {exc.code}"
     except (OSError, ValueError) as exc:  # the URL holds the token: report the class only
+        # A Python without a CA store (python.org builds before "Install Certificates") cannot
+        # verify any server; curl uses the system trust store. Never turn verification off.
+        if isinstance(exc, ssl.SSLCertVerificationError) or isinstance(getattr(exc, "reason", None), ssl.SSLCertVerificationError):
+            via_curl = curl_post(token, data)
+            if via_curl is not None:
+                return via_curl
         return f"failed: {type(exc).__name__}"
+
+
+def curl_post(token: str, data: bytes) -> str | None:
+    """POST through curl with the URL (which holds the token) on stdin, never in argv."""
+    curl = shutil.which("curl")
+    if not curl:
+        return None
+    config = f'url = "https://api.telegram.org/bot{token}/sendMessage"\ndata = "{data.decode()}"\n'
+    try:
+        done = subprocess.run([curl, "-sS", "--max-time", "8", "-o", "/dev/null", "-w", "%{http_code}", "-K", "-"],
+                              input=config, capture_output=True, text=True, timeout=12, check=False)
+    except (OSError, subprocess.SubprocessError) as exc:
+        return f"failed: {type(exc).__name__}"
+    code = done.stdout.strip()
+    return "sent" if done.returncode == 0 and code == "200" else f"failed: curl HTTP {code or done.returncode}"
 
 
 def deliver(agent: str, kind: str, cwd: str | None, seconds: float | None, cfg: dict) -> dict:
