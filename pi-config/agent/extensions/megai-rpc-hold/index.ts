@@ -1,4 +1,7 @@
 import type { ExtensionAPI } from '@earendil-works/pi-coding-agent';
+import { closeSync, openSync, readSync, statSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 
 /**
  * megai-rpc-hold (megai#1686): rpc hosts (T3 Code) only show work done inside a run. A
@@ -13,7 +16,9 @@ import type { ExtensionAPI } from '@earendil-works/pi-coding-agent';
  *   with a visible message asking for acp_delegate_wait. Bounded: NUDGES_IN_A_ROW without
  *   progress on a pending run in between, NUDGES_MAX per run. TUI and print modes are unchanged;
  * - runs every acp_delegate in the background and bounds each acp_delegate_wait to WAIT_MS, so
- *   no single tool call holds the run (and the user's messages) for a whole delegate (megai#1819).
+ *   no single tool call holds the run (and the user's messages) for a whole delegate (megai#1819);
+ * - at the end of each wait slice reads the delegate's own session/activity files: shows its last step, and when
+ *   it made no progress past a stall budget, reports it stuck and drops it from the hold (megai#1821).
  */
 export const CUSTOM_TYPE = 'megai-rpc-hold';
 export const NUDGES_IN_A_ROW = 3;
@@ -37,7 +42,70 @@ const RESULT_HEADER = /Delegate \*\*[^*\n]+\*\* \(runId `(del_[\w-]+)`\) (?:comp
 export const WAIT_MS = 180_000;
 const WAIT_MIN_MS = 60_000;
 const DELEGATE_RULE = `- acp_delegate here always runs in the background (async is forced) and returns its runId at once; launch independent delegates in ONE message, do any other work you have, then call acp_delegate_wait for each (several in one message run concurrently). A wait returns after at most ${WAIT_MS / 1000} s; while the run is still going call acp_delegate_wait again (the "do NOT retry" advice of that tool does not apply here) and answer any new user message first. Stop no longer kills a running delegate: after an interrupted turn, wait on its runId instead of starting it again (delegates cannot start delegates: megai-delegate-lane);`;
-const WAIT_TIMEOUT_TEXT = (runId: string) => `Delegate \`${runId}\` is still running (this wait ended first; this host keeps the turn open until it finishes). Handle any new user message or other ready work first, then call acp_delegate_wait({ runId: "${runId}" }) again. Do not end the turn and do not start it again.`;
+const WAIT_TIMEOUT_TEXT = (runId: string, last = '') => `Delegate \`${runId}\` is still running (this wait ended first; this host keeps the turn open until it finishes).${last ? ` ${last}` : ''} Handle any new user message or other ready work first, then call acp_delegate_wait({ runId: "${runId}" }) again. Do not end the turn and do not start it again.`;
+
+// megai#1821: a hung delegate (dead model stream, stuck tool) must surface in minutes, not after 80 min of waits.
+// billion-context 0.1.217 writes each delegate's entries to <tmpdir>/acp-delegate/<runId>.session.jsonl (appended at
+// every message end) and tool steps to <runId>.activity. No write for longer than the budget of the step it is in
+// means stuck. Budgets: a running tool gets its own timeout (bash takes seconds) plus TOOL_GRACE_MS, a tool with no
+// timeout TOOL_NO_TIMEOUT_MS; waiting on the model MODEL_STALL_MS (216 earlier runs: longest healthy model gap 411 s,
+// a 429 retry). MEGAI_DELEGATE_STALL_*_MS override them (tests, E2E).
+export const DELEGATE_DIR = join(tmpdir(), 'acp-delegate');
+const envMs = (name: string, def: number) => { const v = Number(process.env[name]); return Number.isFinite(v) && v > 0 ? v : def; };
+export const MODEL_STALL_MS = envMs('MEGAI_DELEGATE_STALL_MODEL_MS', 10 * 60_000);
+export const TOOL_GRACE_MS = envMs('MEGAI_DELEGATE_STALL_GRACE_MS', 2 * 60_000);
+export const TOOL_NO_TIMEOUT_MS = envMs('MEGAI_DELEGATE_STALL_TOOL_MS', 30 * 60_000);
+const TAIL_BYTES = 256 * 1024;
+
+export type Progress = { idleMs: number; budgetMs: number; step: string; stuck: boolean };
+
+function mtimeMs(path: string): number { try { return statSync(path).mtimeMs; } catch { return 0; } }
+
+function tail(path: string, bytes = TAIL_BYTES): string {
+  let fd: number | undefined;
+  try {
+    fd = openSync(path, 'r');
+    const size = statSync(path).size;
+    const len = Math.min(size, bytes);
+    const buf = Buffer.alloc(len);
+    readSync(fd, buf, 0, len, size - len);
+    return buf.toString('utf8');
+  } catch { return ''; } finally { if (fd !== undefined) try { closeSync(fd); } catch { /* ignore */ } }
+}
+
+const short = (s: string, n = 120) => (s.length > n ? `${s.slice(0, n - 1)}…` : s);
+
+/** Where a delegate is from its files: running tool calls of its last assistant message, or waiting on the model. Undefined when unreadable (fail open). */
+export function delegateProgress(runId: string, now = Date.now(), dir = DELEGATE_DIR): Progress | undefined {
+  if (!/^del_[\w-]+$/.test(runId)) return undefined;
+  const session = join(dir, `${runId}.session.jsonl`);
+  const last = Math.max(mtimeMs(session), mtimeMs(join(dir, `${runId}.activity`)));
+  if (!last) return undefined;
+  const entries: any[] = [];
+  for (const line of tail(session).split('\n')) {
+    if (!line.startsWith('{')) continue; // the first line of a tail slice may be cut
+    try { entries.push(JSON.parse(line)); } catch { /* cut or partial line */ }
+  }
+  const msgs = entries.filter((e) => e?.type === 'message' && e.message).map((e) => e.message);
+  let ai = -1;
+  for (let i = msgs.length - 1; i >= 0; i--) if (msgs[i].role === 'assistant') { ai = i; break; }
+  const done = new Set(msgs.slice(ai + 1).filter((m) => m.role === 'toolResult').map((m) => m.toolCallId));
+  const calls = ai < 0 ? [] : (Array.isArray(msgs[ai].content) ? msgs[ai].content : [])
+    .filter((c: any) => c?.type === 'toolCall' && !done.has(c.id));
+  let budgetMs = MODEL_STALL_MS;
+  let step = 'waiting on the model';
+  if (calls.length) {
+    const timeouts = calls.map((c: any) => Number(c.arguments?.timeout));
+    budgetMs = timeouts.every((t: number) => Number.isFinite(t) && t > 0)
+      ? Math.max(...timeouts) * 1000 + TOOL_GRACE_MS : TOOL_NO_TIMEOUT_MS;
+    step = `running ${calls.map((c: any) => short(`${c.name} ${typeof c.arguments?.command === 'string' ? c.arguments.command : ''}`.trim(), 80)).join(', ')}`;
+  }
+  const idleMs = Math.max(0, now - last);
+  return { idleMs, budgetMs, step, stuck: idleMs > budgetMs };
+}
+
+const mins = (ms: number) => `${Math.round(ms / 6000) / 10} min`;
+const STUCK_TEXT = (runId: string, agent: string, p: Progress) => `Delegate \`${runId}\` looks STUCK: no progress for ${mins(p.idleMs)} (budget ${mins(p.budgetMs)}; last step: ${p.step}). It no longer holds this turn. Do not wait on it again: call acp_delegate_cancel({ runId: "${runId}" }), then resume it ONCE with acp_delegate({ agent: "${agent}", resumeFrom: "${runId}" }) and wait on the new run; if that one gets stuck too, or the work can be finished directly, do it yourself or tell the user it hung and what it had done (read ${join(DELEGATE_DIR, `${runId}.session.jsonl`)} for its progress).`;
 
 /** In a held (rpc) session, make an acp_delegate call run in the background. Returns true when it changed the input. */
 export function forceAsync(event: any): boolean {
@@ -57,14 +125,21 @@ export function boundWait(event: any): boolean {
   return true;
 }
 
-/** A wait slice that ended with the run still going: replace "do NOT keep waiting" with "wait again". */
-export function waitTimeoutPatch(event: any): { content: { type: 'text'; text: string }[] } | undefined {
+/**
+ * A wait slice that ended with the run still going: replace "do NOT keep waiting" with "wait again" plus its last
+ * step, or, when the run made no progress past its stall budget, with "stuck: cancel and resume once" (stuck: true).
+ */
+export function waitTimeoutPatch(event: any, now = Date.now(), dir = DELEGATE_DIR): { content: { type: 'text'; text: string }[]; stuck?: boolean } | undefined {
   if (event?.toolName !== 'acp_delegate_wait' || event?.isError) return undefined;
   const d = event?.details;
   if (d?.kind !== 'delegate' || typeof d.runId !== 'string') return undefined;
   if (TERMINAL.has(String(d.status ?? '').toLowerCase())) return undefined;
   if (!/still running|timed out/i.test(textOf(event.content))) return undefined;
-  return { content: [{ type: 'text', text: WAIT_TIMEOUT_TEXT(d.runId) }] };
+  let p: Progress | undefined;
+  try { p = delegateProgress(d.runId, now, dir); } catch { p = undefined; }
+  if (p?.stuck) return { content: [{ type: 'text', text: STUCK_TEXT(d.runId, String(d.agent ?? 'worker'), p) }], stuck: true };
+  const last = p ? `Last progress ${mins(p.idleMs)} ago; now ${p.step}.` : '';
+  return { content: [{ type: 'text', text: WAIT_TIMEOUT_TEXT(d.runId, last) }] };
 }
 
 /** The rpc_host prompt section; the delegate line only when the acp_delegate tool is active. */
@@ -163,7 +238,10 @@ export default function (pi: ExtensionAPI) {
   pi.on('tool_result', async (event: any) => {
     if (!hold) return;
     if (trackToolResult(pending, event)) inRow = 0;
-    return waitTimeoutPatch(event);
+    const patch = waitTimeoutPatch(event);
+    if (!patch) return;
+    if (patch.stuck) pending.delete(event.details.runId); // a stuck run must not keep the turn open
+    return { content: patch.content };
   });
 
   pi.on('message_end', async (event: any) => {

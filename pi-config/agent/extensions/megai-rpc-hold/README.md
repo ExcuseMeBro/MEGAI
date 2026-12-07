@@ -30,6 +30,15 @@ Now, in a held session:
 - a wait that ends with the run still going has its "Do NOT keep waiting" text replaced with "handle new messages, then wait again; do not end the turn";
 - a wait on a still-running run from an earlier request (one that survived Stop) joins the hold.
 
+## Stuck delegates surface in minutes (megai#1821)
+
+A healthy delegate can run for an hour; a hung one (dead model stream, frozen process, a tool past its timeout) must not. At the end of each wait slice the hold reads the delegate's own files in `<tmpdir>/acp-delegate/` (billion-context 0.1.217: `<runId>.session.jsonl`, appended at every message end, and `<runId>.activity`, one line per tool step) and finds the step it is in:
+
+- tool calls of its last assistant message without a result: budget = their largest `timeout` + 2 min, or 30 min when one has no timeout;
+- otherwise waiting on the model: budget 10 min (216 earlier runs: the longest healthy gap was 411 s, a 429 retry).
+
+A live run's wait result shows "Last progress N min ago; now <step>". A run with no file write for longer than its budget is reported STUCK (idle time, budget, last step): the model is told to `acp_delegate_cancel` it, resume it once with `resumeFrom`, and otherwise finish the work itself or tell the user; the run leaves the hold, so it no longer keeps the turn open. Worst case a hang surfaces after its budget plus one 3-min slice (about 13 min for a model stall). Missing or unreadable files change nothing (fail open). `MEGAI_DELEGATE_STALL_MODEL_MS`, `_GRACE_MS` and `_TOOL_MS` override the budgets.
+
 The delegates' own hard limits stay off in `~/.config/billion-context/billion-context.json` (`pi.subagents`: sync and async timeout 0; a delegate with no output for 120 min is still stopped).
 
 The delegates themselves follow `megai-delegate-lane` (no nested delegates, no sleep polling; megai#1818).
