@@ -81,6 +81,7 @@ export function delegateProgress(runId: string, now = Date.now(), dir = DELEGATE
   const session = join(dir, `${runId}.session.jsonl`);
   const last = Math.max(mtimeMs(session), mtimeMs(join(dir, `${runId}.activity`)));
   if (!last) return undefined;
+  if (tail(join(dir, `${runId}.out`), 64).trim()) return undefined; // finished (result or partial output written): not a stall
   const entries: any[] = [];
   for (const line of tail(session).split('\n')) {
     if (!line.startsWith('{')) continue; // the first line of a tail slice may be cut
@@ -140,6 +141,29 @@ export function waitTimeoutPatch(event: any, now = Date.now(), dir = DELEGATE_DI
   if (p?.stuck) return { content: [{ type: 'text', text: STUCK_TEXT(d.runId, String(d.agent ?? 'worker'), p) }], stuck: true };
   const last = p ? `Last progress ${mins(p.idleMs)} ago; now ${p.step}.` : '';
   return { content: [{ type: 'text', text: WAIT_TIMEOUT_TEXT(d.runId, last) }] };
+}
+
+/** Shortest wait slice when it is cut to a delegate's remaining stall budget. */
+export const SLICE_MIN_MS = 30_000;
+
+/**
+ * Before an acp_delegate_wait (megai#1821): a run that is already stuck is not waited on again (the call is blocked
+ * with the stuck report, so the model cancels it); a live run's slice ends shortly after its stall budget would run
+ * out, so a hang surfaces within about SLICE_MIN_MS of its budget instead of up to a whole WAIT_MS later.
+ */
+export function stallGate(event: any, agent = 'worker', now = Date.now(), dir = DELEGATE_DIR): { stuck?: string; block?: { block: true; reason: string } } | undefined {
+  if (event?.toolName !== 'acp_delegate_wait' || !event.input || typeof event.input !== 'object') return undefined;
+  const runId = event.input.runId;
+  if (typeof runId !== 'string') return undefined;
+  let p: Progress | undefined;
+  try { p = delegateProgress(runId, now, dir); } catch { return undefined; }
+  if (!p) return undefined;
+  if (p.stuck) return { stuck: runId, block: { block: true, reason: STUCK_TEXT(runId, agent, p) } };
+  const raw = Number(event.input.timeout);
+  const t = Number.isFinite(raw) && raw > 0 && raw < 1000 ? raw * 1000 : raw; // below 1000 means seconds
+  const left = Math.max(SLICE_MIN_MS, p.budgetMs - p.idleMs + 10_000);
+  if (Number.isFinite(t) && t > left) event.input.timeout = left;
+  return {};
 }
 
 /** The rpc_host prompt section; the delegate line only when the acp_delegate tool is active. */
@@ -232,7 +256,12 @@ export default function (pi: ExtensionAPI) {
   });
 
   pi.on('tool_call', async (event: any) => {
-    if (hold) { forceAsync(event); boundWait(event); }
+    if (!hold) return;
+    forceAsync(event);
+    boundWait(event);
+    const gate = stallGate(event, pending.get(event?.input?.runId));
+    if (gate?.stuck) pending.delete(gate.stuck); // a blocked call gets no tool_result
+    return gate?.block;
   });
 
   pi.on('tool_result', async (event: any) => {

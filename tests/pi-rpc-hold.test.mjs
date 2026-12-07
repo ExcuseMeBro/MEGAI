@@ -283,3 +283,40 @@ test('stall: a wait slice reports a stuck run and releases the hold; a live run 
     for (const r of [id, live]) rmSync(join(dir, `${r}.session.jsonl`), { force: true });
   }
 });
+
+test('stall: a wait on a stuck run is blocked with the report; a live run waits only until its budget runs out; finished runs pass (megai#1821)', async () => {
+  const s = await load('rpc');
+  const dir = s.mod.DELEGATE_DIR;
+  mkdirSync(dir, { recursive: true });
+  const stuck = `del_gatestuck_${process.pid}`;
+  const live = `del_gatelive_${process.pid}`;
+  const fin = `del_gatefin_${process.pid}`;
+  const now = Date.now();
+  const wait = (runId, timeout) => ({ toolName: 'acp_delegate_wait', input: timeout === undefined ? { runId } : { runId, timeout } });
+  try {
+    writeRun(dir, stuck, [user, { role: 'assistant', content: [call('c1', 'make', 60)] }], 20 * 60_000, now);
+    // bash timeout 60 s: budget 3 min, idle 2 min -> slice ends 1 min + 10 s from now.
+    writeRun(dir, live, [user, { role: 'assistant', content: [call('c1', 'make', 60)] }], 120_000, now);
+    writeRun(dir, fin, [user, { role: 'assistant', content: [call('c1', 'make', 60)] }], 20 * 60_000, now);
+    writeFileSync(join(dir, `${fin}.out`), 'DONE');
+    await delegate(s, stuck, 'running');
+    const ev = wait(stuck);
+    const r = await s.h.tool_call(ev, s.ctx);
+    assert.equal(r.block, true);
+    assert.match(r.reason, new RegExp(`${stuck}\` looks STUCK[\\s\\S]*acp_delegate_cancel[\\s\\S]*agent: "reviewer", resumeFrom: "${stuck}"`));
+    assert.equal(await settle(s), undefined, 'the blocked stuck run no longer holds the turn');
+    const lv = wait(live, 180_000);
+    assert.equal(await s.h.tool_call(lv, s.ctx), undefined);
+    assert.ok(lv.input.timeout > 65_000 && lv.input.timeout <= 70_000, String(lv.input.timeout));
+    const sec = wait(live, 120); // seconds
+    await s.h.tool_call(sec, s.ctx);
+    assert.ok(sec.input.timeout <= 70_000, String(sec.input.timeout));
+    const fv = wait(fin);
+    assert.equal(await s.h.tool_call(fv, s.ctx), undefined, 'a finished run is waited on normally');
+    assert.equal(fv.input.timeout, 180_000);
+    const tui = await load('tui');
+    assert.equal(await tui.h.tool_call(wait(stuck), tui.ctx), undefined, 'tui unchanged');
+  } finally {
+    for (const r of [stuck, live, fin]) for (const ext of ['session.jsonl', 'out']) rmSync(join(dir, `${r}.${ext}`), { force: true });
+  }
+});
