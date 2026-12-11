@@ -1,6 +1,6 @@
 ---
 name: megai-change-review
-description: Independent pre-delivery review of a committed code change — merge risk, change stack reading order, blast radius from external input to sinks, and at most 8 severity-ranked findings that passing tests miss. Use once before delivery only for a change in a risk area (auth, money, secrets, migrations, infra, installers, guards) or over ~400 changed lines; small low-risk changes skip it.
+description: One read-only Pi review before delivery for committed risk-area changes (AGENTS.md) or over ~400 changed non-test lines. Skip routine changes.
 ---
 
 # Change review
@@ -14,7 +14,7 @@ process** that sees only the goal, the diff and the repository.
 - Only for a change in a risk area (auth/permissions, money/payments, secrets/crypto, untrusted-input parsing,
   data/schema migrations, production deploy/infra, installers, guards, acceptance gates) or over about 400 changed
   non-test lines. Run it once, on the final committed candidate, before sync/merge/push.
-- Everything else takes the light path (AGENTS.md Verification): say `review: skipped (light path)`.
+- Otherwise self-review; no separate report.
 
 ## Run
 
@@ -26,11 +26,10 @@ node ~/.pi/agent/skills/megai-change-review/review.mjs --base <remote>/dev --goa
 
 - `--base`: the branch the task started from (`origin/dev`, or the snapshot branch such as `origin/for-ustama`).
 - `--goal-file`: the Brokan task's scope and acceptance criteria (no secrets). Without it the commit messages are the goal.
-- `--model`: default `opencode-go/deepseek-v4.1-flash:high`. Name another model explicitly if you need one, for example a second
-  reviewer from a different model family for a **High** risk change. Never substitute silently.
-- `--fallback-model`: default `openai-codex/gpt-6.2-sol:medium` (the other family). Used once, and named in the output,
-  only when the provider refuses the request (quota, rate limit, missing or rejected key); `off` disables it. Any
-  reviewer failure prints the tail of its stderr.
+- Inherit the Pi session model and thinking level. Outside Pi the reviewer uses Pi's configured defaults.
+  `--model provider/id[:thinking]` overrides them only on request.
+- `--fallback-model` is off. An explicitly requested fallback may run once if the primary is
+  unavailable or rejected (quota, rate limit, key); the output names it.
 - `--packet-only`: build the packet and stop (to inspect what the reviewer will see).
 - `--impact auto|off`: the Go call-graph Impact section (default `auto`; see below).
 
@@ -47,8 +46,7 @@ extensions, MCP servers or project packages reach the reviewer (`--offline --app
 --no-context-files --no-prompt-templates --no-mcp`, tools `read,grep,find,ls`; system prompt ~2k chars instead of ~7k).
 The model must be an exact `provider/id` row in `pi --list-models`, checked with the same isolation.
 Residual risk (accepted): `read` still accepts absolute paths outside the export and can reopen a committed file whose
-secret was redacted in the packet. The reviewer has no write, shell or network tool, and its provider is the one the
-author session (with `bash`) already uses.
+secret was redacted in the packet. The reviewer has no write, shell or network tool, so check the selected provider before explicitly overriding it.
 
 Security context: when the head commit has a `SECURITY_CONTEXT.md` (see the `security-context` skill) at the root
 or in a zone folder that contains a changed file, the packet includes it (up to 3 files, 16k chars, redacted), and
@@ -100,4 +98,4 @@ fixed in `review-core.mjs` so reports are comparable across tasks.
 Real agent mistakes only. When you make or see one this skill should have prevented, add one line here with its
 source task (no source, no line), and delete a line once the skill or tool rules it out.
 
-- The default `opencode-go/deepseek-v4.1-flash` needs a Pi login (opencode-go). When it is missing, write `review: unavailable (model not logged in)` in the note; do not switch to another model silently (megai#1440).
+- A missing Pi login means `review: unavailable (model not logged in)`, not permission to switch providers (megai#1440).

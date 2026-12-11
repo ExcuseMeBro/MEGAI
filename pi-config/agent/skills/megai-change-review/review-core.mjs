@@ -1,7 +1,16 @@
 // Pure helpers for the independent change review. No I/O: unit-tested directly.
 
 export const READ_ONLY_TOOLS = 'read,grep,find,ls';
-export const DEFAULT_MODEL = 'opencode-go/deepseek-v4.1-flash:high';
+// Never fill gaps in a live session with a different provider's defaults.
+export function reviewModel(env, settings = {}) {
+  const session = env.PI_PROVIDER != null || env.PI_MODEL != null;
+  const provider = session ? env.PI_PROVIDER : settings.defaultProvider;
+  const id = session ? env.PI_MODEL : settings.defaultModel;
+  if (!provider || !id) return null;
+  const key = `${provider}/${id}`;
+  const level = session ? env.PI_REASONING_LEVEL : settings.modelThinkingLevels?.[key] ?? settings.defaultThinkingLevel;
+  return level ? `${key}:${level}` : key;
+}
 export const LIMITS = Object.freeze({ total: 120_000, perFile: 20_000, context: 8_000, listed: 40, statLines: 120, packet: 140_000, security: 16_000, securityFiles: 3, checks: 8_000, impact: 8_000 });
 
 export const LAYERS = [

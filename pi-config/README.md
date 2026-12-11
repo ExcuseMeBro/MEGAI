@@ -17,7 +17,19 @@
 | 🧩 Contents | 9 extensions · 25 enabled skills · 5 prompts (4 enabled) · 5 MCP servers · 1 local package |
 | 🌱 History | one commit per snapshot on `pi` |
 
-## 🆕 What changed (snapshot 2026-12-06, speed)
+## Lean runtime
+
+Pi keeps the selected model and thinking level. Per-prompt routing is off unless
+`MEGAI_MODEL_ROUTER=1`; retries are capped at 3. The review CLI inherits Pi's session
+or configured default and only falls back with an explicit `--fallback-model`.
+Keep-going uses local checks unless `MEGAI_KEEP_GOING_JUDGE=provider/id` is set.
+
+`megai-agent-sync` regenerates the shared Claude and Codex instructions from
+`agent/AGENTS.md` and `agent/APPEND_SYSTEM.md`. The Claude tester profile is separate:
+`claude/agents/tester.md` mirrors `~/.claude/agents/tester.md` and inherits the session
+model. The Pi installer does not overwrite Claude profiles.
+
+## What changed (snapshot 2026-12-06, speed)
 
 megai#1790 (with megai#1731). Measured 1–6 Dec: long turns spent 17% of their wall time in the model; the rest went to
 review loops (megai-change-review ran 1,270 times in three days, half of them "High", a fifth with no report), calls

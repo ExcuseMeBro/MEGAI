@@ -1,7 +1,7 @@
 # megai-model-router
 
-Picks the Pi session model for each prompt, so heavy work gets GPT and everything else
-stays on the fast, cheap DeepSeek. Tiers live in `config.json`:
+Off by default: no hooks, `/route` command or fallback. Start Pi with
+`MEGAI_MODEL_ROUTER=1` to opt into per-prompt selection. Tiers live in `config.json`:
 
 | Tier | Model | Gets |
 |---|---|---|
@@ -31,8 +31,8 @@ Rules that keep it from getting in the way:
   changes, expired entries pruned on write). A new session skips a provider whose quota another
   session already hit; a successful answer clears it for everyone. A missing or corrupt file counts as empty.
 - Hard off for the whole process when the model came from the command line
-  (`--model`/`--provider`: Factory workers, reviewers, benchmarks, delegates), with
-  `MEGAI_MODEL_ROUTER=0`, or in a Factory worker; `/route` cannot turn it on there.
+  (`--model`/`--provider`: Factory workers, reviewers, benchmarks, delegates)
+  or in a Factory worker; `/route` cannot turn it on there.
   Soft off for the rest of a session once you pick a model or thinking level yourself, also
   during a pending switch (your pick wins; `/route auto` resumes). One switch at a time. No switch
   happens while Factory is busy, and Factory does not start while the router is switching.

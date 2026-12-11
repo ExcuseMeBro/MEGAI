@@ -53,13 +53,13 @@ echo b >> "$D/a.txt"; git -C "$D" commit -qam change
 # Bounded: a review that does not end within 25 s is killed and fails its check.
 review() {
   rm -f "$T/count" "$T/count.models"; start=$SECONDS
-  (cd "$D" && MEGAI_REVIEW_PI="$T/pi" MEGAI_REVIEW_MINUTE_MS=3000 MEGAI_REVIEW_TICK_MS=250 MEGAI_REVIEW_KILL_GRACE_MS=1500 FAKE_COUNT="$T/count" node "$R" --base base --model fake/reviewer --timeout-min 2 --impact off "$@" > "$T/out" 2>&1) & local pid=$!
+  (cd "$D" && PI_PROVIDER=fake PI_MODEL=reviewer PI_REASONING_LEVEL=high MEGAI_REVIEW_PI="$T/pi" MEGAI_REVIEW_MINUTE_MS=3000 MEGAI_REVIEW_TICK_MS=250 MEGAI_REVIEW_KILL_GRACE_MS=1500 FAKE_COUNT="$T/count" node "$R" --base base --timeout-min 2 --impact off "$@" > "$T/out" 2>&1) & local pid=$!
   ( sleep 25; kill $pid 2>/dev/null ) & local dog=$!
   wait $pid; rc=$?; kill $dog 2>/dev/null; wait $dog 2>/dev/null; took=$((SECONDS-start))
 }
 
 FAKE_MODES=ok,ok review
-[[ $rc == 0 && $(cat "$T/count") == 1 ]] && grep -q 'verdict: ship' "$T/out" && ok "answering reviewer: one attempt, exit 0" || bad "answering reviewer" "rc=$rc $(cat "$T/out")"
+[[ $rc == 0 && $(cat "$T/count") == 1 && $(cat "$T/count.models") == fake/reviewer:high ]] && grep -q 'verdict: ship' "$T/out" && ok "answering reviewer: one attempt, exit 0" || bad "answering reviewer" "rc=$rc $(cat "$T/out")"
 
 FAKE_MODES=hang,ok review
 [[ $rc == 4 && $(cat "$T/count") == 1 && $took -ge 6 && $took -lt 12 ]] && grep -q 'reviewer timed out' "$T/out" && ! grep -q 'fresh attempt' "$T/out" && ok "hung reviewer without sleep: stopped after ${took}s, fails despite its ship report, no retry" || bad "hung reviewer" "rc=$rc took=$took count=$(cat "$T/count") $(cat "$T/out")"
@@ -70,14 +70,17 @@ FAKE_MODES=leave,ok review
 NODE_OPTIONS="--import $T/sleep-jump.mjs" FAKE_MODES=hang,ok review
 [[ $rc == 0 && $(cat "$T/count") == 2 && $took -ge 6 && $took -lt 12 ]] && grep -q 'after the Mac slept 6[0-9] min' "$T/out" && grep -q 'verdict: ship' "$T/out" && ok "hung reviewer after a sleep: retried once, report ok after ${took}s" || bad "slept reviewer" "rc=$rc took=$took count=$(cat "$T/count") $(cat "$T/out")"
 
-FAKE_MODES=quota,ok review --fallback-model fake/other
+FAKE_MODES=quota,ok review --model fake/reviewer --fallback-model fake/other
 [[ $rc == 0 && $(cat "$T/count") == 2 && $(tr '\n' ' ' < "$T/count.models") == "fake/reviewer fake/other " ]] && grep -q 'fake/reviewer unavailable (usage limit reached (weekly)); one attempt with fake/other' "$T/out" && grep -q 'reviewer: fake/other' "$T/out" && ok "provider quota: one attempt on the fallback model, named in the output" || bad "provider quota fallback" "rc=$rc models=$(cat "$T/count.models" 2>/dev/null) $(cat "$T/out")"
 
 FAKE_MODES=quota,quota review --fallback-model off
 [[ $rc == 2 && $(cat "$T/count") == 1 ]] && grep -q 'no fallback model' "$T/out" && grep -q 'reviewer stderr: 429' "$T/out" && ok "provider quota without fallback: exit 2 with the provider's message, no retry" || bad "provider quota no fallback" "rc=$rc $(cat "$T/out")"
 
+FAKE_NO_PRIMARY=1 FAKE_MODES=ok,ok review
+[[ $rc == 2 && ! -s "$T/count" ]] && grep -q 'no listed fallback' "$T/out" && ok "unlisted model: no automatic switch" || bad "implicit fallback" "rc=$rc $(cat "$T/out")"
+
 # 5. primary model not listed (no login) but the fallback is: the fallback reviews, named in the output.
-FAKE_NO_PRIMARY=1 FAKE_MODES=ok,ok review --fallback-model fake/other
+FAKE_NO_PRIMARY=1 FAKE_MODES=ok,ok review --model fake/reviewer --fallback-model fake/other
 [[ $rc == 0 && $(tr '\n' ' ' < "$T/count.models") == "fake/other " ]] && grep -q 'fake/reviewer not available' "$T/out" && ok "unlisted primary: one attempt on the listed fallback" || bad "unlisted primary" "rc=$rc models=$(cat "$T/count.models" 2>/dev/null) $(cat "$T/out")"
 # 6. a stalled git archive during setup ends with exit 4 inside the setup deadline, before any reviewer run.
 mkdir -p "$T/slowbin"; REALGIT=$(command -v git)

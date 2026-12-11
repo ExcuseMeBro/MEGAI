@@ -61,7 +61,7 @@
     "local-packages/pi-agy-acp-0.2.0/index.ts"
   ],
   "retry": {
-    "maxRetries": 8
+    "maxRetries": 3
   },
   "notices": {
     "cacheMisses": true

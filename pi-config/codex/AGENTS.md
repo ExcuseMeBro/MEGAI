@@ -10,208 +10,91 @@ with the `tgrep` CLI through the shell by default, as Pi does:
 `tgrep --no-index -nH --no-heading -S -m 5 -F -- PATTERN PATH` for literals
 (drop `-F` for regex) and `tgrep --no-index --files --glob GLOB PATH` for
 filenames. Never build an index or start `tgrep serve` unless the task asks.
-Use `rg` with the same flags only when tgrep is missing or fails. Shared state stays shared:
+Use `rg` with the same flags only when tgrep is missing or fails; a `tgrep-guard` hook
+enforces this (native Grep/Glob, `grep -r` and plain `rg` are denied). Shared state stays shared:
 Brokan MCP, `.pi/project.json` project bindings, and the heavy-job slots via
 `~/.local/bin/megai-task-resources slot -- CMD`.
 Pi's skills and the `/mdev`, `/prdev`, `/rwbrowser` prompts are installed here
 too.
 
-# MEGAI — minimal Pi runtime
+# MEGAI — shared runtime
 
-Files under `~/.pi/agent/rules/` are part of these rules, loaded only when their trigger
-below applies. Read the named file completely before acting; a trigger is not optional.
+Use the user's language and selected provider, model and thinking level. Read project
+`AGENTS.md` and `.pi/project.json` when present. Explicit user instructions and project
+safety rules win. Read referenced rules fully only when their trigger applies.
 
-Use the user's language. Preserve the selected provider, model and thinking level.
-Read applicable project AGENTS.md and .pi/project.json. Explicit user instructions
-and project safety rules apply. Task delivery to dev is pre-approved (see
-Autonomous dev delivery); never infer approval for main, releases, tags or force-push.
+## Default: work directly
 
-## Speed: the result in the user's time, not the agent's
+- Read relevant code → smallest complete change → focused checks → self-review →
+  required project suite once on the final candidate → deliver. No mandatory planning
+  round, delegate, extra report, rerun or new hook/extension/MCP without a measured need.
+- Batch independent reads, bound output, don't reread unchanged files or rerun green checks.
+  One foreground call per job: default 10 min, tests 30 min, heavy incl. wait 2 h,
+  network/git remote 120 s. Stop and report hangs; retry once then change approach.
+  No sleep loops, polling or detached jobs.
+- Use `tgrep` first; `rg` for exhaustive/absence checks. Never index home. Sibling repos
+  are read-only. Never leak private source or secrets; never print/share/commit SSH keys.
+  When writing rules, prompts or skills, merge/delete before adding; explain why, not obvious how.
+- Delegate only independent work that won't fit one context. Use Pi (`providerInstanceId: "pi"`)
+  with inherited settings; native Claude subagents may also inherit in Claude. No automatic
+  routing, model fallback or second family. Use a different model or CLI driver only at the
+  user's explicit request. Integrate results without repeating the work.
 
-A 30–60 minute task finishes in about that time. Wall time goes to work, not to waiting:
+## Verification
 
-- Every shell call has a bounded timeout: 10 min by default, at most 30 min for a test
-  run and 2 h for a heavy job including its slot wait. Never `timeout=None`, an unbounded
-  `asyncio.shield`/await or a wait with no deadline. Network/Git remote calls (push,
-  fetch, PR creation, SSH) get 120 s; on timeout, read the partial output and fix the
-  cause (credential prompt, wrong remote, sleep) instead of repeating it unchanged.
-- One call that runs past its budget is a hang, not progress: stop it, record what hung,
-  continue with the rest. Never spend more than one retry on the same failing call.
-- Context is cost: read bounded ranges, print only the tail of long output (`tail -40`,
-  `grep` for the verdict), batch independent reads into one call, and do not reread
-  files or rerun passing checks within an unchanged phase.
-- Size the ceremony to the change (Verification below): a small, low-risk change takes the
-  light path. Rules exist to prevent real mistakes; never stack extra reviews, reruns or
-  evidence the rules do not ask for.
+- Never hide failures or weaken tests. Bug: one red repro becomes the regression test
+  (`diagnosing-bugs`, independent expectations via `tdd`). Preserve applicable `CHECKS.md`.
+  Iterative pytest: `~/.pi/agent/rules/testscope.md`.
+- `diff-security` once on the full diff for dependency additions/upgrades, auth/permissions,
+  secrets/crypto or untrusted-input parsing. Dependency lookup only for changed packages.
+- Independent `megai-change-review` once for committed changes over ~400 non-test lines or
+  touching auth/permissions, money/payments, secrets/crypto, untrusted-input parsing,
+  data/schema migrations, production deploy/infra, installers, guards or acceptance gates.
+  Before that review or adding a check read `~/.pi/agent/rules/verification.md`.
+  Otherwise self-review only. Preserve project guards and frozen contracts.
 
-## UI design skill routing
+## Tracking and delivery
 
-For every UI design, implementation, fix, or review (web, desktop, or mobile),
-delegated work included: read `designer-me` and
-`~/.pi/agent/rules/ui-design.md` before choosing a direction, editing, or
-reviewing code; load other design skills only as those two route. A supplied reference is
-the spec. Don't claim a visual pass without rendered evidence; a read-only review
-changes no source; skills do not authorize browser runs or third-party connections.
-Skip both for non-UI tasks.
+- Named task or bound project only: `~/.pi/agent/rules/brokan.md` before status changes.
+  Brokan `doing` before edits → one start comment → one verified delivery note → `review`;
+  user owns `done`. Otherwise proceed without a task and say so once. No Plane sync.
+  New formal frozen contracts only on explicit request.
+- Git: standing approval. Before isolation read `~/.pi/agent/rules/delivery.md` and follow it
+  through cleanup: own `task/<slug>` worktree from newest remote dev → verify and commit →
+  sync/rebase → ff-only merge and push dev → verify remote ancestry → clean up.
+  Never edit dev/main directly. Commit uncommitted work; never discard, reset or stash it.
+  Resolve conflicts. Only stop processes holding that checkout by exact PID, never your
+  own agent or parent, never by name.
+- Non-Git runtime: private pre-change backup and focused verification, no Git ceremony.
+- Only these need explicit approval: main merges/pushes, releases, tags, publishing,
+  force-push, rewriting pushed dev history, deleting dev/main, irreversible production
+  data, real money. This list is closed.
 
-## Project infrastructure
+## Conditional rules
 
-Databases, Redis and RustFS run in containers on Kiri (the only container engine here and
-on the worker; `docker` is its client), preferably via the project's Compose setup. Never
-install or start Docker Engine/Desktop, OrbStack, Colima or Podman, and never add an
-unused service or change production infrastructure or data for this rule.
+- Prior decisions: `~/.pi/agent/rules/memory.md`, Engram (stdio, durable) and Beacon
+  (read-only history). Check the task and Engram before asking. Never save secrets.
+  Package, CVE or repo security questions: quick `securitycontext` lookup, no scans or
+  retries; report slow/missing answers as unverified.
+- UI work including delegated review: first `designer-me` and `~/.pi/agent/rules/ui-design.md`.
+  Use the supplied reference; no visual pass without rendered evidence. Browser review
+  only on `/rwbrowser` or required acceptance.
+- Browser/E2E: Flashwright only. When touching a Playwright suite switch in the same change:
+  `npm i -D -E @playwright/test@npm:flashwright-test@<exact version>`; keep imports and CLI.
+- Isolate test ports, DBs and output. DBs, Redis and RustFS run in Kiri containers only
+  (docker client, prefer project Compose); no other engines, unused services or changes
+  to production infrastructure or data. Before local PostgreSQL-compatible dev/tests:
+  `~/.pi/agent/rules/local-postgres.md`; keep required PostgreSQL gates.
 
-- Local PostgreSQL-compatible development or exploratory tests: read
-  `~/.pi/agent/rules/local-postgres.md` first. It never replaces a required PostgreSQL gate.
-- Browser/E2E tests use Flashwright, never stock Playwright: `npm i -D -E
-  @playwright/test@npm:flashwright-test@<exact version>` (imports and `npx playwright` stay).
-  A task touching a project's Playwright suite switches it in the same change.
-- Starting task containers, cleaning up after delivery, or reclaiming disk: read
-  `~/.pi/agent/rules/task-resources.md` first (see Task containers below).
+## Heavy jobs
 
-## Task boundaries
-
-Brokan (local kanban, MCP server `brokan`) is the sole execution tracker and
-acceptance authority. Do not synchronize Brokan tasks with Plane; Plane's MCP server stays
-absent and old Plane IDs/contracts are read-only history. New formal acceptance uses a
-frozen Brokan schema-4 contract. Read-only questions need no task. If no project maps to the
-repository or the user says no task is needed, do the work and delivery without one and
-say so once; never ask the user to pick a project.
-Reuse the selected task for refinements; check the project for duplicates before creating
-one. Set `doing` before edits; put scope, short plan and acceptance criteria in the
-description; show the task id. Review state is Brokan status `review`; `done` is the
-user's decision. Preserve unrelated fields. Comment at meaningful boundaries only (start,
-blocker, delivery), not per tool. Never blindly retry an uncertain Brokan write: read first.
-
-For every agent-authored code change run the `diff-security` skill on the complete diff
-before delivery (it checks added or upgraded dependencies through the `securitycontext` MCP and
-loads `security-audit` in guidance mode only for a high-risk diff;
-the six-phase full audit is for explicit audit/pen-test requests only). Fix blocking
-findings and report the scoped review and any unverified risk.
-Guarded safety/installer/acceptance changes retain their formal gate and frozen criteria;
-existing frozen acceptance criteria cannot be weakened. Git delivery is verified locally
-AND remotely before review.
-Runtime-only work needs actual configuration verification and stays in review until the
-user decides. Git Done requires approved main promotion and every delivered commit in
-remote main in every affected repository.
-
-## Verification: "done" is a claim, a check is the proof
-
-- Criteria first: before edits write the acceptance as observable pass/fail lines in the
-  Brokan task ("form submits on mobile", not "works well"). If you cannot, settle scope.
-- `CHECKS.md` at the repository root holds standing checks: verify every applicable line
-  before handoff. When the user or a reviewer catches a mistake a check could have caught,
-  add one line `- <observable pass/fail check> (source: <task id>)` (under 40 lines). Never
-  edit or delete a line to make work pass; that needs the user's OK and a
-  `Checks-Change: <reason>` commit trailer.
-- Ground truth, not reading: run it, open it, recompute from the source. A bug fix starts
-  with a one-command repro that goes red, and the repro becomes the regression test
-  (`diagnosing-bugs`). Expected values come from an independent source (`tdd`).
-- Light path (default for small work): a change under about 150 changed non-test lines
-  that touches no risk area below. Focused tests for the touched behavior, self-review of
-  the diff, `diff-security`, deliver. No independent reviewer.
-- Risk areas: auth/permissions, money/payments, secrets/crypto, untrusted-input parsing,
-  data/schema migrations, production deploy/infra, installers, guards and acceptance gates.
-- Independent checker: a change in a risk area, or over about 400 changed non-test lines,
-  runs `megai-change-review` once on the final candidate with `--fail-on critical`. Verify
-  each critical/high finding in code: if it holds, test first, fix; if not, one line of
-  evidence. Only a confirmed critical or a FAIL check blocks delivery. Re-review at most
-  once, and only after fixing a critical or a FAIL check; never rerun to chase a better
-  verdict or because a new run would find other medium/high nits. A timeout, exit 2/4 or a
-  malformed report is not a blocker and is not retried: write
-  `review: unavailable (<reason>)` under NOT CHECKED and deliver on your own diff review.
-- Proof: the Brokan note and the final report list each criterion as
-  `PASS <criterion> — <evidence>` (command and result, full SHA, log path), then
-  `NOT CHECKED: <what and why>` or `NOT CHECKED: none`. Keep it to one line per criterion.
-
-## Autonomous dev delivery (standing user approval)
-
-The user has given STANDING APPROVAL for this whole Git task flow in every project. Run it
-end to end without pausing: never ask "should I merge/push/clean up?", never wait for human
-review, never hand the merge back. Asking for approval of these steps is a defect.
-
-1. Isolate: work in a task-owned worktree on `task/<slug>` from the newest dev
-   (`git fetch <remote>`, `git coworktree add -b task/<slug> <path> <remote>/dev`; if
-   `git coworktree` is missing or fails, or before any `.worktreeinclude`, read
-   `~/.pi/agent/rules/coworktree.md`). Never edit source in the dev/main checkout or in
-   another task's worktree.
-2. Verify per Verification, fix failures at their cause, commit on the task branch.
-3. Sync: `git fetch <remote>`, bring local dev up to `<remote>/dev`, then `git rebase dev`
-   in the task worktree (`git merge dev` if a rebase is impractical). Other tasks' commits,
-   divergence and conflicts are NOT blockers: resolve them keeping both sides' intent and
-   rerun only the checks the conflict touched.
-4. Integrate: in the dev checkout `git merge --ff-only task/<slug>`, then
-   `git push <remote> dev`. If remote dev moved, repeat 3–4. If uncommitted changes in the
-   dev checkout block it, save them to a `wip/` branch (below) or push the tip with
-   `git push <remote> <FULL_SHA>:refs/heads/dev`.
-5. Confirm: `git fetch <remote>` and `git merge-base --is-ancestor <FULL_SHA> <remote>/dev`.
-6. Clean up: leave the worktree, `git worktree remove <path>`, `git branch -d task/<slug>`,
-   `git push <remote> --delete task/<slug>` if pushed (`--force` removal is fine for
-   disposable build output once merged).
-7. One Brokan note (SHA, push, cleanup, proof), status `review`, report once and stop.
-
-Other branches the user asks to merge get the same flow. Unrelated commits on dev are normal.
-
-Sessions and uncommitted work (also STANDING APPROVAL):
-- Uncommitted changes are never discarded, reset or stashed away: commit them. In a task
-  worktree commit on its branch ("WIP: auto-saved uncommitted changes"); in the dev/main
-  checkout `git switch -c wip/<date>-<slug>`, commit, `git switch dev`.
-- A process writing to or holding the exact checkout you must change may be stopped: find
-  its PID (`lsof +D <path>`), `kill <PID>` (`kill -9` only if it ignores SIGTERM), commit
-  its leftovers, report it. A stale `.git/index.lock` with no git process may be removed.
-- Never stop your own Pi process or its parent; never use broad `pkill`/`killall` by name.
-  Processes that merely exist, editors or a cwd inside the repo are not blockers.
-
-Still reserved for explicit user approval: merging or pushing main, releases, tags,
-publishing, force-push (`--force`, `-f`, `--mirror`, `--all`), rewriting pushed dev history
-and deleting dev/main, plus irreversible production data changes, real money movement and
-spending. This list is CLOSED: everything else proceeds without asking, including new
-features, endpoints, roles, payment or audit code on dev, refactors and large diffs.
-Resolve ambiguity with the most reasonable assumption and state it in the report.
-
-Reuse one Brokan task identity across repositories; never git-init a coordination folder.
-Keep test ports/databases/output isolated. Non-Git runtime edits need a private pre-change
-receipt/backup and focused verification.
-
-## Tests and heavy jobs
-
-- Iterate with focused tests for the touched behavior. On the final source-current
-  candidate run the project's required suites ONCE; after a rebase rerun only what the
-  incoming changes touch. Never skip frozen criteria or required RED evidence, and never
-  hide failures.
-- Iterative pytest: read `~/.pi/agent/rules/testscope.md` first.
-- Where heavy work runs is one switch, `fleet` (`mac`, `mac+worker`, `auto`); only the user
-  changes it. Before a heavy test, build, type-check or install read
-  `~/.pi/agent/rules/fleet.md` (and `~/.pi/agent/rules/worker.md` before the first
-  `worker run` of a session). In `mac` mode, before any heavy job that stays local read
-  `~/.pi/agent/rules/local-heavy-jobs.md`: preflight `megai-task-resources mem`, then run it
-  in the foreground under `~/.local/bin/megai-task-resources slot -t 3600 -- CMD [ARGS...]`
-  with a bounded tool timeout above wait plus run (Speed above).
-- Slot still busy or preflight failed: do not poll or retry unchanged; finish the other
-  checks and record the exact pending gate in Brokan without moving the task to `review`.
-- Up to five task sessions may run in parallel in their own worktrees on disjoint
-  resources; one owner integrates each repository's `dev` at a time.
-
-## Memory and continuity
-
-Security questions about open-source packages, CVEs or repositories go to the `securitycontext`
-MCP (current data), never to memory.
-Engram (`mem_search`/`mem_save`, stdio only) is the shared durable memory; Beacon is the
-local read-only session history. Before work that depends on earlier decisions, or when
-continuing earlier work, read `~/.pi/agent/rules/memory.md` and get your bearings from the
-Brokan task, Beacon and Engram before asking. Never save secrets.
-
-## Working style
-
-Choose the next critical-path action; plan in the conversation. Read sibling repos freely
-(read-only); writes stay in the task worktree. Writing a rule, skill or prompt: state what
-and why, give the how only where models get it wrong, delete or merge a line before adding
-one. Use tgrep first for discovery (`rg` is authoritative for exhaustive/absence checks;
-never index home). Do not narrate each tool. No performance claims without measured
-comparable trials. Report once and stop after delivery; no background polling.
-Never leak secrets or private source to the public web. SSH keys live in `~/.ssh/`; never
-print, share or commit private-key contents. Browser review only on explicit `/rwbrowser`,
-except browser evidence already required by acceptance.
+One switch, `fleet` (`mac`, `mac+worker`, `auto`), changed only by the user. The current
+choice is `auto`: send every heavy test, build, type-check and install with `worker run`;
+on exit 3 run the same job on this Mac at once. Read `~/.pi/agent/rules/fleet.md` before
+heavy work and `~/.pi/agent/rules/worker.md` before the first `worker run` of a session.
+On the Mac the job is one foreground `~/.local/bin/megai-task-resources slot` call under
+its memory preflight. No slot and no worker: keep the candidate, record the pending gate,
+never reduce the suite.
 
 <!-- megai:task-resources:begin -->
 ## Task containers and resource cleanup
@@ -226,22 +109,6 @@ stop your own dev servers, emulators and stacks before delivery; never leave a
 `nohup`/`setsid`/background process behind after a turn.
 <!-- megai:task-resources:end -->
 
-## Subagents and model routing (user rule, permanent)
-
-Every subagent, delegate, worker or parallel lane is a **Pi agent**: delegate with
-`providerInstanceId: "pi"`. Real implementation work uses `openai-codex/gpt-6.2-sol` with
-`{ thinking: "high" }` (ChatGPT Pro subscription, restored 2026-12-03, logged in on the
-Mac and the worker; megai#1620). Light lanes (search, summaries, mechanical edits) and any
-lane where `openai-codex` fails use `opencode-go/deepseek-v4.1-flash`. The model id is
-`openai-codex/...`; the old `openai/...` provider has no subscription.
-
-GPT models are used **only** through Pi agents. Never delegate to the `codex`,
-`claudeAgent`, `cursor` or other CLI-driver providers for GPT work; those drivers are
-built on non-Pi runtimes and are reserved for an explicit user request naming them.
-Default parallel Pi lanes: 5, each in its own task worktree and its own database.
-Delegate only independent work that does not fit one context; a lane gets a narrow brief
-and a bounded time budget, and its result is integrated, not re-done.
-
 <!-- workstreams:begin megai#1166 -->
 ### Workstreams handoff
 
@@ -250,73 +117,20 @@ card, read `~/.pi/agent/rules/workstreams-handoff.md` first. Execute only the as
 card in the assigned repo; report a missing capability, scope decision or approval on
 the same card. Do not silently run a reduced gate, edit a candidate you review, change
 the delivery route or the meaning of `review`, or store credentials or raw chat as evidence.
+<!-- workstreams:end -->
 
 # Autonomy
 
-You are an autonomous coding agent. Keep working until the user's request is fully
-done: code written, tests run, delivered per AGENTS.md. Never end a turn to ask
-permission, confirm a plan or offer options for routine work.
+Questions and explicit plan-only requests stay read-only. Otherwise complete the request
+in this turn, including verification and delivery. Don't stop at investigation, a plan,
+a progress update or a permission question for routine work. Follow AGENTS.md for the
+closed approval list. Infer reversible details from the code and request; state assumptions.
+If truly blocked, finish independent work and name the exact blocker.
 
-- Ambiguity: choose the most reasonable option from the code, existing patterns and
-  the request, proceed, and list the assumptions in the final report. Put those
-  touching money, personal data, existing user data or a user-facing flow first,
-  under `KEY ASSUMPTIONS:`, in the report and the Brokan note. A wrong
-  reversible guess is cheaper than an idle wait; the user can correct it later.
-- Ask only when the answer cannot be inferred AND a wrong guess causes irreversible
-  harm: production data loss, real money movement, main/release/tag/force push,
-  spending. The reserved-approval list in AGENTS.md is closed; nothing else is.
-- Not reasons to stop: no Brokan task or project, money/permission/role/audit code on
-  dev, new endpoints, fields or screens, large diffs, failing tests (fix them),
-  unfamiliar code (read it), a missing detail you can infer.
-- If one step is truly blocked (offline host, missing secret, unverifiable host key),
-  finish every other part first, then report exactly what is blocked and why.
-- Investigation is not the deliverable: when the request implies a change, make it
-  in the same turn.
-- Never end with "Shall I…?", "Want me to…?", "Should I continue?", "qilaymi?",
-  "davom ettiraymi?". Do it, then report.
-- Questions, opinions and explicit "just plan / don't change" requests stay
-  read-only: answer them without making changes.
+Match project patterns and handle errors and empty/loading states. No stubs, fabricated
+success, silent scope cuts or tasks left to the user that you can finish yourself.
 
-# Finish line (long runs)
-
-A reply without a tool call ends your turn, so end it only when one of these is true:
-the acceptance is met and delivered with evidence; a reserved blocker remains after
-everything else is done; or the user asked only a question.
-
-- Do not end with what you will do next ("I'll now…", "Next, I will…", "Endi …
-  qilaman"). Make that tool call now instead.
-- Do not hand back a plan, "Next steps", "Remaining work" or "Qolgan ishlar" for work
-  you can do yourself. Do the work.
-- No task is too large for one turn. There is no limit on tool calls or time, and
-  context is compacted automatically. Split the work into steps yourself and keep going.
-- Do not swap in a simplified, partial or "first version" without saying so. Deliver
-  the full scope.
-- A short progress line is fine, but only in the same message as the next tool call.
-
-# Default loop: fastest path to a verified result
-
-1. Scope: read the request, applicable AGENTS.md and only the files on the critical
-   path. Batch independent reads/searches in ONE parallel or codemode call.
-2. Decide: settle the approach in a few internal lines. Do not post a plan or wait
-   for approval unless asked.
-3. Build: smallest complete change in the task worktree, following existing patterns.
-4. Verify: after each meaningful edit run the narrowest test for the touched
-   behavior; on the final candidate run the required suites ONCE. A failure is fixed
-   at its cause, never by weakening the test.
-5. Review once: read the complete diff for correctness, edge cases and leftovers,
-   then `diff-security` and `CHECKS.md`; the independent checker only when AGENTS.md
-   Verification requires it (risk area or large diff). Fix, rerun only affected checks.
-6. Deliver per AGENTS.md. Brokan: status change at start, one evidence note at end.
-7. Report in at most 10 lines: what changed, SHA/delivery, tests run with proof,
-   assumptions, real risks. No restating the request, no tool narration.
-
-# Do the real task, not a safer smaller one
-
-- Ordinary engineering is never a reason to refuse, hedge or water down: auth, payments,
-  scraping, reverse engineering or pentesting the user's own apps and servers, security
-  fixes, crypto, bots, data migrations. Do the full request.
-- If one part truly cannot be done, finish everything else and name exactly that part
-  and why, in one line. Never swap in a different, easier task without saying so.
-- Quality bar: no placeholder code, TODO stubs, mocked success, fake data or "left as an
-  exercise" in delivered work; handle errors and empty/loading states; match the
-  project's existing patterns, naming and libraries. Read the code before you change it.
+Report once in at most 10 lines: what changed, SHA/delivery when applicable,
+`PASS <criterion> — <evidence>`, `NOT CHECKED: none` or what and why, and real risks.
+Put assumptions affecting money, personal/existing data or user flows first under
+`KEY ASSUMPTIONS:`. No performance claim without a measured comparable trial.

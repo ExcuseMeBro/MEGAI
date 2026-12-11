@@ -12,11 +12,11 @@ import { chmodSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync,
 import { homedir, tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { DEFAULT_MODEL, LIMITS, READ_ONLY_TOOLS, REVIEWER_SYSTEM, atLeast, awakeClock, buildPacket, goChanges, modelListed, parseReport, redact, providerUnavailable, retryAfterSleep, securityContextsFor, validModel, validRef } from './review-core.mjs';
+import { reviewModel, LIMITS, READ_ONLY_TOOLS, REVIEWER_SYSTEM, atLeast, awakeClock, buildPacket, goChanges, modelListed, parseReport, redact, providerUnavailable, retryAfterSleep, securityContextsFor, validModel, validRef } from './review-core.mjs';
 
 const fail = msg => { console.error(`review: ${msg}`); process.exit(2); };
 const args = process.argv.slice(2);
-const opt = { base: null, model: DEFAULT_MODEL, goalFile: null, failOn: null, packetOnly: false, timeoutMin: 15, impact: 'auto', fallbackModel: 'openai-codex/gpt-6.2-sol:medium' };
+const opt = { base: null, model: null, goalFile: null, failOn: null, packetOnly: false, timeoutMin: 15, impact: 'auto', fallbackModel: 'off' };
 for (let i = 0; i < args.length; i++) {
   const a = args[i], v = () => args[++i] ?? fail(`${a} needs a value`);
   if (a === '--base') opt.base = v();
@@ -29,7 +29,17 @@ for (let i = 0; i < args.length; i++) {
   else if (a === '--fallback-model') opt.fallbackModel = v();
   else fail(`unknown argument ${a}`);
 }
-if (!validModel(opt.model)) fail('invalid --model (use provider/id or provider/id:thinking)');
+if (opt.model === null && !opt.packetOnly) {
+  let settings;
+  if (process.env.PI_PROVIDER == null && process.env.PI_MODEL == null) {
+    const dir = process.env.PI_CODING_AGENT_DIR || join(homedir(), '.pi', 'agent');
+    try { settings = JSON.parse(readFileSync(join(dir, 'settings.json'), 'utf8')); }
+    catch { fail('cannot read Pi defaults; pass --model provider/id[:thinking]'); }
+  }
+  opt.model = reviewModel(process.env, settings ?? {});
+  if (!opt.model) fail('no Pi model selected; pass --model provider/id[:thinking]');
+}
+if (opt.model !== null && !validModel(opt.model)) fail('invalid --model (use provider/id or provider/id:thinking)');
 if (opt.fallbackModel !== 'off' && !validModel(opt.fallbackModel)) fail('invalid --fallback-model (provider/id[:thinking] or off)');
 if (opt.failOn && !['low', 'medium', 'high', 'critical'].includes(opt.failOn)) fail('invalid --fail-on');
 if (!(opt.timeoutMin >= 1 && opt.timeoutMin <= 60)) fail('--timeout-min must be 1..60');
@@ -220,8 +230,7 @@ while (retryAfterSleep({ ...run, attempt })) {
   attempt += 1;
   run = await runReviewer(model);
 }
-// A provider that refuses the request (quota, rate limit, key) gives no review; the other model family gets one
-// attempt, named in the output (megai#1790: the weekly OpenCode Go quota ran out and 100+ reviews failed silently).
+// Only a caller-named fallback may receive the packet after a provider refusal.
 const unavailable = run.timedOut ? null : providerUnavailable(run.code, run.err);
 if (unavailable) {
   const fallback = opt.fallbackModel !== 'off' && opt.fallbackModel !== model && listed(opt.fallbackModel) ? opt.fallbackModel : null;

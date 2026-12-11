@@ -7,8 +7,8 @@ import { classify, createFileStore, createHealth, streamErrorStatus, retryAfterF
 
 // megai-model-router: picks the session model per prompt (see README.md).
 // Hard off for the whole process when the model came from the command line
-// (--model/--provider: Factory workers, reviewers, benchmarks, delegates), with
-// MEGAI_MODEL_ROUTER=0, or in a Factory preparation worker; /route cannot turn it on
+// (--model/--provider: Factory workers, reviewers, benchmarks, delegates)
+// or in a Factory preparation worker; /route cannot turn it on
 // there. Soft off after the user picks a model or thinking level (/route auto resumes).
 // Factory and the router exclude each other: the router never switches while Factory
 // is busy, and Factory waits for a router switch in flight before it starts.
@@ -33,7 +33,6 @@ function loadConfig() {
 }
 
 function hardOff(): string | null {
-  if (['0', 'off', 'false'].includes(String(process.env.MEGAI_MODEL_ROUTER ?? '').toLowerCase())) return 'MEGAI_MODEL_ROUTER=0';
   if (process.env.MEGAI_FACTORY_PREP_WORKER === '1') return 'Factory worker';
   const args = process.argv.slice(2);
   if (args.some(a => /^--(?:model|models|provider)(?:=|$)/.test(a))) {
@@ -98,6 +97,7 @@ function log(entry: Record<string, unknown>) {
 }
 
 export default function (pi: ExtensionAPI) {
+  if (process.env.MEGAI_MODEL_ROUTER !== '1') return;
   const config = loadConfig();
   // Provider cooldowns shared by all sessions (provider -> until only); MEGAI_ROUTER_STATE_DIR moves it for tests.
   const stateDir = process.env.MEGAI_ROUTER_STATE_DIR || join(AGENT, 'state');

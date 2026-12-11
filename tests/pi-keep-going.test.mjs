@@ -129,7 +129,7 @@ test('decide: bounded budget, repeat and no-progress stops, Factory segments', (
 const root = piPackageRoot();
 const native = { timeout: 60000 };
 
-async function session(t, respond, judge = () => '{"verdict":"done","missing":""}') {
+async function session(t, respond, judge) {
   const { createAgentSession, DefaultResourceLoader, ModelRuntime, SessionManager, SettingsManager } =
     await import(pathToFileURL(join(root, 'dist/index.js')));
   const { fauxProvider, fauxAssistantMessage, InMemoryCredentialStore } =
@@ -149,6 +149,13 @@ async function session(t, respond, judge = () => '{"verdict":"done","missing":""
     modelsPath: null, modelsStorePath: join(base, 'models-cache.json'), refreshOnCreate: false });
   const faux = fauxProvider({ models: [{ id: 'fixture', reasoning: true }, { id: 'gpt-6-luna', reasoning: true }] });
   modelRuntime.registerNativeProvider(faux.provider);
+  const priorJudge = process.env.MEGAI_KEEP_GOING_JUDGE;
+  if (judge) process.env.MEGAI_KEEP_GOING_JUDGE = `${faux.getModel().provider}/gpt-6-luna`;
+  else delete process.env.MEGAI_KEEP_GOING_JUDGE;
+  t.after(() => {
+    if (priorJudge === undefined) delete process.env.MEGAI_KEEP_GOING_JUDGE;
+    else process.env.MEGAI_KEEP_GOING_JUDGE = priorJudge;
+  });
   const { session: s } = await createAgentSession({ cwd, agentDir, resourceLoader, settingsManager, modelRuntime,
     model: faux.getModel(), thinkingLevel: 'low', sessionManager: SessionManager.inMemory(cwd), noTools: 'all' });
   await s.bindExtensions({ mode: 'rpc', uiContext: { notify: () => {}, setStatus: () => {} },
@@ -187,13 +194,16 @@ test('native Pi: a model that keeps asking stops after the no-progress guard', n
 });
 
 test('native Pi: a finished report and a question prompt get no nudge', native, async (t) => {
-  const { s, calls } = await session(t, (n) => (n === 1 ? 'Delivered abc1234 to origin/dev; tests pass.' : 'Shall I explain more?'));
+  const { s, calls, judged } = await session(t, (n) => (n === 1 ? 'Delivered abc1234 to origin/dev; tests pass.' : 'Shall I explain more?'));
   await s.prompt('Fix the typo in the footer');
   await s.prompt('Why did the build fail?');
+  assert.equal(judged.length, 0);
   assert.equal(calls.length, 2);
 });
 
-test('judge: input is bounded, verdicts parse strictly, model stays on the session provider', () => {
+const judgeEnv = { MEGAI_KEEP_GOING_JUDGE: 'openai/gpt-6-luna' };
+
+test('judge: bounded input, strict verdicts and explicit model only', () => {
   const input = buildJudgeInput({ request: 'Add export', reply: 'x'.repeat(9000), edited: true,
     calls: Array.from({ length: 50 }, (_, i) => ({ name: 'bash', arguments: { command: `step ${i} ` + 'y'.repeat(500) } })) });
   assert.ok(input.length < 16000);
@@ -204,12 +214,12 @@ test('judge: input is bounded, verdicts parse strictly, model stays on the sessi
   assert.equal(parseVerdict('not json'), null);
   const models = { 'openai/gpt-6-luna': { provider: 'openai', id: 'gpt-6-luna' }, 'opencode-go/claude-haiku-5-5': { provider: 'opencode-go', id: 'claude-haiku-5-5' } };
   const registry = { find: (p, id) => models[`${p}/${id}`], hasConfiguredAuth: () => true };
-  assert.equal(pickJudge(registry, { provider: 'openai', id: 'gpt-6.1-sol' }, {}).id, 'gpt-6-luna');
+  assert.equal(pickJudge(registry, gpt, {}), undefined, 'no implicit judge on the same provider');
   assert.equal(pickJudge(registry, { provider: 'antigravity', id: 'x' }, {}), undefined, 'no cross-provider default');
   assert.equal(pickJudge(registry, { provider: 'openai', id: 'x' }, { MEGAI_KEEP_GOING_JUDGE: 'off' }), undefined);
   assert.equal(pickJudge(registry, { provider: 'openai', id: 'x' }, { MEGAI_KEEP_GOING_JUDGE: 'opencode-go/claude-haiku-5-5' }).provider, 'opencode-go');
   const noAuth = { ...registry, hasConfiguredAuth: () => false };
-  assert.equal(pickJudge(noAuth, { provider: 'openai', id: 'x' }, {}).id, 'gpt-6-luna', 'session provider is already authenticated');
+  assert.equal(pickJudge(noAuth, { provider: 'openai', id: 'x' }, judgeEnv).id, 'gpt-6-luna', 'session provider is already authenticated');
   assert.equal(pickJudge(noAuth, { provider: 'openai', id: 'x' }, { MEGAI_KEEP_GOING_JUDGE: 'opencode-go/claude-haiku-5-5' }), undefined);
 });
 
@@ -225,7 +235,7 @@ test('judge: files written through shell tools are not reported as "no edits" (m
   const ctx = { model: gpt, modelRegistry: registry };
   const judged = async (name, args) => {
     input = null;
-    await decideWithJudge(settle([user('Create fizzbuzz.py'), { ...tool(name), content: [{ type: 'toolCall', id: 'c1', name, arguments: args }] }, said('DONE')]), ctx, {});
+    await decideWithJudge(settle([user('Create fizzbuzz.py'), { ...tool(name), content: [{ type: 'toolCall', id: 'c1', name, arguments: args }] }, said('DONE')]), ctx, judgeEnv);
     assert.notEqual(input, null, `judge not asked for ${JSON.stringify(args)}`);
     return input;
   };
@@ -287,7 +297,7 @@ test('judge: skipped for regex hits, reserved blockers, Factory markers and ques
   const registry = { find: () => ({ provider: 'openai', id: 'gpt-6-luna' }), hasConfiguredAuth: () => true,
     streamSimple: () => { asked++; return { result: async () => ({ stopReason: 'stop', content: [{ type: 'text', text: '{"verdict":"continue","missing":"wire the CLI"}' }] }) }; } };
   const ctx = { model: gpt, modelRegistry: registry };
-  const run = (final, prompt = 'Build the export') => decideWithJudge(settle([user(prompt), tool('edit'), said(final)]), ctx, {});
+  const run = (final, prompt = 'Build the export') => decideWithJudge(settle([user(prompt), tool('edit'), said(final)]), ctx, judgeEnv);
   assert.equal((await run('I will now run the tests.')).reason, 'announce');
   assert.equal(asked, 0);
   assert.equal(await run('Need the Stripe API key from you to finish.'), null);
@@ -297,7 +307,7 @@ test('judge: skipped for regex hits, reserved blockers, Factory markers and ques
   assert.deepEqual(await run('Exporter added.'), { reason: 'judge', round: 1, max: 3, missing: 'wire the CLI' });
   assert.equal(asked, 1);
   const failing = { ...ctx, modelRegistry: { ...registry, streamSimple: () => ({ result: async () => { throw new Error('offline'); } }) } };
-  assert.equal(await decideWithJudge(settle([user('Build it'), tool('edit'), said('Exporter added.')]), failing, {}), null);
+  assert.equal(await decideWithJudge(settle([user('Build it'), tool('edit'), said('Exporter added.')]), failing, judgeEnv), null);
 });
 
 test('native Pi: the judge continues an unfinished run and names the missing item', native, async (t) => {

@@ -1,9 +1,4 @@
-// Independent completion check for megai-keep-going. A cheap model on the session's
-// own provider reads the request, the final reply and a compact list of tool calls
-// and says whether the run is done. The transcript never goes to another provider
-// unless MEGAI_KEEP_GOING_JUDGE names one explicitly. Every failure means "no verdict".
-
-export const DEFAULT_JUDGES = ['gpt-6-luna', 'gpt-5.6-luna', 'gpt-5-nano', 'claude-haiku-5-5'];
+// Optional completion check. Only an explicit provider/id may receive the excerpt.
 const LIMIT = { request: 4000, reply: 4000, call: 160, calls: 40, missing: 300 };
 export const JUDGE_TIMEOUT_MS = 20_000;
 
@@ -55,28 +50,14 @@ export function parseVerdict(text) {
   return { verdict: value.verdict, missing };
 }
 
-/**
- * Choose the judge model. MEGAI_KEEP_GOING_JUDGE=off disables, =provider/id picks one
- * explicitly; by default the first cheap model on the session's provider with auth.
- */
 export function pickJudge(registry, sessionModel, env = process.env) {
   const setting = String(env.MEGAI_KEEP_GOING_JUDGE ?? '').trim();
-  if (/^(?:0|off|false|none)$/i.test(setting)) return undefined;
-  // The session's own provider already authenticates the running session.
-  const usable = (m) => m && (m.provider === sessionModel?.provider || typeof registry.hasConfiguredAuth !== 'function' || registry.hasConfiguredAuth(m));
-  if (setting) {
-    const slash = setting.indexOf('/');
-    if (slash < 1) return undefined;
-    const model = registry.find(setting.slice(0, slash), setting.slice(slash + 1));
-    return usable(model) ? model : undefined;
-  }
-  const provider = sessionModel?.provider;
-  if (!provider) return undefined;
-  for (const id of DEFAULT_JUDGES) {
-    const model = registry.find(provider, id);
-    if (usable(model)) return model;
-  }
-  return undefined;
+  const slash = setting.indexOf('/');
+  if (slash < 1 || slash === setting.length - 1) return undefined;
+  const model = registry.find(setting.slice(0, slash), setting.slice(slash + 1));
+  if (!model) return undefined;
+  if (model.provider !== sessionModel?.provider && !registry.hasConfiguredAuth?.(model)) return undefined;
+  return model;
 }
 
 /** Ask the judge; resolves to a verdict or null, never rejects. */

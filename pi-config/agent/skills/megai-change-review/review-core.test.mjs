@@ -1,7 +1,17 @@
 // node --test review-core.test.mjs — the pure parts of the Impact wiring.
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { LIMITS, SLEEP_GAP_MS, awakeClock, buildPacket, goChanges, providerUnavailable, retryAfterSleep } from './review-core.mjs';
+import { LIMITS, SLEEP_GAP_MS, awakeClock, buildPacket, goChanges, reviewModel, providerUnavailable, retryAfterSleep } from './review-core.mjs';
+
+test('review inherits the Pi session, never another provider or a standalone thinking override', () => {
+  const settings = { defaultProvider: 'local', defaultModel: 'two', defaultThinkingLevel: 'high', modelThinkingLevels: { 'local/two': 'low' } };
+  assert.equal(reviewModel({ PI_PROVIDER: 'session', PI_MODEL: 'one', PI_REASONING_LEVEL: 'off' }, settings), 'session/one:off');
+  assert.equal(reviewModel({ PI_PROVIDER: 'session', PI_MODEL: 'one' }, settings), 'session/one');
+  assert.equal(reviewModel({ PI_MODEL: 'one' }, settings), null);
+  assert.equal(reviewModel({}, settings), 'local/two:low');
+  assert.equal(reviewModel({}, { ...settings, defaultModel: 'three' }), 'local/three:high');
+  assert.equal(reviewModel({}, {}), null);
+});
 
 const hdr = (f, from = `a/${f}`, to = `b/${f}`) => `diff --git a/${f} b/${f}\n--- ${from}\n+++ ${to}\n`;
 
