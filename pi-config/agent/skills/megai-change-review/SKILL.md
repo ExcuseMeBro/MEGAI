@@ -26,8 +26,9 @@ node ~/.pi/agent/skills/megai-change-review/review.mjs --base <remote>/dev --goa
 
 - `--base`: the branch the task started from (`origin/dev`, or the snapshot branch such as `origin/for-ustama`).
 - `--goal-file`: the Brokan task's scope and acceptance criteria (no secrets). Without it the commit messages are the goal.
-- Inherit the Pi session model and thinking level. Outside Pi the reviewer uses Pi's configured defaults.
-  `--model provider/id[:thinking]` overrides them only on request.
+- Inherit the Pi session model and thinking level. Outside Pi pass the known session model
+  via `--model provider/id[:thinking]`. If unknown, report unavailable rather than guessing.
+  Use a different model only on explicit request.
 - `--fallback-model` is off. An explicitly requested fallback may run once if the primary is
   unavailable or rejected (quota, rate limit, key); the output names it.
 - `--packet-only`: build the packet and stop (to inspect what the reviewer will see).

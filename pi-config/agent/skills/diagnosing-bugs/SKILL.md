@@ -139,5 +139,5 @@ Required before saying "fixed":
 - [ ] The commit message names the hypothesis that turned out correct.
 - [ ] If the user or a reviewer had to catch this, add one `CHECKS.md` line for it.
 
-Then the normal MEGAI flow: full required suites, `diff-security`, `megai-change-review`, delivery.
+Then run required suites, review per AGENTS.md verification triggers and deliver.
 The proof line for the bug is `PASS <symptom> — <repro command>: red before (<evidence>), green after (<evidence>)`.

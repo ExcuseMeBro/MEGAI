@@ -24,4 +24,5 @@
 - `megai-agent-sync --check` reports 0 changes with every Claude home (`~/.claude`, `~/.claude-<N>`) holding the test-guard and action-boundary hooks and `BASH_MAX_TIMEOUT_MS` (source: megai#1796)
 - `python3 -m unittest tests.megai_notify` and `node --test tests/pi-notify.test.mjs` pass: a turn under the threshold stays silent, a notify hook prints nothing and exits 0 (source: megai#1796)
 - `python3 -m unittest tests.megai_notify` and `node --test tests/pi-notify.test.mjs` pass: a Pi or Codex turn ending with a question sends a "needs you" notification at any length (source: megai#1796)
+- `bash pi-config/agent/skills/megai-change-review/test-sleep.sh` launches no reviewer without a session or explicit model, even with a repository-local settings file, and never auto-selects an available fallback (source: megai#2121)
 - `megai-notify test` prints `telegram: sent` on a Python without a CA store: the send falls back to curl with the token on stdin (source: megai#1796)

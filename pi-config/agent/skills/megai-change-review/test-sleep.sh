@@ -24,7 +24,7 @@ bad() { echo "FAIL $1 :: $2"; failn=$((failn+1)); }
 
 cat > "$T/pi" <<'PI'
 #!/bin/bash
-for a in "$@"; do [[ $a == --list-models ]] && { printf 'provider model\n'; [[ -n ${FAKE_NO_PRIMARY:-} ]] || echo 'fake reviewer'; echo 'fake other'; exit 0; }; done
+for a in "$@"; do [[ $a == --list-models ]] && { printf 'provider model\n'; [[ -n ${FAKE_NO_PRIMARY:-} ]] || echo 'fake reviewer'; echo 'fake other'; echo 'fake vendor/sub'; echo 'openai-codex gpt-6.2-sol'; exit 0; }; done
 n=$(( $(cat "$FAKE_COUNT" 2>/dev/null || echo 0) + 1 )); echo $n > "$FAKE_COUNT"
 prev=; for a in "$@"; do [[ $prev == --model ]] && echo "$a" >> "$FAKE_COUNT.models"; prev=$a; done
 mode=${FAKE_MODES%%,*}; [[ $n -ge 2 ]] && mode=${FAKE_MODES##*,}
@@ -53,10 +53,20 @@ echo b >> "$D/a.txt"; git -C "$D" commit -qam change
 # Bounded: a review that does not end within 25 s is killed and fails its check.
 review() {
   rm -f "$T/count" "$T/count.models"; start=$SECONDS
-  (cd "$D" && PI_PROVIDER=fake PI_MODEL=reviewer PI_REASONING_LEVEL=high MEGAI_REVIEW_PI="$T/pi" MEGAI_REVIEW_MINUTE_MS=3000 MEGAI_REVIEW_TICK_MS=250 MEGAI_REVIEW_KILL_GRACE_MS=1500 FAKE_COUNT="$T/count" node "$R" --base base --timeout-min 2 --impact off "$@" > "$T/out" 2>&1) & local pid=$!
+  (cd "$D" || exit 1
+   if [[ -n ${NO_SESSION:-} ]]; then unset PI_PROVIDER PI_MODEL PI_REASONING_LEVEL
+   else export PI_PROVIDER=fake PI_MODEL="${TEST_MODEL:-reviewer}" PI_REASONING_LEVEL=high; fi
+   MEGAI_REVIEW_PI="$T/pi" MEGAI_REVIEW_MINUTE_MS=3000 MEGAI_REVIEW_TICK_MS=250 MEGAI_REVIEW_KILL_GRACE_MS=1500 FAKE_COUNT="$T/count" node "$R" --base base --timeout-min 2 --impact off "$@" > "$T/out" 2>&1) & local pid=$!
   ( sleep 25; kill $pid 2>/dev/null ) & local dog=$!
   wait $pid; rc=$?; kill $dog 2>/dev/null; wait $dog 2>/dev/null; took=$((SECONDS-start))
 }
+
+mkdir -p "$D/~/custom-pi"
+echo '{"defaultProvider":"fake","defaultModel":"other"}' > "$D/~/custom-pi/settings.json"
+NO_SESSION=1 PI_CODING_AGENT_DIR='~/custom-pi' FAKE_MODES=ok review
+[[ $rc == 2 && ! -s "$T/count" ]] && grep -q 'pass --model' "$T/out" && ok "no session: never use repository or Pi defaults" || bad "unknown session" "rc=$rc $(cat "$T/out")"
+TEST_MODEL=vendor/sub FAKE_MODES=ok review
+[[ $rc == 0 && $(cat "$T/count.models") == fake/vendor/sub:high ]] && ok "namespaced model inherited" || bad "namespaced model" "rc=$rc $(cat "$T/out")"
 
 FAKE_MODES=ok,ok review
 [[ $rc == 0 && $(cat "$T/count") == 1 && $(cat "$T/count.models") == fake/reviewer:high ]] && grep -q 'verdict: ship' "$T/out" && ok "answering reviewer: one attempt, exit 0" || bad "answering reviewer" "rc=$rc $(cat "$T/out")"
@@ -73,7 +83,7 @@ NODE_OPTIONS="--import $T/sleep-jump.mjs" FAKE_MODES=hang,ok review
 FAKE_MODES=quota,ok review --model fake/reviewer --fallback-model fake/other
 [[ $rc == 0 && $(cat "$T/count") == 2 && $(tr '\n' ' ' < "$T/count.models") == "fake/reviewer fake/other " ]] && grep -q 'fake/reviewer unavailable (usage limit reached (weekly)); one attempt with fake/other' "$T/out" && grep -q 'reviewer: fake/other' "$T/out" && ok "provider quota: one attempt on the fallback model, named in the output" || bad "provider quota fallback" "rc=$rc models=$(cat "$T/count.models" 2>/dev/null) $(cat "$T/out")"
 
-FAKE_MODES=quota,quota review --fallback-model off
+FAKE_MODES=quota,quota review
 [[ $rc == 2 && $(cat "$T/count") == 1 ]] && grep -q 'no fallback model' "$T/out" && grep -q 'reviewer stderr: 429' "$T/out" && ok "provider quota without fallback: exit 2 with the provider's message, no retry" || bad "provider quota no fallback" "rc=$rc $(cat "$T/out")"
 
 FAKE_NO_PRIMARY=1 FAKE_MODES=ok,ok review

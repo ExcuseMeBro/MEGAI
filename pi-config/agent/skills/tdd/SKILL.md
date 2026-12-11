@@ -57,7 +57,7 @@ Ask yourself: "What's the public interface, and which seams catch the failures t
 - **Red before green.** Write the failing test, run it, keep the failing output as evidence, then write
   only enough code to pass it. No speculative features.
 - **One slice at a time.** One seam, one test, one minimal implementation per cycle.
-- **Refactoring is not part of the loop.** It belongs to the review stage (self-review of the diff and
-  `megai-change-review`), with the tests staying green throughout.
+- **Refactoring is not part of the loop.** Refactor during review per AGENTS.md,
+  keeping tests green throughout.
 - **Bug fixes** start from a red repro: use the `diagnosing-bugs` skill, whose regression test is the
   first slice here.

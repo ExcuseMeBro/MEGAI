@@ -39,7 +39,8 @@ safety rules win. Read referenced rules fully only when their trigger applies.
 - Named task or bound project only: `~/.pi/agent/rules/brokan.md` before status changes.
   Brokan `doing` before edits → one start comment → one verified delivery note → `review`;
   user owns `done`. Otherwise proceed without a task and say so once. No Plane sync.
-  New formal frozen contracts only on explicit request.
+  Use frozen contracts for guarded safety, installer or acceptance changes, existing
+  contracts, required project gates or explicit requests. Skip them for routine work.
 - Git: standing approval. Before isolation read `~/.pi/agent/rules/delivery.md` and follow it
   through cleanup: own `task/<slug>` worktree from newest remote dev → verify and commit →
   sync/rebase → ff-only merge and push dev → verify remote ancestry → clean up.

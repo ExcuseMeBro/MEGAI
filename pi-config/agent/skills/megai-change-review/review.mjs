@@ -12,7 +12,7 @@ import { chmodSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync,
 import { homedir, tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { reviewModel, LIMITS, READ_ONLY_TOOLS, REVIEWER_SYSTEM, atLeast, awakeClock, buildPacket, goChanges, modelListed, parseReport, redact, providerUnavailable, retryAfterSleep, securityContextsFor, validModel, validRef } from './review-core.mjs';
+import { reviewModel, LIMITS, READ_ONLY_TOOLS, REVIEWER_SYSTEM, atLeast, awakeClock, buildPacket, goChanges, modelId, modelListed, parseReport, redact, providerUnavailable, retryAfterSleep, securityContextsFor, validModel, validRef } from './review-core.mjs';
 
 const fail = msg => { console.error(`review: ${msg}`); process.exit(2); };
 const args = process.argv.slice(2);
@@ -30,13 +30,7 @@ for (let i = 0; i < args.length; i++) {
   else fail(`unknown argument ${a}`);
 }
 if (opt.model === null && !opt.packetOnly) {
-  let settings;
-  if (process.env.PI_PROVIDER == null && process.env.PI_MODEL == null) {
-    const dir = process.env.PI_CODING_AGENT_DIR || join(homedir(), '.pi', 'agent');
-    try { settings = JSON.parse(readFileSync(join(dir, 'settings.json'), 'utf8')); }
-    catch { fail('cannot read Pi defaults; pass --model provider/id[:thinking]'); }
-  }
-  opt.model = reviewModel(process.env, settings ?? {});
+  opt.model = reviewModel(process.env);
   if (!opt.model) fail('no Pi model selected; pass --model provider/id[:thinking]');
 }
 if (opt.model !== null && !validModel(opt.model)) fail('invalid --model (use provider/id or provider/id:thinking)');
@@ -154,7 +148,7 @@ writeFileSync(join(tree, '.pi', 'APPEND_SYSTEM.md'), REVIEWER_SYSTEM, { mode: 0o
 const isolation = ['--offline', '--approve', '--no-extensions', '--no-skills', '--no-prompt-templates', '--no-context-files', '--no-mcp'];
 // The model must exist exactly, checked with the same isolation; never let a fuzzy pattern pick another reviewer.
 const listed = model => {
-  try { return modelListed(execFileSync(pi, [...isolation, '--list-models', model.split(':')[0].split('/')[1]], { cwd: tree, env, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], timeout: 30_000 }), model); }
+  try { return modelListed(execFileSync(pi, [...isolation, '--list-models', modelId(model)], { cwd: tree, env, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], timeout: 30_000 }), model); }
   catch { return null; }
 };
 const primaryListed = listed(opt.model);

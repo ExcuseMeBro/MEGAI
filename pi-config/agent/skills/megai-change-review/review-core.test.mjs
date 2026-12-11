@@ -1,16 +1,21 @@
 // node --test review-core.test.mjs — the pure parts of the Impact wiring.
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { LIMITS, SLEEP_GAP_MS, awakeClock, buildPacket, goChanges, reviewModel, providerUnavailable, retryAfterSleep } from './review-core.mjs';
+import { LIMITS, SLEEP_GAP_MS, awakeClock, buildPacket, goChanges, modelListed, validModel, reviewModel, providerUnavailable, retryAfterSleep } from './review-core.mjs';
 
-test('review inherits the Pi session, never another provider or a standalone thinking override', () => {
-  const settings = { defaultProvider: 'local', defaultModel: 'two', defaultThinkingLevel: 'high', modelThinkingLevels: { 'local/two': 'low' } };
-  assert.equal(reviewModel({ PI_PROVIDER: 'session', PI_MODEL: 'one', PI_REASONING_LEVEL: 'off' }, settings), 'session/one:off');
-  assert.equal(reviewModel({ PI_PROVIDER: 'session', PI_MODEL: 'one' }, settings), 'session/one');
-  assert.equal(reviewModel({ PI_MODEL: 'one' }, settings), null);
-  assert.equal(reviewModel({}, settings), 'local/two:low');
-  assert.equal(reviewModel({}, { ...settings, defaultModel: 'three' }), 'local/three:high');
-  assert.equal(reviewModel({}, {}), null);
+test('only an identified session can select a reviewer implicitly', () => {
+  assert.equal(reviewModel({ PI_PROVIDER: 'session', PI_MODEL: 'one', PI_REASONING_LEVEL: 'off' }), 'session/one:off');
+  assert.equal(reviewModel({ PI_PROVIDER: 'session', PI_MODEL: 'one' }), 'session/one');
+  assert.equal(reviewModel({ PI_MODEL: 'one' }), null);
+  assert.equal(reviewModel({}), null);
+});
+
+test('namespaced model IDs must match the entire listed ID', () => {
+  const name = 'provider/vendor/one:high';
+  assert.ok(validModel(name));
+  assert.ok(modelListed('provider vendor/one', name));
+  assert.ok(!modelListed('provider vendor', name));
+  for (const bad of ['p/a//b', 'p/a/..', 'p/a/b:unknown', 'p/a/--flag']) assert.ok(!validModel(bad));
 });
 
 const hdr = (f, from = `a/${f}`, to = `b/${f}`) => `diff --git a/${f} b/${f}\n--- ${from}\n+++ ${to}\n`;

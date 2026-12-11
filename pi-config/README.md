@@ -20,8 +20,8 @@
 ## Lean runtime
 
 Pi keeps the selected model and thinking level. Per-prompt routing is off unless
-`MEGAI_MODEL_ROUTER=1`; retries are capped at 3. The review CLI inherits Pi's session
-or configured default and only falls back with an explicit `--fallback-model`.
+`MEGAI_MODEL_ROUTER=1`; retries are capped at 3. The review CLI inherits Pi’s session
+or requires `--model` outside Pi. Only `--fallback-model` enables fallback.
 Keep-going uses local checks unless `MEGAI_KEEP_GOING_JUDGE=provider/id` is set.
 
 `megai-agent-sync` regenerates the shared Claude and Codex instructions from
