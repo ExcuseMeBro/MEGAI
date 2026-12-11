@@ -1,0 +1,60 @@
+#!/bin/bash
+# Ursa: exercise a pinned MEGAI test suite on the actual worker, never fall back locally.
+set -euo pipefail
+umask 077
+export PATH="$HOME/.local/bin:/opt/homebrew/bin:/usr/bin:/bin"
+export WORKER_HOST=factory-worker
+expected=$(<"$HOME/.config/megai-factory/worker-name")
+[[ "$expected" =~ ^[a-zA-Z0-9][a-zA-Z0-9-]{0,62}$ ]] || exit 1
+sha=992ad0140fe6a52e26f05b2d9ffcafe58527526e
+repo="$HOME/PROJECTS/MEGAI"
+tree="$sha:pi-config/agent/skills/megai-change-review"
+request=${1:-}
+[[ $# == 0 || ( $# == 1 && "$request" =~ ^[0-9a-f]{32}$ ) ]] || exit 1
+tmp=$(mktemp -d)
+trap 'rm -f "$tmp"/{input.tar,result,review-core.mjs,review-core.test.mjs}; rmdir "$tmp"' EXIT
+for name in review-core.mjs review-core.test.mjs; do
+  env -i PATH=/usr/bin:/bin GIT_NO_REPLACE_OBJECTS=1 git -C "$repo" cat-file blob "$tree/$name" > "$tmp/$name"
+done
+(
+  cd "$tmp"
+  printf '%s\n' \
+    'a0329ab414a1a1d71fb30fcd4b373dc58c57e40e201d465a5b1a4180754be37b  review-core.mjs' \
+    '655c514bc033174b2907cdb4840633865771dffd27747cd5a3d8fc2ed55657da  review-core.test.mjs' \
+    | shasum -a 256 -c - >/dev/null
+  COPYFILE_DISABLE=1 tar -cf input.tar review-core.mjs review-core.test.mjs
+)
+digest=$(shasum -a 256 "$tmp/input.tar" | cut -d' ' -f1)
+worker exec -- timeout 45 bash -euc '
+  set -o pipefail
+  test "$(uname -s)" = Linux && test "$(hostname -s)" = "$2" || exit 1
+  umask 077
+  d=$(mktemp -d)
+  cd "$d"
+  trap "rm -f input.tar review-core.mjs review-core.test.mjs; rmdir -- \"\$d\"" EXIT
+  tee input.tar >/dev/null
+  printf "%s  input.tar\n" "$1" | sha256sum --check --status
+  tar -xf input.tar -- review-core.mjs review-core.test.mjs
+  printf "host=%s os=%s node=%s sha256=%s\n" "$(hostname -s)" "$(uname -s)" "$(node -v)" "$1"
+  node --test --test-reporter=tap review-core.test.mjs
+  printf "run=%s\n" "$(head -1 /proc/sys/kernel/random/uuid)"
+' check "$digest" "$expected" < "$tmp/input.tar" > "$tmp/result" 2>&1 || {
+  code=$?
+  echo "Worker check failed (exit $code)" >&2
+  exit "$code"
+}
+grep -Fq "host=$expected os=Linux " "$tmp/result"
+grep -Fq "sha256=$digest" "$tmp/result"
+grep -qx '# tests 12' "$tmp/result"
+grep -qx '# pass 12' "$tmp/result"
+grep -qx '# fail 0' "$tmp/result"
+receipt=$(grep -Ex 'run=[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}' "$tmp/result")
+result="PASS worker MEGAI $sha review-core 12/12 $receipt"
+[[ "$receipt" != *$'\n'* ]] || exit 1
+if [[ -n "$request" ]]; then result="$result request=$request"; fi
+state="$(dirname "$0")/../state"
+mkdir -p "$state"
+file=$(mktemp "$state/factory.XXXXXX")
+printf '%s\n' "$result" > "$file"
+mv -f "$file" "$state/factory-last"
+printf '%s\n' "$result"

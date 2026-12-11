@@ -1,0 +1,16 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+<key>Label</key><string>uz.megai.factory-login</string>
+<key>LimitLoadToSessionType</key><string>Aqua</string>
+<key>RunAtLoad</key><true/>
+<key>ProgramArguments</key>
+<array>
+  <string>/usr/bin/open</string>
+  <string>-g</string>
+  <string>/Applications/T3 Code (Nightly).app</string>
+  <string>/Applications/OpenBot.app</string>
+</array>
+</dict>
+</plist>

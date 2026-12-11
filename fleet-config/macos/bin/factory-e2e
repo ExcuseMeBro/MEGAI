@@ -1,0 +1,61 @@
+#!/usr/bin/python3
+"""Dispatch one Ursa check through OpenBot. No direct worker fallback."""
+from pathlib import Path
+import json
+import os
+import re
+import subprocess
+import sys
+import uuid
+
+AGENT = os.environ.get("FACTORY_URSA_ID", "")
+if not re.fullmatch(r"agent-[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}", AGENT):
+    sys.exit("Set FACTORY_URSA_ID to the local OpenBot Ursa agent ID")
+CLI = "/Applications/OpenBot.app/Contents/Resources/cli/openbot-cli.mjs"
+ROOT = Path.home() / "OpenBot/Agents" / AGENT
+LAST = ROOT / "state/factory-last"
+TASK = ("Run ./scripts/factory-check {request} once from your workspace, using only that command. "
+        "Return the exact final PASS line including run ID and request, or report the error. "
+        "Do not edit anything, open threads, or delegate.")
+
+
+def receipt():
+    return LAST.read_text().strip() if LAST.is_file() else ""
+
+
+def main():
+    try:
+        request = uuid.uuid4().hex
+        previous = receipt()
+        job = subprocess.run(["/opt/homebrew/bin/node", CLI, "run", AGENT, "-",
+                              "--id", "factory-" + request, "--wait",
+                              "--timeout", "2m", "--json"], cwd=ROOT, input=TASK.format(request=request),
+                             text=True, stdout=subprocess.PIPE, timeout=140)
+        reply = json.loads(job.stdout) if not job.returncode else {}
+    except (ValueError, OSError, subprocess.TimeoutExpired):
+        print("OpenBot javobini tekshirib bo‘lmadi. Qayta yuborishdan oldin Ursa chatini ko‘ring.")
+        return 1
+    if job.returncode == 5:
+        print("OpenBot → Ursa → Local scripts yoqilganini tekshiring. Vazifa yuborilmadi.")
+        return 5
+    if job.returncode or not isinstance(reply, dict) or reply.get("status") != "completed":
+        print("OpenBot yakunlamadi. Ursa chatini tekshiring; avtomatik takrorlanmaydi.")
+        return job.returncode or 1
+    try:
+        current = receipt()
+    except OSError:
+        return 1
+    agent, answer = reply.get("agent"), reply.get("answer")
+    pattern = (r"PASS worker MEGAI 992ad0140fe6a52e26f05b2d9ffcafe58527526e review-core 12/12 "
+               r"run=[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12} request=" + request)
+    if (not isinstance(agent, dict) or agent.get("id") != AGENT or not reply.get("deliveryId")
+            or current == previous or not re.fullmatch(pattern, current)
+            or not isinstance(answer, str) or current != answer.strip()):
+        print("Ursa javobi yangi worker natijasi bilan tasdiqlanmadi.")
+        return 1
+    print("OpenBot Ursa →", current)
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

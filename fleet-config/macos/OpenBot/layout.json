@@ -1,0 +1,70 @@
+{
+  "pins": [
+    "Ursa",
+    "Sniper",
+    "Research Desk"
+  ],
+  "groups": {
+    "Boshqaruv": [
+      "#Devs",
+      "Ursa",
+      "Chief of Staff",
+      "Io",
+      "Sniper",
+      "Research Desk"
+    ],
+    "Asosiy kanallar": [
+      "#Project-05",
+      "#Project-02",
+      "#Project-04",
+      "#Project-07",
+      "#Project-01",
+      "#Project-06"
+    ],
+    "Mahsulot kanallari": [
+      "#Project-03",
+      "#Project-10",
+      "#Project-11",
+      "#Project-09",
+      "#Project-08"
+    ],
+    "Rejalash kanallari": [
+      "#Project-12",
+      "#Project-13",
+      "#Project-14",
+      "#Project-15",
+      "#Project-16"
+    ],
+    "Muhandislik": [
+      "Bug Fixer",
+      "QA Tester",
+      "Change Reviewer",
+      "Security Reviewer",
+      "PR Shepherd",
+      "Scope Writer",
+      "Design Critic",
+      "Keeper of the Light",
+      "Dr. Eggbot"
+    ],
+    "Loyiha egalari": [
+      "Project-01",
+      "Project-02",
+      "Project-03",
+      "Project-04",
+      "Project-05",
+      "Project-06",
+      "Project-07",
+      "Project-08",
+      "Project-09",
+      "Project-10",
+      "Project-11"
+    ],
+    "Doska egalari": [
+      "Project-12",
+      "Project-13",
+      "Project-14",
+      "Project-15",
+      "Project-16"
+    ]
+  }
+}

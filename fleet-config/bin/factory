@@ -1,0 +1,198 @@
+#!/usr/bin/python3
+"""Local T3 entrypoint. No cross-host RPC, automatic replay or working tree uploads."""
+import argparse
+import json
+import os
+from pathlib import Path
+import re
+import subprocess as sp
+import sys
+import tempfile
+
+HOME = Path.home()
+T3 = HOME / ".local/bin/t3"
+PROJECT = HOME / "Factory"
+MAC = sys.platform == "darwin"
+HOST = "Mac" if MAC else "Linux"
+PIN = "992ad0140fe6a52e26f05b2d9ffcafe58527526e"
+os.umask(0o077)
+GIT_ENV = {key: value for key, value in os.environ.items() if not key.startswith("GIT_")}
+GIT_ENV.update(GIT_TERMINAL_PROMPT="0", GIT_NO_REPLACE_OBJECTS="1")
+
+
+def run(*args, timeout=30, **kw):
+    return sp.run(args, check=True, timeout=timeout, stdout=sp.PIPE,
+                  stderr=sp.PIPE, stdin=sp.DEVNULL, **kw).stdout
+
+
+def git(*args):
+    return run("git", *args, timeout=90,
+               env=GIT_ENV).decode().removesuffix("\n")
+
+
+def local_t3():
+    # Linux's desktop CLI predates its server schema. Prefer the active user service.
+    if not MAC and (HOME / ".t3/runtime/versions").is_dir():
+        pid = run("/usr/bin/systemctl", "--user", "show", "t3code.service",
+                  "-p", "MainPID", "--value", timeout=5).decode().strip()
+        if not pid.isdigit() or pid == "0":
+            raise SystemExit("Local T3 service inactive")
+        path = Path(f"/proc/{pid}/exe").resolve(strict=True)
+        if path.parent.parent != HOME / ".t3/runtime/versions" or path.name != "t3":
+            raise SystemExit("Unexpected local T3 service executable")
+        return path
+    return T3
+
+
+def status():
+    app = False
+    try:
+        app = bool(run("pgrep", "-x", "-u", str(os.getuid()),
+                       "OpenBot" if MAC else "openbot", timeout=4))
+    except (OSError, sp.SubprocessError):
+        pass
+    print(HOST, "OpenBot process:", "running" if app else "unavailable")
+    rows = json.loads(run(local_t3(), "thread", "list", "--project", PROJECT, "--json", timeout=10))
+    if not isinstance(rows, list):
+        raise SystemExit("T3 project response invalid")
+    print(HOST, "T3 Factory: ready (local); OpenBot sign-in not tested")
+
+
+def check():
+    status()
+    repo = HOME / ("PROJECTS" if MAC else "Projects") / "MEGAI"
+    with tempfile.TemporaryDirectory() as tmp:
+        for name in ("review-core.mjs", "review-core.test.mjs"):
+            data = run("git", "-C", repo, "cat-file", "blob",
+                       f"{PIN}:pi-config/agent/skills/megai-change-review/{name}", env=GIT_ENV)
+            (Path(tmp) / name).write_bytes(data)
+        node = "/opt/homebrew/bin/node" if MAC else str(HOME / ".local/share/mise/shims/node")
+        output = run(node, "--test", "--test-reporter=tap", "review-core.test.mjs", cwd=tmp)
+        if not {b"# tests 12", b"# pass 12", b"# fail 0"} <= set(output.splitlines()):
+            raise SystemExit("Unexpected local test totals")
+    print("PASS", HOST, "local MEGAI", PIN, "review-core 12/12")
+
+
+def head(ref):
+    lines = git("ls-remote", "--refs", "origin", ref).splitlines()
+    if not lines:
+        return None
+    sha, match = lines[0].split("\t")
+    if len(lines) != 1 or match != ref or not re.fullmatch("[a-f0-9]{40}", sha):
+        raise SystemExit("Ambiguous remote ref")
+    return sha
+
+
+def checkpoint(args):
+    branch = args.branch
+    if not re.fullmatch("task/[a-z0-9][a-z0-9_-]{0,79}", branch):
+        raise SystemExit("Expected task/<slug>")
+    ref = "refs/heads/" + branch
+    url = git("remote", "get-url", "--all", "origin")
+    if (not url or url != url.strip() or not url.isprintable()
+            or url != git("remote", "get-url", "--push", "--all", "origin")):
+        raise SystemExit("Expected one matching origin for fetch and push")
+    previous = head(ref)
+    if args.command == "show":
+        if not previous:
+            raise SystemExit("No remote checkpoint")
+        print(branch, previous)
+        return
+    sha = args.sha
+    if not re.fullmatch("[a-f0-9]{40}", sha):
+        raise SystemExit("Expected full SHA")
+    if args.command == "save":
+        if git("symbolic-ref", "HEAD") != ref or git("rev-parse", "HEAD") != sha:
+            raise SystemExit("Wrong branch or HEAD")
+        if git("status", "--porcelain", "--untracked-files=all", "--ignore-submodules=none"):
+            raise SystemExit("Uncommitted files: review before checkpoint")
+        if previous != sha:
+            # Push also writes local refs using origin's fetch mappings.
+            mappings = git("config", "--get-all", "remote.origin.fetch").splitlines()
+            if not mappings or any(m.removeprefix("+") not in (
+                    "refs/heads/*:refs/remotes/origin/*",
+                    "refs/heads/task/*:refs/heads/task/*",
+                    ref + ":refs/remotes/origin/" + branch) for m in mappings):
+                raise SystemExit("Unsafe origin tracking configuration")
+            git("-c", "remote.origin.mirror=false", "-c", "push.followTags=false",
+                "push", "--recurse-submodules=no", "origin", sha + "^{commit}:" + ref)
+            if head(ref) != sha:
+                raise SystemExit("Remote changed; inspect before continuing")
+        print("Saved", branch, sha)
+        return
+    if not previous or previous != sha:
+        raise SystemExit("Missing or changed checkpoint")
+    if git("for-each-ref", "--format=%(refname)", ref):
+        raise SystemExit("Existing local branch: inspect git worktree list; do not duplicate")
+    git("fetch", "--refmap=", "--no-tags", "--no-recurse-submodules", "origin", ref)
+    if git("rev-parse", "--verify", "FETCH_HEAD^{commit}") != sha or head(ref) != sha:
+        raise SystemExit("Checkpoint changed during fetch")
+    dest = HOME / ".local/state/factory/worktrees" / (branch[5:] + "-" + sha[:12])
+    dest.parent.mkdir(parents=True, exist_ok=True)
+    if dest.exists() or dest.is_symlink():
+        raise SystemExit("Worktree path in use")
+    git("worktree", "add", "-b", branch, str(dest), sha)
+    print("Recovered", branch, sha, dest)
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    sub = parser.add_subparsers(dest="command", required=True)
+    sub.add_parser("list")
+    sub.add_parser("start").add_argument("request_id")
+    for name in ("status", "check"):
+        sub.add_parser(name)
+    for name in ("save", "show", "resume"):
+        child = sub.add_parser(name)
+        child.add_argument("branch")
+        if name != "show":
+            child.add_argument("sha")
+    args = parser.parse_args()
+    if args.command == "status":
+        status()
+    elif args.command == "check":
+        check()
+    elif args.command == "list":
+        sp.run([local_t3(), "thread", "list", "--project", PROJECT, "--json"],
+               timeout=15, check=True)
+    elif args.command == "start":
+        # Only on an explicit request. The brief stays out of process arguments.
+        brief = sys.stdin.buffer.read(120001)
+        if not brief.strip() or len(brief) > 120000 or b"\0" in brief:
+            raise SystemExit("Expected one nonempty task on stdin (max 120000 bytes)")
+        brief.decode("utf-8")
+        rid = args.request_id
+        if not re.fullmatch("[a-z0-9][a-z0-9_-]{0,79}", rid):
+            raise SystemExit("Expected stable request slug")
+        cli = local_t3()
+        marker = HOME / ".local/state/factory/requests" / rid
+        marker.parent.mkdir(parents=True, exist_ok=True)
+        try:
+            marker.mkdir()
+        except FileExistsError:
+            raise SystemExit("Request already claimed; inspect Factory threads before continuing")
+        # Only a failed spawn proves T3 did not receive the brief.
+        try:
+            job = sp.Popen([cli, "thread", "start", PROJECT, "-", "--title", "Factory / " + rid,
+                            "--provider", "pi", "--model", "openai-codex/gpt-6.3-astra",
+                            "--option", "thinking=high", "--json"], stdin=sp.PIPE)
+        except OSError:
+            marker.rmdir()
+            raise
+        with job:
+            try:
+                job.communicate(brief, timeout=45)
+            except sp.TimeoutExpired:
+                job.kill()
+                raise
+            if job.returncode:
+                raise sp.CalledProcessError(job.returncode, job.args)
+    else:
+        checkpoint(args)
+
+
+if __name__ == "__main__":
+    try:
+        main()
+    except (OSError, ValueError, sp.SubprocessError) as err:
+        sys.exit(f"{HOST}: {type(err).__name__}; inspect local T3 / Git state before retrying")

@@ -1,0 +1,53 @@
+#!/usr/bin/python3
+"""On-demand Mac checks. Never launch an agent, change fleet mode or print CLI payloads."""
+from pathlib import Path
+import os
+import subprocess
+import sys
+import json
+
+BIN = Path.home() / ".local/bin"
+WORKER_ENV = os.environ.get("FACTORY_WORKER_ENV")
+
+
+def probe(*args):
+    try:
+        result = subprocess.run(args, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                                stderr=subprocess.DEVNULL, timeout=12, check=True,
+                                env=dict(os.environ, FLEET_PROBE_TTL="0", WORKER_HOST="factory-worker"))
+        return result.stdout.strip()
+    except (OSError, subprocess.SubprocessError):
+        return None
+
+
+def main():
+    app = probe("/usr/bin/pgrep", "-x", "-u", str(os.getuid()), "OpenBot")
+    print("OpenBot app:", "running" if app else "not running")
+    data = probe(BIN / "t3", "environment", "list", "--json")
+    try:
+        links = json.loads(data or b"null")
+    except ValueError:
+        links = None
+    mac = isinstance(links, list)
+    print("T3 Mac:", "ready" if mac else "unavailable")
+    peer = next((row for row in links if isinstance(row, dict) and
+                 WORKER_ENV and row.get("environmentId") == WORKER_ENV), None) if mac else None
+    linked = bool(peer and peer.get("status") == "reachable")
+    print("T3 Linux:", "reachable" if linked else
+          "unreachable" if peer else "not linked" if mac else "unknown")
+    mode = probe(BIN / "fleet", "mode")
+    if mode == b"mac":
+        print("Worker: disabled by fleet mac")
+        return 0 if app and mac else 1
+    if mode not in (b"auto", b"mac+worker"):
+        print("Fleet: unknown mode; worker not probed")
+        return 1
+    print("Fleet:", mode.decode())
+    worker = probe(BIN / "worker", "exec", "--", "docker", "-H",
+                   "unix:///run/kiri/docker.sock", "version", "--format", "{{.Server.Version}}")
+    print("Worker SSH + Kiri:", "ready" if worker else "unavailable")
+    return 0 if app and mac and linked and worker else 1
+
+
+if __name__ == "__main__":
+    sys.exit(main())

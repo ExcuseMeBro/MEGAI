@@ -1,0 +1,3 @@
+{
+  "Ursa": {"provider":"pi","model":"openai-codex/gpt-6.3-astra","reasoningEffort":"high"}
+}

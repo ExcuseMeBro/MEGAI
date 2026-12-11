@@ -26,3 +26,4 @@
 - `python3 -m unittest tests.megai_notify` and `node --test tests/pi-notify.test.mjs` pass: a Pi or Codex turn ending with a question sends a "needs you" notification at any length (source: megai#1796)
 - `bash pi-config/agent/skills/megai-change-review/test-sleep.sh` launches no reviewer without a session or explicit model, even with a repository-local settings file, and never auto-selects an available fallback (source: megai#2121)
 - `megai-notify test` prints `telegram: sent` on a Python without a CA store: the send falls back to curl with the token on stdin (source: megai#1796)
+- `bash fleet-config/tests/checkpoint.sh`, `bash fleet-config/tests/worker.sh` and `python3 -B fleet-config/tests/config.py` pass: saves preserve unrelated local branches, failed spawns release claims, worker bytes stay pinned with replacement refs, output is private and receipts match the request, with no preset role grants (source: megai#2139)
