@@ -172,6 +172,12 @@ Never use the `codex`, `antigravity`, `cursor`, `opencode`, `kiro`, `muse` or ot
 CLI-driver providers, or the `codex` CLI itself, for task work; they are reserved for an
 explicit user request naming them. Claude sessions may still use their native Claude subagents.
 
+## Team routing
+
+For multi-owner work, an explicit team request, a Brokan decision/blocker or correction,
+or a portfolio brief, first read `~/.pi/agent/rules/team.md`. One user-facing lead;
+keep ordinary single-owner work direct. A board event is information, not permission.
+
 <!-- workstreams:begin megai#1166 -->
 ### Workstreams handoff
 
