@@ -1,5 +1,7 @@
 # Checks
 
+- `/usr/bin/python3 -B -m unittest tests.megai_team` passes: empty project filters fail closed, malformed collections and flags preserve snapshots, concurrent morning refreshes request one notification, and the watcher and export share one board home (source: megai#2173)
+
 - `/usr/bin/python3 -B tests/agent_sync.py AgentSyncTest.test_check_writes_nothing` passes on macOS without Python bytecode in the temporary home (source: megai#1692)
 - `/usr/bin/python3 -B tests/task_resources.py SlotTests.test_cancelled_runner_keeps_slot_until_its_child_stops` passes: TERM reaches the runner child and its slot remains held while the child drains (source: megai#1692)
 - `/usr/bin/python3 -B tests/task_resources.py SlotTests.test_hard_host_timeout_drains_isolated_job` passes on macOS: a host SIGKILL does not release the slot before the isolated job has stopped (source: megai#1692)

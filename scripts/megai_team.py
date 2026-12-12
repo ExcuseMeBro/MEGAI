@@ -4,6 +4,7 @@
 import argparse
 from collections import defaultdict
 from datetime import datetime, timedelta
+import fcntl
 import json
 import os
 from pathlib import Path
@@ -49,15 +50,21 @@ def summarize(projects, now, project=None, details=False):
     titles = {}
     doing = 0
     found = False
+    if not isinstance(projects, list):
+        raise ValueError("projects")
     for board in projects:
         slug = board["slug"]
-        if board["archived"] or (project and project != slug):
+        if not isinstance(board["archived"], bool) or not isinstance(board["tasks"], list):
+            raise ValueError("project schema")
+        if board["archived"] or (project is not None and project != slug):
             continue
         if not re.fullmatch(SLUG, slug):
             raise ValueError("project id")
         found = True
         events = []
         for task in board["tasks"]:
+            if not isinstance(task["human"], bool) or not isinstance(task["comments"], list):
+                raise ValueError("card schema")
             key = task["key"]
             if not re.fullmatch(re.escape(slug) + r"#[0-9]{1,15}", key):
                 raise ValueError("card id")
@@ -105,7 +112,7 @@ def summarize(projects, now, project=None, details=False):
                 keys = list(occurrences.values())
                 suggestions.append(f"{slug}: {name} ×{len(keys)} ({', '.join(dict.fromkeys(keys[-2:]))})")
 
-    if project and not found:
+    if project is not None and not found:
         raise ValueError("unknown or archived project")
     lines = [f"MEGAI · {now:%Y-%m-%d %H:%M %Z} · {project or 'Brokan'}",
              f"Jarayonda: {doing} · 24 soatda yangilangan review: {len(reviews)}",
@@ -134,9 +141,12 @@ def refresh(report, now, directory):
     morning = directory / "morning.txt"
     if not 9 <= now.hour < 12:
         return
-    if morning.exists() and morning.read_text().startswith(f"MEGAI · {now:%Y-%m-%d} "):
-        return
-    save(morning, report)
+    # Lock a stable inode, not the atomically replaced snapshot.
+    with (directory / ".morning.lock").open("a") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        if morning.exists() and morning.read_text(encoding="utf-8").startswith(f"MEGAI · {now:%Y-%m-%d} "):
+            return
+        save(morning, report)
     # Keep card data off the lock screen. No interpolation into AppleScript.
     subprocess.run(["/usr/bin/osascript", "-e",
                     'display notification "Ertalabki xulosa tayyor: megai-team" with title "MEGAI"'],
@@ -150,10 +160,12 @@ def main():
     parser.add_argument("--details", action="store_true", help="include all matching IDs and suggestions")
     parser.add_argument("--refresh", action="store_true", help="update private launchd snapshots")
     args = parser.parse_args()
+    if args.project is not None and not re.fullmatch(SLUG, args.project):
+        parser.error("invalid project slug")
     if args.launch_agent:
         sys.stdout.buffer.write(plistlib.dumps(launch_agent()))
         return 0
-    if args.refresh and (args.project or args.details):
+    if args.refresh and (args.project is not None or args.details):
         parser.error("--refresh is only for the global summary")
     try:
         projects = export_board()

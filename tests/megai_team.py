@@ -1,5 +1,8 @@
 import io
-from contextlib import redirect_stderr
+from concurrent.futures import ThreadPoolExecutor
+from contextlib import redirect_stderr, redirect_stdout
+import os
+from threading import Barrier, BrokenBarrierError
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 import subprocess
@@ -20,7 +23,7 @@ def card(number, *events, project="app", status="doing", age=0, human=False):
 
 
 def board(*cards, slug="app", archived=False):
-    return dict(slug=slug, tasks=cards, archived=archived)
+    return dict(slug=slug, tasks=list(cards), archived=archived)
 
 
 class TeamTest(unittest.TestCase):
@@ -101,9 +104,58 @@ class TeamTest(unittest.TestCase):
             self.assertNotIn("secret", err.getvalue())
             self.assertEqual("previous", latest.read_text())
 
+    def test_scope_and_snapshot_boundaries(self):
+        with tempfile.TemporaryDirectory() as temp, patch.object(team, "STATE", Path(temp)), \
+                patch.object(team.subprocess, "run") as run, redirect_stderr(io.StringIO()):
+            for broken in [{}, [dict(board(), tasks={})], [dict(board(), archived="false")],
+                           [board(dict(card(1), comments={}))], [board(card(1, human="false"))]]:
+                with self.subTest(invalid=broken):
+                    for name in ("latest.txt", "morning.txt"):
+                        (Path(temp) / name).write_text("previous")
+                    with patch.object(team, "export_board", return_value=broken), \
+                            patch("sys.argv", ["megai-team", "--refresh"]):
+                        self.assertEqual(1, team.main())
+                    for name in ("latest.txt", "morning.txt"):
+                        self.assertEqual("previous", (Path(temp) / name).read_text())
+            run.assert_not_called()
+            boards = [board(card(1, human=True)), board(slug="web")]
+            with patch("sys.argv", ["megai-team", "--project", "", "--details"]), \
+                    patch.object(team, "export_board", return_value=boards), redirect_stdout(io.StringIO()) as out:
+                with self.assertRaises(SystemExit) as caught:
+                    team.main()
+                self.assertEqual(2, caught.exception.code)
+                self.assertEqual("", out.getvalue())
+
+    def test_concurrent_mornings(self):
+        sync = Barrier(2)
+        replace = os.replace
+
+        def publish(src, dst):
+            if dst.name == "morning.txt":
+                # Force the overlap at the filesystem boundary when writers are not serialized.
+                try:
+                    sync.wait(timeout=0.5)
+                except BrokenBarrierError:
+                    pass
+            replace(src, dst)
+
+        with tempfile.TemporaryDirectory() as temp, patch.object(team.subprocess, "run") as run, \
+                patch("os.replace", side_effect=publish), ThreadPoolExecutor(2) as pool:
+            jobs = [pool.submit(team.refresh, team.summarize([], NOW), NOW, Path(temp)) for _ in range(2)]
+            for job in jobs:
+                job.result(timeout=3)
+            run.assert_called_once()
+
+    @patch.object(team, "HOME", Path("/Users/fixture"))
     def test_schedule(self):
         config = team.launch_agent()
+        self.assertEqual("/Users/fixture/.local/bin/megai-team", config["ProgramArguments"][0])
+        with patch.object(team.subprocess, "run") as run:
+            run.return_value.stdout = b'{"projects":[]}'
+            self.assertEqual([], team.export_board())
+            command = [str(arg) for arg in run.call_args.args[0]]
+            self.assertEqual("/Users/fixture/brokan", command[command.index("--home") + 1])
         self.assertEqual({"Hour": 9, "Minute": 0}, config["StartCalendarInterval"])
-        self.assertEqual([str(Path.home() / "brokan/brokan.db")], config["WatchPaths"])
+        self.assertEqual(["/Users/fixture/brokan/brokan.db"], config["WatchPaths"])
         self.assertEqual("--refresh", config["ProgramArguments"][-1])
         self.assertNotIn("KeepAlive", config)
