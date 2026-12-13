@@ -4,6 +4,23 @@ The [routing rule](../pi-config/agent/rules/team.md) runs in the normal agent se
 It separates the user-facing lead from engineering owners, not two extra paid calls.
 Brokan is the only shared log. The reporting process cannot dispatch work or change cards.
 
+## Delivery
+
+Ordinary work uses Harness. Parallel writers or a change spanning coupled contracts use
+[Factory](../pi-config/agent/rules/delivery.md): one lead combines isolated branches,
+requests independent review and runs the final suite under the repository lock.
+Install `scripts/megai_deliver.py` as `~/.local/bin/megai-deliver`. Example after review:
+
+```sh
+megai-deliver --factory "$reviewed_sha" task/example --verify python3 -B -m unittest tests.megai_deliver
+```
+
+Use the actual project gate. The SHA is the lead's attestation, not a signed review;
+the CLI checks the commit, clean worktree, test exit and fast-forward, not the quality
+of the tests or remote CI. The lock is local, not a hosted queue or a FIFO guarantee.
+
+## Brief
+
 On the primary Mac, install the rule under `~/.pi/agent/rules/` and include the
 [Team routing trigger](../pi-config/agent/AGENTS.md) in the active Pi instructions.
 Refresh the corresponding generated Claude and Codex instructions. Keep other live

@@ -2,6 +2,11 @@
 """Deliver a finished task branch to dev (and optionally main), then clean up.
 
     megai-deliver [--main] [--remote origin] [--keep] <task-branch>
+    megai-deliver --factory REVIEWED_SHA task/name --verify COMMAND [ARG ...]
+
+Calls in one Git checkout family serialize. Factory requires an existing worktree,
+a reviewed commit already containing remote dev and a successful final check on
+that exact commit. A new upstream requires a fresh candidate, never a blind retry.
 
 Runs from anywhere inside the repository and replaces the manual delivery steps:
 fetch, rebase the task branch on <remote>/dev, fast-forward dev in the checkout that
@@ -17,7 +22,9 @@ progress), 4 git failure or timeout, 5 delivered but cleanup failed.
 """
 import argparse
 import datetime
+import fcntl
 import os
+import signal
 import subprocess
 import sys
 import tempfile
@@ -131,30 +138,73 @@ def is_ancestor(cwd, ancestor, descendant):
     return git(cwd, "merge-base", "--is-ancestor", ancestor, descendant, check=False).returncode == 0
 
 
-def deliver_dev(task, task_checkout, dev_checkout, remote):
-    """Fetch, rebase, push dev; returns the delivered full SHA. One retry if dev moved."""
+def verify_candidate(checkout, task, sha, command):
+    def check_tip():
+        if (sha_of(checkout, "HEAD") != sha or
+                out(checkout, "symbolic-ref", "-q", "HEAD", check=False) != f"refs/heads/{task}" or
+                dirty_paths(checkout) or operation_in_progress(checkout)):
+            raise Stop(2, "Factory candidate changed or dirty; review the current task before delivery")
+
+    check_tip()
+    log(f"Factory checking {sha} in {checkout}")
+    try:
+        # Only explicit operator argv, never shell text or commands read from a ticket.
+        with subprocess.Popen(command, cwd=checkout, stdin=subprocess.DEVNULL,
+                              start_new_session=True) as child:
+            try:
+                code = child.wait(timeout=3600)
+            except BaseException:
+                try:
+                    os.killpg(child.pid, signal.SIGKILL)
+                except ProcessLookupError:
+                    pass
+                raise
+    except (OSError, subprocess.TimeoutExpired) as exc:
+        raise Stop(4, f"Factory check could not complete ({type(exc).__name__}); not pushed") from None
+    if code:
+        raise Stop(4, f"Factory check exited {code}; not pushed")
+    check_tip()
+    log(f"Factory check passed: {sha}")
+
+
+def deliver_dev(task, task_checkout, dev_checkout, remote, reviewed=None, verify=None):
+    """Push a pinned SHA. Only ordinary deliveries may rebase or retry."""
     for attempt in (1, 2):
         git(dev_checkout, "fetch", remote, network=True)
-        base = sha_of(dev_checkout, f"{remote}/dev")
+        upstream = f"refs/remotes/{remote}/dev"
+        base = sha_of(dev_checkout, upstream)
         if not base:
             raise Stop(2, f"{remote}/dev does not exist")
-        rebase(task_checkout, task, remote)
+        if reviewed is None:
+            rebase(task_checkout, task, remote)
         sha = sha_of(dev_checkout, f"refs/heads/{task}")
-        git(dev_checkout, "merge", "--ff-only", "--quiet", f"{remote}/dev", check=False)
+        if reviewed is not None:
+            if not sha or sha != reviewed or not is_ancestor(dev_checkout, base, sha):
+                raise Stop(2, f"stale Factory candidate: sync {task} with {remote}/dev, review the new SHA and requeue")
+            verify_candidate(task_checkout, task, sha, verify)
+            if (out(dev_checkout, "symbolic-ref", "-q", "HEAD", check=False) != "refs/heads/dev" or
+                    operation_in_progress(dev_checkout)):
+                raise Stop(2, "dev checkout changed during verification; not pushed")
+        else:
+            git(dev_checkout, "merge", "--ff-only", "--quiet", f"{remote}/dev", check=False)
         if not is_ancestor(dev_checkout, "dev", sha):
             raise Stop(2, f"local dev in {dev_checkout} has commits that are not on {remote}/dev "
                           f"(see `git -C {dev_checkout} log {remote}/dev..dev`); push or move them first")
         changed = set(out(dev_checkout, "diff", "--name-only", "-z", "dev", sha).split("\0")) - {""}
         blocked = changed & (dirty_paths(dev_checkout) | ignored_paths(dev_checkout, changed))
         if blocked:
+            if reviewed is not None:
+                raise Stop(2, f"save conflicting changes in {dev_checkout} on a wip/ branch, then requeue Factory")
             raise Stop(2, wip_fallback(dev_checkout, task, remote, sha, blocked))
         pushed = git(dev_checkout, "push", "--no-follow-tags", remote, f"{sha}:refs/heads/dev", network=True, check=False)
         if pushed.returncode == 0:
             git(dev_checkout, "merge", "--ff-only", "--quiet", sha)
             return sha
         git(dev_checkout, "fetch", remote, network=True)
-        if sha_of(dev_checkout, f"{remote}/dev") == base:
+        if sha_of(dev_checkout, upstream) == base:
             raise Stop(4, f"git push {remote} dev failed:\n{(pushed.stderr or pushed.stdout).strip()}")
+        if reviewed is not None:
+            raise Stop(2, f"{remote}/dev moved; sync, review the new SHA and requeue Factory delivery")
         if attempt == 1:
             log(f"{remote}/dev moved while pushing; retry 1/1 from fetch")
     raise Stop(4, f"{remote}/dev moved again during the retry; {task} was not delivered, rerun megai-deliver {task}")
@@ -196,6 +246,29 @@ def run(args):
     probe = git(Path.cwd(), "rev-parse", "--path-format=absolute", "--git-common-dir", check=False)
     if probe.returncode:
         raise Stop(2, "not inside a git repository")
+    # Linked worktrees share this directory. Lock before inspecting branch ownership,
+    # and hold through confirmation and cleanup. The kernel releases it on exit.
+    lock = Path(probe.stdout.strip()) / "megai-deliver.lock"
+
+    def expired(*_):
+        raise Stop(4, "delivery queue timed out; no changes made")
+
+    with lock.open("a") as handle:
+        previous = signal.signal(signal.SIGALRM, expired)
+        signal.alarm(3600)
+        try:
+            try:
+                fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            except BlockingIOError:
+                log("waiting for the repository delivery queue")
+                fcntl.flock(handle, fcntl.LOCK_EX)
+        finally:
+            signal.alarm(0)
+            signal.signal(signal.SIGALRM, previous)
+        return deliver_locked(args)
+
+
+def deliver_locked(args):
     here = Path.cwd()
     # The remote lands in `git push <remote> ...` argv; only a configured remote name may
     # get there (`--remote=--force` must never become a force push).
@@ -210,6 +283,8 @@ def run(args):
     if operation_in_progress(dev_checkout):
         raise Stop(2, f"the dev checkout {dev_checkout} has a merge or rebase in progress; finish it first")
     task_checkout, temporary = trees.get(args.task), False
+    if args.factory is not None and task_checkout is None:
+        raise Stop(2, "Factory requires the task's own worktree")
     if task_checkout is not None:
         dirty = dirty_paths(task_checkout)
         if dirty:
@@ -226,7 +301,7 @@ def run(args):
         git(dev_checkout, "worktree", "add", "--quiet", str(task_checkout), args.task)
 
     pre_tip = sha_of(dev_checkout, f"refs/heads/{args.task}")
-    sha = deliver_dev(args.task, task_checkout, dev_checkout, args.remote)
+    sha = deliver_dev(args.task, task_checkout, dev_checkout, args.remote, args.factory, args.verify)
     log(f"pushed {sha} to {args.remote}/dev")
     targets = ["dev"]
     if args.main:
@@ -237,7 +312,7 @@ def run(args):
         targets.append("main")
     git(dev_checkout, "fetch", args.remote, network=True)
     for branch in targets:
-        if not is_ancestor(dev_checkout, sha, f"{args.remote}/{branch}"):
+        if not is_ancestor(dev_checkout, sha, f"refs/remotes/{args.remote}/{branch}"):
             raise Stop(4, f"verification failed: {sha} is not an ancestor of {args.remote}/{branch}")
 
     if args.keep:
@@ -256,14 +331,24 @@ def run(args):
 
 
 def main(argv=None):
-    parser = argparse.ArgumentParser(prog="megai-deliver", description=__doc__.split("\n\n")[0])
+    parser = argparse.ArgumentParser(prog="megai-deliver", allow_abbrev=False, description=__doc__.split("\n\n")[0])
     parser.add_argument("--main", action="store_true", help="also push the same SHA to main (never forced)")
     parser.add_argument("--remote", default="origin", help="remote to deliver to (default: origin)")
     parser.add_argument("--keep", action="store_true", help="keep the task worktree and branches")
     parser.add_argument("task", help="task branch, e.g. task/<slug>")
+    parser.add_argument("--factory", metavar="REVIEWED_SHA", help="require exact reviewed task tip on current dev")
+    parser.add_argument("--verify", nargs=argparse.REMAINDER, help="final test argv in task worktree (must come last)")
     args = parser.parse_args(argv)
+    if args.factory is not None:
+        if args.main or not args.task.startswith("task/") or not args.verify:
+            parser.error("use --factory REVIEWED_SHA task/name --verify COMMAND [ARG ...] (dev only)")
+    elif args.verify is not None:
+        parser.error("--verify requires --factory REVIEWED_SHA")
     try:
         return run(args)
+    except OSError as exc:
+        log(f"delivery I/O error: {exc}")
+        return 4
     except Stop as stop:
         log(str(stop))
         return stop.code

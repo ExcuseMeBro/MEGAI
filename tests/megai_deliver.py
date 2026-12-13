@@ -3,7 +3,9 @@
 
     python3 -m unittest tests.megai_deliver
 """
+import fcntl
 import os
+import select
 import subprocess
 import sys
 import tempfile
@@ -90,6 +92,97 @@ class DeliverTest(unittest.TestCase):
         hook.write_text(MOVE_DEV_HOOK.format(mode=mode, marker=self.base / "hook-count",
                                              other=self.base / "hook-other", remote=self.remote))
         hook.chmod(0o755)
+
+    def factory(self, *command, sha=None):
+        return self.deliver("--factory", sha or self.git(self.wt, "rev-parse", "HEAD"),
+                            TASK, "--verify", *command, cwd=self.repo)
+
+    def test_factory_checks_combined_tree_under_shared_lock(self):
+        self.push_to_remote_dev("upstream.txt", "upstream\n")
+        before = self.remote_sha("dev")
+        stale = self.factory(sys.executable, "-c", "raise AssertionError()")
+        self.assertEqual(stale.returncode, 2, stale.stderr)
+        self.assertIn("stale Factory", stale.stderr)
+        self.assertEqual(self.remote_sha("dev"), before)
+        # This task is already published. Keep that tip reachable for safe cleanup.
+        self.git(self.wt, "merge", "-q", "--no-edit", "origin/dev")
+        reviewed = self.git(self.wt, "rev-parse", "HEAD")
+        result = self.factory(sys.executable, "-c", """
+import fcntl, sys
+from pathlib import Path
+assert Path("feature.txt").read_text().strip() == "feature"
+assert Path("upstream.txt").read_text().strip() == "upstream"
+with open(sys.argv[1], 'a') as lock:
+    try:
+        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except BlockingIOError:
+        sys.exit(0)
+    sys.exit(9)
+""", str(self.repo / ".git/megai-deliver.lock"))
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn(f"Factory check passed: {reviewed}", result.stderr)
+        self.assertEqual(self.remote_sha("dev"), reviewed)
+        self.assertFalse(self.wt.exists())
+
+    def test_factory_failure_keeps_branch_and_never_pushes(self):
+        before = self.remote_sha("dev")
+        for command, code in [([], 2), (["not-a-real-megai-command"], 4),
+                              ([sys.executable, "-c", "raise SystemExit(7)"], 4)]:
+            with self.subTest(command=command):
+                result = self.factory(*command)
+                self.assertEqual(result.returncode, code, result.stderr)
+                self.assertEqual(self.remote_sha("dev"), before)
+                self.assertTrue(self.wt.exists())
+        self.assertEqual(self.factory("true", sha=before).returncode, 2)
+        self.assertEqual(self.deliver("--main", "--factory", before, TASK, "--verify", "true").returncode, 2)
+        self.assertEqual(self.deliver(TASK, "--verify", "true").returncode, 2)
+        self.assertEqual(self.remote_sha("dev"), before)
+
+    def test_factory_requires_own_checkout(self):
+        before = self.remote_sha("dev")
+        reviewed = self.git(self.wt, "rev-parse", "HEAD")
+        self.git(self.repo, "worktree", "remove", str(self.wt))
+        result = self.factory("true", sha=reviewed)
+        self.assertEqual(result.returncode, 2, result.stderr)
+        self.assertIn("own worktree", result.stderr)
+        self.assertEqual(self.remote_sha("dev"), before)
+
+    def test_factory_rejects_dirty_or_switched_checkout_after_check(self):
+        before = self.remote_sha("dev")
+        dirty = self.factory(sys.executable, "-c", "open('scratch', 'w').close()")
+        self.assertEqual(dirty.returncode, 2, dirty.stderr)
+        (self.wt / "scratch").unlink()
+        switched = self.factory("git", "switch", "-c", "task/other")
+        self.assertEqual(switched.returncode, 2, switched.stderr)
+        self.assertEqual(self.remote_sha("dev"), before)
+
+    def test_factory_does_not_reuse_success_after_push_race(self):
+        self.install_hook("once")
+        result = self.factory(sys.executable, "-c", "print('verified once')")
+        self.assertEqual(result.returncode, 2, result.stderr)
+        self.assertIn("requeue", result.stderr)
+        self.assertEqual(result.stdout.strip(), "verified once")
+        self.assertEqual(self.git(self.remote, "ls-tree", "--name-only", "dev"), "app.txt\nother-1.txt")
+        self.assertTrue(self.wt.exists())
+
+    def test_waiting_factory_fetches_after_other_delivery(self):
+        reviewed = self.git(self.wt, "rev-parse", "HEAD")
+        with (self.repo / ".git/megai-deliver.lock").open("a") as lock:
+            fcntl.flock(lock, fcntl.LOCK_EX)
+            with subprocess.Popen([sys.executable, str(SCRIPT), "--factory", reviewed,
+                                   TASK, "--verify", "true"], cwd=self.wt, env=self.env,
+                                  stderr=subprocess.PIPE, text=True) as proc:
+                try:
+                    self.assertTrue(select.select([proc.stderr], [], [], 10)[0])
+                    self.assertIn("waiting", proc.stderr.readline())
+                    self.push_to_remote_dev("first.txt", "first")
+                    first = self.remote_sha("dev")
+                finally:
+                    fcntl.flock(lock, fcntl.LOCK_UN)
+                _, err = proc.communicate(timeout=30)
+                self.assertEqual(proc.returncode, 2, err)
+                self.assertIn("stale Factory", err)
+                self.assertEqual(self.remote_sha("dev"), first)
 
     def test_happy_path_with_main_delivers_and_cleans_up(self):
         self.push_to_remote_dev("upstream.txt", "upstream\n")  # forces a real rebase

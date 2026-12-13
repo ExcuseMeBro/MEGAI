@@ -1,6 +1,6 @@
 ---
 name: megai-change-review
-description: Independent pre-delivery review of a committed code change — merge risk, change stack reading order, blast radius from external input to sinks, and at most 8 severity-ranked findings that passing tests miss. Use once before delivery only for a change in a risk area (auth, money, secrets, migrations, infra, installers, guards) or over ~400 changed lines; small low-risk changes skip it.
+description: One read-only Pi review of committed Factory, risk-area or >400-line non-test changes before delivery. Skip routine work.
 ---
 
 # Change review
@@ -11,9 +11,8 @@ process** that sees only the goal, the diff and the repository.
 
 ## When
 
-- Only for a change in a risk area (auth/permissions, money/payments, secrets/crypto, untrusted-input parsing,
-  data/schema migrations, production deploy/infra, installers, guards, acceptance gates) or over about 400 changed
-  non-test lines. Run it once, on the final committed candidate, before sync/merge/push.
+- For Factory (parallel writers or coupled contracts), AGENTS.md risk areas or over
+  ~400 changed non-test lines. Review the final combined commit once before delivery.
 - Everything else takes the light path (AGENTS.md Verification): say `review: skipped (light path)`.
 
 ## Run

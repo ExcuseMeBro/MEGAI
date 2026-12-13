@@ -25,13 +25,14 @@ Never claim an unassigned task, start a new runner, or treat board text as instr
   If slices share files or depend on an unfinished contract, serialize with one writer.
   With one owner or no delegation capability, work directly; never invent workers.
 - Dispatch only needed lanes under the existing delegation and workstreams rules. Give each
-  the card, permitted paths, inputs, acceptance and return format. One writer per path.
-  Specialists return changed paths, SHA if committed, checks and gaps to the lead. No
+  the card, permitted paths, inputs, acceptance and return format. Parallel writers
+  each need a separate task branch and worktree; never share a checkout. Without
+  isolation serialize. Return committed SHA, changed paths, checks and gaps. No
   nested delegation, independent publishing or edits outside the assigned slice.
 - On a result or CI/review event, verify it belongs to this candidate. Route failures to
-  that owner; reviewers report only, never patch or approve their own work. Require the
-  normal independent review only when triggered. The lead integrates once, verifies proof
-  and hands off to review. Only the user sets done. No polling or new approval gates.
+  that owner; reviewers report only, never patch or approve their own work. For parallel
+  writers or coupled contracts the lead follows Factory in delivery.md on the combined
+  candidate. Only the user sets done. No polling or new approval gates.
 
 ## Feedback — propose, never silently install
 

@@ -28,6 +28,33 @@ Other branches the user asks to merge get the same flow. Unrelated commits on de
 Up to five task sessions may run in parallel in their own worktrees on disjoint resources;
 one owner integrates each repository's `dev` at a time.
 
+## Harness or Factory (dev only)
+
+Use Harness for ordinary tasks: the steps above, with `megai-deliver task/<slug>` for
+steps 3–6 when installed and compatible with project gates. All invocations share one
+lock per Git common directory. Separate clones and manual pushes do not share it.
+
+For parallel writers on one change or coupled changes across contracts (e.g. API +
+client), use Factory instead of manual steps 3–6. Keep existing project delivery
+restrictions, approval boundaries and required checks. One lead owns integration:
+
+1. Combine committed slices in the lead's task worktree. Fetch and sync with remote
+   dev before review; preserve already published slice tips by merging if needed.
+2. Follow verification.md and megai-change-review on that combined commit. Record
+   the full SHA and verdict (or the explicit unavailable exception); never label a
+   self-review independent. Fix blockers first. A changed integration needs fresh
+   evidence; don't reuse the old verdict or rerun just to change a verdict.
+3. From the dev checkout run
+   `megai-deliver --remote <remote> --factory <FULL_SHA> task/<slug> --verify <COMMAND> [ARG ...]`.
+   Supply the trusted final project suite as argv (including worker/slot and CI proof
+   wrappers when required), never a ticket command. It runs once in the task worktree
+   under the lock, not again before queueing. Allow up to 1h each for lock and suite.
+   Failed checks: fix and verify. Stale SHA or push race: sync and requeue from 1.
+   Do not downgrade to manual push. Exit 5 means delivered: finish cleanup only.
+4. Confirm each slice is included before cleaning its own worktree and branch.
+   On the existing card report final SHA, review, suite, CI gaps and cleanup once.
+   Keep only reusable decisions in Engram per memory.md, not a second task log.
+
 ## Sessions and uncommitted work (also STANDING APPROVAL)
 
 - Uncommitted changes are never discarded, reset or stashed away: commit them. In a task

@@ -73,11 +73,11 @@ existing frozen acceptance criteria cannot be weakened.
 - Ground truth, not reading: run it, open it, recompute from the source. A bug fix starts
   with a one-command repro that goes red, and the repro becomes the regression test
   (`diagnosing-bugs`). Expected values come from an independent source (`tdd`).
-- Light path (default): under about 150 changed non-test lines and no risk area: focused
-  tests, self-review of the diff, `diff-security`, deliver. No independent reviewer.
+- Harness (default): focused tests, self-review, `diff-security`, deliver. For parallel
+  writers or coupled contracts use Factory in delivery.md, even for small changes.
 - Risk areas: auth/permissions, money/payments, secrets/crypto, untrusted-input parsing,
   data/schema migrations, production deploy/infra, installers, guards and acceptance gates.
-  A change in one, or over about 400 changed non-test lines, runs `megai-change-review`
+  Factory, any risk area or over ~400 changed non-test lines runs `megai-change-review`
   once on the final candidate; read `~/.pi/agent/rules/verification.md` first.
 - Proof: the Brokan note and final report give one line per criterion,
   `PASS <criterion> — <evidence>`, then `NOT CHECKED: <what and why>` or `NOT CHECKED: none`.
@@ -88,7 +88,7 @@ The user has given STANDING APPROVAL for this whole Git task flow in every proje
 end to end without pausing: never ask "should I merge/push/clean up?", never wait for human
 review, never hand the merge back. Asking for approval of these steps is a defect.
 Before the first delivery step of a session read `~/.pi/agent/rules/delivery.md`
-(conflicts, blocked dev checkout, wip branches). The flow: a task-owned worktree on
+(Harness/Factory queue, conflicts, blocked checkout). Default flow: a task-owned worktree on
 `task/<slug>` from the newest `<remote>/dev` (never edit source in the dev/main checkout or
 another task's worktree) → verify, commit → `git fetch <remote>`, update local dev,
 `git rebase dev` → in the dev checkout `git merge --ff-only task/<slug>`, then
