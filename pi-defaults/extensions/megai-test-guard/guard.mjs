@@ -265,12 +265,28 @@ function remoteHead(dir, remote, branch) {
   return sha;
 }
 
+function checkTests(dir, range) {
+  if (TRAILER.test(git(dir, ['log', '--format=%B', range]))) return [];
+  return findWeakening(git(dir, ['diff', '--no-color', '--no-ext-diff', '-U0', range]));
+}
+
+// Called by megai-deliver with Git's advertised target and the exact outgoing
+// commit. Unlike tool-call prediction, missing proof here must stop the push.
+export function checkDelivery(base, head) {
+  if (reviewGate() || regressionGate()) throw new Error('megai-test-guard: active session gate');
+  const range = base + '..' + head;
+  const findings = checkTests(process.cwd(), range);
+  if (findings.length) throw new Error(blockReason(findings));
+  const limit = diffLimit();
+  if (limit && countChanged(git(process.cwd(), ['diff', '--numstat', '--no-ext-diff', range])) > limit.lines)
+    throw new Error(sizeReason(['Exceeded ' + limit.lines + '-line delivery budget']));
+}
+
 export function checkPush(push) {
   try {
     const range = pushedRange(push)?.join('..');
     if (!range) return [];
-    if (TRAILER.test(git(push.dir, ['log', '--format=%B', range]))) return [];
-    return findWeakening(git(push.dir, ['diff', '--no-color', '--no-ext-diff', '-U0', range]));
+    return checkTests(push.dir, range);
   } catch {
     return [];
   }

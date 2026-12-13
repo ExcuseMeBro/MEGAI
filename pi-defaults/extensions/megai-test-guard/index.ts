@@ -13,7 +13,13 @@ export default function (pi: ExtensionAPI) {
   pi.on('tool_call', (event: any, ctx: any) => {
     try {
       if (!guardEnabled()) return;
-      const commands = toolCommands(event).filter(command => /\bpush\b/.test(command));
+      const calls = toolCommands(event);
+      // In-memory gates cannot be inherited by the delivery subprocess.
+      if ((reviewGate() || regressionGate() || diffLimit({})) &&
+          calls.some(command => /\bmegai(?:-deliver|_deliver\.py)\b/.test(command))) {
+        return { block: true, reason: 'megai-test-guard: delivery wrapper cannot prove the active session gate. Use its guarded delivery route.' };
+      }
+      const commands = calls.filter(command => /\bpush\b/.test(command));
       if (!commands.length) return;
       const cwd = ctx?.cwd ?? process.cwd();
       const gate = reviewGate();

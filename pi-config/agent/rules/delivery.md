@@ -36,14 +36,16 @@ lock per Git common directory. Separate clones and manual pushes do not share it
 
 For parallel writers on one change or coupled changes across contracts (e.g. API +
 client), use Factory instead of manual steps 3–6. Keep existing project delivery
-restrictions, approval boundaries and required checks. One lead owns integration:
+restrictions, approval boundaries and required checks. If an active Pi session gate
+owns delivery, use its guarded route, never bypass it. One lead owns integration:
 
 1. Combine committed slices in the lead's task worktree. Fetch and sync with remote
    dev before review; preserve already published slice tips by merging if needed.
 2. Follow verification.md and megai-change-review on that combined commit. Record
    the full SHA and verdict (or the explicit unavailable exception); never label a
-   self-review independent. Fix blockers first. A changed integration needs fresh
-   evidence; don't reuse the old verdict or rerun just to change a verdict.
+   self-review independent. After review fixes, link the reviewed SHA to the final
+   SHA with regression proof; repeat review only per verification.md. A new base
+   or added slice needs fresh evidence, never the previous verdict.
 3. From the dev checkout run
    `megai-deliver --remote <remote> --factory <FULL_SHA> task/<slug> --verify <COMMAND> [ARG ...]`.
    Supply the trusted final project suite as argv (including worker/slot and CI proof

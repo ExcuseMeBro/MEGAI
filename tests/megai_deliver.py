@@ -6,6 +6,7 @@
 import fcntl
 import os
 import select
+import signal
 import subprocess
 import sys
 import tempfile
@@ -19,7 +20,8 @@ TASK = "task/demo"
 # The hook moves remote dev from a second clone, as another session pushing at the same
 # moment would. It runs only on pushes to dev; `once` limits it to the first one.
 MOVE_DEV_HOOK = """#!/bin/sh
-unset GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE GIT_PREFIX
+# The second clone belongs to an independent session, not this push's -c options.
+unset GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE GIT_PREFIX GIT_CONFIG_PARAMETERS
 read -r _local _sha remote_ref _rest || exit 0
 [ "$remote_ref" = refs/heads/dev ] || exit 0
 if [ "{mode}" = once ] && [ -e "{marker}" ]; then exit 0; fi
@@ -134,8 +136,90 @@ with open(sys.argv[1], 'a') as lock:
                 self.assertEqual(self.remote_sha("dev"), before)
                 self.assertTrue(self.wt.exists())
         self.assertEqual(self.factory("true", sha=before).returncode, 2)
-        self.assertEqual(self.deliver("--main", "--factory", before, TASK, "--verify", "true").returncode, 2)
+        tip = self.git(self.wt, "rev-parse", "HEAD")
+        main = self.deliver("--main", "--factory", tip, TASK, "--verify", "true")
+        self.assertEqual(main.returncode, 2, main.stderr)
+        self.assertIn("dev only", main.stderr)
+        self.assertEqual(self.remote_sha("main"), before)
         self.assertEqual(self.deliver(TASK, "--verify", "true").returncode, 2)
+        self.assertEqual(self.remote_sha("dev"), before)
+
+    def test_factory_refuses_hidden_changes(self):
+        before = self.remote_sha("dev")
+        self.git(self.wt, "update-index", "--assume-unchanged", "feature.txt")
+        (self.wt / "feature.txt").write_text("not committed\n")
+        result = self.factory("true")
+        self.assertEqual(result.returncode, 2, result.stderr)
+        self.assertEqual(self.remote_sha("dev"), before)
+
+    def test_factory_checks_test_guard_on_pinned_range(self):
+        self.push_to_remote_dev("test_calc.py", "def test_calc(): assert 2 + 2 == 4\n")
+        before = self.remote_sha("dev")
+        self.git(self.wt, "fetch", "origin")
+        self.git(self.wt, "merge", "--no-edit", "origin/dev")
+        self.git(self.wt, "rm", "test_calc.py")
+        self.git(self.wt, "commit", "-qm", "remove regression coverage")
+        result = self.factory("true")
+        self.assertIn("megai-test-guard", result.stderr)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertEqual(self.remote_sha("dev"), before)
+
+    def test_factory_refuses_ancestor_advance(self):
+        mid = self.git(self.wt, "rev-parse", "HEAD")
+        self.git(self.wt, "commit", "--allow-empty", "-qm", "tip")
+        result = self.factory("git", "push", "origin", f"{mid}:refs/heads/dev")
+        self.assertEqual(result.returncode, 2, result.stderr)
+        self.assertEqual(self.remote_sha("dev"), mid)
+
+    def test_factory_never_recreates_deleted_dev(self):
+        result = self.factory("git", "-C", str(self.remote), "update-ref", "-d", "refs/heads/dev")
+        self.assertEqual(result.returncode, 2, result.stderr)
+        self.assertEqual(self.git(self.remote, "branch", "--list", "dev"), "")
+
+    def test_factory_does_not_merge_into_switched_main(self):
+        before = self.remote_sha("main")
+        tip = self.git(self.wt, "rev-parse", "HEAD")
+        hook = self.repo / ".git/hooks/pre-push"
+        hook.write_text("#!/bin/sh\ngit switch -q main\n")
+        hook.chmod(0o755)
+        result = self.factory("true")
+        self.assertEqual(result.returncode, 5, result.stderr)
+        self.assertEqual(self.remote_sha("dev"), tip)
+        self.assertEqual(self.git(self.repo, "rev-parse", "main"), before)
+
+    def test_factory_refuses_unstaged_dev_collision(self):
+        before = self.remote_sha("dev")
+        (self.repo / "app.txt").write_text("private")
+        (self.wt / "app.txt").write_text("planned")
+        self.git(self.wt, "commit", "-qam", "update app")
+        result = self.factory("true")
+        self.assertEqual(result.returncode, 2, result.stderr)
+        self.assertEqual(self.remote_sha("dev"), before)
+
+    def test_factory_drains_cancelled_verifier(self):
+        before = self.remote_sha("dev")
+        tip = self.git(self.wt, "rev-parse", "HEAD")
+        command = """
+import signal, sys, time
+from pathlib import Path
+def drain(*args):
+    time.sleep(.15)
+    Path(sys.argv[1]).touch()
+    sys.exit(0)
+signal.signal(signal.SIGTERM, drain)
+print('ready', flush=True)
+time.sleep(2)
+"""
+        marker = self.base / "drained"
+        with subprocess.Popen([sys.executable, str(SCRIPT), "--factory", tip, TASK, "--verify",
+                               sys.executable, "-c", command, str(marker)], cwd=self.repo,
+                              env=self.env, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True) as proc:
+            self.assertTrue(select.select([proc.stdout], [], [], 10)[0])
+            self.assertEqual(proc.stdout.readline().strip(), "ready")
+            proc.send_signal(signal.SIGTERM)
+            _, err = proc.communicate(timeout=10)
+            self.assertNotEqual(proc.returncode, 0, err)
+            self.assertTrue(marker.exists(), err)
         self.assertEqual(self.remote_sha("dev"), before)
 
     def test_factory_requires_own_checkout(self):

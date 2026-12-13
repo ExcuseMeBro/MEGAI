@@ -9,7 +9,11 @@ Brokan is the only shared log. The reporting process cannot dispatch work or cha
 Ordinary work uses Harness. Parallel writers or a change spanning coupled contracts use
 [Factory](../pi-config/agent/rules/delivery.md): one lead combines isolated branches,
 requests independent review and runs the final suite under the repository lock.
-Install `scripts/megai_deliver.py` as `~/.local/bin/megai-deliver`. Example after review:
+Install `scripts/megai_deliver.py` as `~/.local/bin/megai-deliver` together with the
+matching Pi test guard. Guarded pushes need Node and Git with configured pre-push
+hooks (`git hook list pre-push`, tested on Git 2.54). A one-push hook checks the
+advertised dev tip and outgoing diff alongside existing hooks. An active in-memory
+Pi gate requires its own guarded delivery route instead. Example after review:
 
 ```sh
 megai-deliver --factory "$reviewed_sha" task/example --verify python3 -B -m unittest tests.megai_deliver

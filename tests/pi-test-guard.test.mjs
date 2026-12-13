@@ -268,6 +268,23 @@ test('native Pi: a bash push to dev that skips a test is blocked; the model sees
   assert.notEqual(remoteHead, run('rev-parse', 'HEAD'), 'the push did not happen');
 });
 
+test('native Pi: active review gate refuses opaque delivery wrappers', { timeout: 60000 }, async (t) => {
+  const { work } = repo(t);
+  const { session, faux, fauxAssistantMessage, fauxToolCall } = await piSession(t, work, { tools: ['bash'] });
+  globalThis[REVIEW_GATE] = { label: 'review', approved: [] };
+  t.after(() => { delete globalThis[REVIEW_GATE]; });
+  let result = '';
+  faux.setResponses([
+    fauxAssistantMessage(fauxToolCall('bash', { command: './megai-deliver --factory bad task/x --verify true' })),
+    async (context) => {
+      result = context.messages.at(-1).content.map(b => b.text ?? '').join(' ');
+      return fauxAssistantMessage('Stopped.');
+    },
+  ]);
+  await session.prompt('Deliver it');
+  assert.match(result, /megai-test-guard.*delivery wrapper/);
+});
+
 // Pi-Bolt models also push from the ipython tool (`await bash('git push origin dev')`), which
 // bypassed a bash-only hook. A stand-in ipython tool really runs the cell with python3.
 test('native Pi: an ipython cell that pushes a skipped test to dev is blocked', { timeout: 60000 }, async (t) => {

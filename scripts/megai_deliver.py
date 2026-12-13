@@ -24,6 +24,7 @@ import argparse
 import datetime
 import fcntl
 import os
+import shlex
 import signal
 import subprocess
 import sys
@@ -61,7 +62,8 @@ def git(cwd, *args, network=False, check=True):
 
 
 def out(cwd, *args, **kwargs):
-    return git(cwd, *args, **kwargs).stdout.strip()
+    raw = git(cwd, *args, **kwargs).stdout
+    return raw if "-z" in args else raw.strip()
 
 
 def worktrees(cwd):
@@ -138,40 +140,97 @@ def is_ancestor(cwd, ancestor, descendant):
     return git(cwd, "merge-base", "--is-ancestor", ancestor, descendant, check=False).returncode == 0
 
 
-def verify_candidate(checkout, task, sha, command):
+def push_guard(checkout, base, sha, factory):
+    """Add a one-push hook alongside existing hooks; never replace or skip them."""
+    module = "extensions/megai-test-guard/guard.mjs"
+    guard = Path(__file__).resolve().parents[1] / "pi-config/agent" / module
+    if not guard.is_file():
+        guard = Path.home() / ".pi/agent" / module
+    if not factory and not guard.is_file():
+        return []  # Legacy standalone installation without MEGAI.
+    # Git will compare the advertised old ID again on the server. This also rejects
+    # deletion or an intervening fast-forward without authorising a force push.
+    check = """
+import { readFileSync } from 'node:fs';
+const [module, base, head] = process.argv.slice(1);
+const lines = readFileSync(0, 'utf8').trim().split('\\n');
+const [, src, ref, old] = lines[0].split(' ');
+if (lines.length !== 1 || src !== head || ref !== 'refs/heads/dev' || old !== base) {
+  console.error('delivery base changed; requeue');
+  process.exit(1);
+}
+(await import(module)).checkDelivery(base, head);
+"""
+    command = shlex.join(["node", "--input-type=module", "-e", check, guard.as_uri(), base, sha])
+    flags = ["-c", "hook.megai-pin.event=pre-push", "-c", f"hook.megai-pin.command={command}"]
+    if "megai-pin" not in out(checkout, *flags, "hook", "list", "pre-push", check=False).splitlines():
+        raise Stop(2, "need Git with configured pre-push hook support for guarded delivery")
+    return flags
+
+
+def run_suite(checkout, command, lock_fd):
+    child = None
+    interrupted = None
+
+    def forward(signum, _frame):
+        nonlocal interrupted
+        interrupted = signum
+        if child is not None:
+            try:
+                os.killpg(child.pid, signum)
+            except ProcessLookupError:
+                pass
+
+    previous = {s: signal.signal(s, forward) for s in (signal.SIGTERM, signal.SIGHUP, signal.SIGINT)}
+    try:
+        # The foreground verifier and forked slot guardian share the lease even if
+        # the launcher dies. Give supervising wrappers time to drain on cancellation.
+        with subprocess.Popen(command, cwd=checkout, stdin=subprocess.DEVNULL,
+                              pass_fds=(lock_fd,), start_new_session=True) as child:
+            if interrupted:
+                forward(interrupted, None)
+            try:
+                code = child.wait(timeout=3600)
+            except subprocess.TimeoutExpired:
+                forward(signal.SIGTERM, None)
+                try:
+                    child.wait(timeout=30)
+                except subprocess.TimeoutExpired:
+                    forward(signal.SIGKILL, None)
+                raise
+    except (OSError, subprocess.TimeoutExpired) as exc:
+        raise Stop(4, f"Factory check could not complete ({type(exc).__name__}); not pushed") from None
+    finally:
+        for sig, handler in previous.items():
+            signal.signal(sig, handler)
+    if interrupted or code:
+        raise Stop(4, f"Factory check interrupted or exited {code}; not pushed")
+
+
+def verify_candidate(checkout, task, sha, command, lock_fd):
     def check_tip():
         if (sha_of(checkout, "HEAD") != sha or
                 out(checkout, "symbolic-ref", "-q", "HEAD", check=False) != f"refs/heads/{task}" or
-                dirty_paths(checkout) or operation_in_progress(checkout)):
+                dirty_paths(checkout) or operation_in_progress(checkout) or
+                any(p and (p[0].islower() or p[0] == "S")
+                    for p in out(checkout, "ls-files", "-v", "-z").split("\0"))):
             raise Stop(2, "Factory candidate changed or dirty; review the current task before delivery")
 
     check_tip()
     log(f"Factory checking {sha} in {checkout}")
-    try:
-        # Only explicit operator argv, never shell text or commands read from a ticket.
-        with subprocess.Popen(command, cwd=checkout, stdin=subprocess.DEVNULL,
-                              start_new_session=True) as child:
-            try:
-                code = child.wait(timeout=3600)
-            except BaseException:
-                try:
-                    os.killpg(child.pid, signal.SIGKILL)
-                except ProcessLookupError:
-                    pass
-                raise
-    except (OSError, subprocess.TimeoutExpired) as exc:
-        raise Stop(4, f"Factory check could not complete ({type(exc).__name__}); not pushed") from None
-    if code:
-        raise Stop(4, f"Factory check exited {code}; not pushed")
+    run_suite(checkout, command, lock_fd)
     check_tip()
     log(f"Factory check passed: {sha}")
 
 
-def deliver_dev(task, task_checkout, dev_checkout, remote, reviewed=None, verify=None):
+def deliver_dev(task, task_checkout, dev_checkout, remote, reviewed, verify, lock_fd):
     """Push a pinned SHA. Only ordinary deliveries may rebase or retry."""
     for attempt in (1, 2):
-        git(dev_checkout, "fetch", remote, network=True)
         upstream = f"refs/remotes/{remote}/dev"
+        if reviewed is not None:
+            git(dev_checkout, "fetch", remote, f"refs/heads/dev:{upstream}", network=True)
+        else:
+            git(dev_checkout, "fetch", remote, network=True)
         base = sha_of(dev_checkout, upstream)
         if not base:
             raise Stop(2, f"{remote}/dev does not exist")
@@ -181,7 +240,7 @@ def deliver_dev(task, task_checkout, dev_checkout, remote, reviewed=None, verify
         if reviewed is not None:
             if not sha or sha != reviewed or not is_ancestor(dev_checkout, base, sha):
                 raise Stop(2, f"stale Factory candidate: sync {task} with {remote}/dev, review the new SHA and requeue")
-            verify_candidate(task_checkout, task, sha, verify)
+            verify_candidate(task_checkout, task, sha, verify, lock_fd)
             if (out(dev_checkout, "symbolic-ref", "-q", "HEAD", check=False) != "refs/heads/dev" or
                     operation_in_progress(dev_checkout)):
                 raise Stop(2, "dev checkout changed during verification; not pushed")
@@ -196,11 +255,17 @@ def deliver_dev(task, task_checkout, dev_checkout, remote, reviewed=None, verify
             if reviewed is not None:
                 raise Stop(2, f"save conflicting changes in {dev_checkout} on a wip/ branch, then requeue Factory")
             raise Stop(2, wip_fallback(dev_checkout, task, remote, sha, blocked))
-        pushed = git(dev_checkout, "push", "--no-follow-tags", remote, f"{sha}:refs/heads/dev", network=True, check=False)
+        flags = push_guard(dev_checkout, base, sha, reviewed is not None)
+        pushed = git(dev_checkout, *flags, "push", "--no-follow-tags", remote, f"{sha}:refs/heads/dev",
+                     network=True, check=False)
         if pushed.returncode == 0:
+            if out(dev_checkout, "symbolic-ref", "-q", "HEAD", check=False) != "refs/heads/dev":
+                raise Stop(5, f"pushed {sha} to {remote}/dev; checkout switched, reconcile dev and clean up")
             git(dev_checkout, "merge", "--ff-only", "--quiet", sha)
             return sha
         git(dev_checkout, "fetch", remote, network=True)
+        if reviewed is not None and "delivery base changed; requeue" in pushed.stderr:
+            raise Stop(2, f"{remote}/dev moved or disappeared; review and requeue")
         if sha_of(dev_checkout, upstream) == base:
             raise Stop(4, f"git push {remote} dev failed:\n{(pushed.stderr or pushed.stdout).strip()}")
         if reviewed is not None:
@@ -265,10 +330,10 @@ def run(args):
         finally:
             signal.alarm(0)
             signal.signal(signal.SIGALRM, previous)
-        return deliver_locked(args)
+        return deliver_locked(args, handle.fileno())
 
 
-def deliver_locked(args):
+def deliver_locked(args, lock_fd):
     here = Path.cwd()
     # The remote lands in `git push <remote> ...` argv; only a configured remote name may
     # get there (`--remote=--force` must never become a force push).
@@ -301,7 +366,7 @@ def deliver_locked(args):
         git(dev_checkout, "worktree", "add", "--quiet", str(task_checkout), args.task)
 
     pre_tip = sha_of(dev_checkout, f"refs/heads/{args.task}")
-    sha = deliver_dev(args.task, task_checkout, dev_checkout, args.remote, args.factory, args.verify)
+    sha = deliver_dev(args.task, task_checkout, dev_checkout, args.remote, args.factory, args.verify, lock_fd)
     log(f"pushed {sha} to {args.remote}/dev")
     targets = ["dev"]
     if args.main:
