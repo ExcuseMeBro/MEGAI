@@ -10,9 +10,11 @@ import os
 from pathlib import Path
 import plistlib
 import re
+import selectors
 import subprocess
 import sys
 import tempfile
+import time
 
 
 HOME = Path.home()
@@ -20,6 +22,7 @@ STATE = HOME / ".pi/agent/state/team"
 SLUG = r"[a-z0-9][a-z0-9_-]{0,63}"
 FLOW_FILE = "flow-v1.json"
 TASK = re.compile(rf"{SLUG}#[0-9]{{1,15}}")
+METRICS_KEY = re.compile(r"[a-z][a-z0-9_-]{1,30}#[0-9]{1,6}")
 HISTORY = 32
 STATES = ("backlog", "todo", "doing", "review", "done", "other")
 ACTIONS = ("human", "approval", "access", "scope", "decision")
@@ -266,12 +269,12 @@ def refresh_board():
 
 def session_spans(key):
     # megai_task_metrics.TASK_RE cannot attribute all valid Brokan keys.
-    if not re.fullmatch(r"[a-z][a-z0-9_-]{1,30}#[0-9]{1,6}", key):
+    if not METRICS_KEY.fullmatch(key):
         raise ValueError("unsupported metrics key")
     # Optional on-demand join. Do not persist or forward raw CLI output or tool names.
     result = subprocess.run(
         [HOME / ".local/bin/megai-task-metrics", "--task", key, "--since", "1d",
-         "--json", "--no-brokan", "--top", "0", "--jobs", "1"],
+         "--json", "--no-brokan", "--strict-io", "--top", "0", "--jobs", "1"],
         stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, check=True, timeout=60,
     )
     data = json.loads(result.stdout)
@@ -279,7 +282,7 @@ def session_spans(key):
         raise ValueError("sessions")
     spans = []
     for row in data["sessions"]:
-        if not isinstance(row, dict) or not isinstance(row["task"], str):
+        if not isinstance(row, dict) or not METRICS_KEY.fullmatch(row["task"]):
             raise ValueError("session")
         if row["task"] != key:  # task-metrics also matches incidental mentions
             continue
@@ -289,11 +292,31 @@ def session_spans(key):
 
 def worker_spans(key):
     # Only the validated key leaves the Mac. The remote command cannot query its old board.
-    result = subprocess.run(
-        [HOME / ".local/bin/worker", "exec", "--", ".local/bin/megai-team", "--trace", key, "--sessions"],
-        stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, check=True, timeout=90,
-    )
-    data = json.loads(result.stdout)
+    command = [HOME / ".local/bin/worker", "exec", "--", ".local/bin/megai-team",
+               "--worker-v1", "--trace", key, "--sessions"]
+    output = bytearray()
+    deadline = time.monotonic() + 90
+    with selectors.DefaultSelector() as selector, subprocess.Popen(
+        command, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+    ) as proc:
+        try:
+            selector.register(proc.stdout, selectors.EVENT_READ)
+            while True:
+                remaining = deadline - time.monotonic()
+                if remaining <= 0 or not selector.select(remaining):
+                    raise subprocess.TimeoutExpired(command, 90)
+                chunk = os.read(proc.stdout.fileno(), 65536)
+                if not chunk:
+                    break
+                if len(output) + len(chunk) > 1024 * 1024:
+                    raise ValueError("oversized worker response")
+                output.extend(chunk)
+            if proc.wait(timeout=deadline - time.monotonic()):
+                raise subprocess.CalledProcessError(proc.returncode, command)
+        finally:
+            if proc.poll() is None:
+                proc.kill()
+    data = json.loads(output)
     if (not isinstance(data, dict) or data["host"] != "worker" or data["task"] != key
             or not isinstance(data["sessions_1d"], list)):
         raise ValueError("worker response")
@@ -307,6 +330,8 @@ def checked_span(row):
     span = {"source": row["source"], "kind": row["kind"]}
     for field in ("start", "end"):
         span[field] = datetime.strptime(row[field], "%Y-%m-%dT%H:%M:%SZ").isoformat() + "Z"
+    if span["end"] < span["start"]:
+        raise ValueError("session interval")
     for field in ("wall_s", "tool_calls", "failed_tool_calls", "retries"):
         value = row[field]
         if type(value) is not int or value < 0:
@@ -339,6 +364,7 @@ def main(*, worker_host=False):
     modes = parser.add_mutually_exclusive_group()
     if worker_host:
         parser.description = "Worker metrics only. Use the Mac for Brokan history and inbox."
+        parser.add_argument("--worker-v1", action="store_true", help=argparse.SUPPRESS)
         parser.set_defaults(inbox=False, launch_agent=False, project=None, details=False, refresh=False)
     else:
         modes.add_argument("--inbox", action="store_true", help="cached decisions and recent reviews (JSON)")

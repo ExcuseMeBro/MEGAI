@@ -24,12 +24,14 @@ characters.
 import argparse
 from collections import Counter, defaultdict
 from datetime import datetime, timedelta, timezone
+from functools import partial
 import hashlib
 import json
 import os
 from pathlib import Path
 import re
 import sqlite3
+import stat
 import sys
 import time
 
@@ -567,12 +569,14 @@ def _iso(ts):
     return datetime.fromtimestamp(ts, timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
 
 
-def analyze_file(job):
+def analyze_file(job, *, strict_io=False):
     source, path, gap_threshold = job
     session = Session(source, path)
     try:
         PARSERS[source](path, session)
     except OSError:
+        if strict_io:
+            raise
         return None
     if not session.events:
         return None
@@ -604,15 +608,37 @@ def find_files(roots, since_ts):
             yield size, source, str(path)
 
 
-def collect(roots, since_ts, gap_threshold, jobs):
-    files = sorted(find_files(roots, since_ts), reverse=True)
+def strict_files(roots, since_ts):
+    # Path.rglob suppresses directory scan errors. Missing optional agent homes
+    # are normal; losing access to an existing tree or log is not an empty result.
+    def fail(error):
+        raise error
+
+    for source, root in roots:
+        try:
+            os.stat(root)
+        except FileNotFoundError:
+            continue
+        for folder, _, names in os.walk(root, onerror=fail):
+            for name in names:
+                if name.endswith(".jsonl"):
+                    path = os.path.join(folder, name)
+                    info = os.lstat(path)
+                    if stat.S_ISREG(info.st_mode) and info.st_mtime >= since_ts:
+                        yield info.st_size, source, path
+
+
+def collect(roots, since_ts, gap_threshold, jobs, *, strict_io=False):
+    find = strict_files if strict_io else find_files
+    analyze = partial(analyze_file, strict_io=strict_io)
+    files = sorted(find(roots, since_ts), reverse=True)
     work = [(source, path, gap_threshold) for _, source, path in files]
     if jobs > 1 and len(work) > 4:
         import multiprocessing
         with multiprocessing.get_context("spawn").Pool(jobs) as pool:
-            results = list(pool.imap_unordered(analyze_file, work, chunksize=2))
+            results = list(pool.imap_unordered(analyze, work, chunksize=2))
     else:
-        results = [analyze_file(job) for job in work]
+        results = [analyze(job) for job in work]
     sessions = [r for r in results if r and r["end_ts"] >= since_ts]
     # A Claude subagent with no task of its own works for its parent session's task.
     parents = {s["id"]: s for s in sessions if s["kind"] == "main"}
@@ -684,7 +710,7 @@ def build_report(args):
         roots += [("claude", r) for r in args.claude_root]
     if args.source in ("codex", "all"):
         roots += [("codex", r) for r in args.codex_root]
-    sessions = collect(roots, since_ts, args.gap * 60, args.jobs)
+    sessions = collect(roots, since_ts, args.gap * 60, args.jobs, strict_io=args.strict_io)
     if args.task:
         wanted = args.task.lower()
         sessions = [s for s in sessions if s["task"] == wanted or wanted in s["task_ids"]]
@@ -812,13 +838,25 @@ def main(argv=None):
     parser.add_argument("--codex-root", action="append", help="Codex sessions dir (repeatable)")
     parser.add_argument("--brokan-db", default=os.environ.get("BROKAN_DB", str(Path.home() / "brokan/brokan.db")))
     parser.add_argument("--no-brokan", action="store_true")
+    parser.add_argument("--strict-io", action="store_true", help="fail on session scan or read errors")
     args = parser.parse_args(argv)
     args.pi_root = args.pi_root or [str(Path.home() / ".pi/agent/sessions")]
     # Every Claude home: T3 Code runs extra accounts from ~/.claude-<N>.
-    args.claude_root = args.claude_root or [str(p) for p in sorted(Path.home().glob(".claude*/projects")) if p.is_dir()]
     args.codex_root = args.codex_root or [str(Path.home() / ".codex/sessions")]
     args.top = max(0, args.top)
-    report = build_report(args)
+    try:
+        if not args.claude_root:
+            if args.strict_io:
+                with os.scandir(Path.home()) as entries:
+                    args.claude_root = [os.path.join(e.path, "projects") for e in entries
+                                        if e.name.startswith(".claude") and e.is_dir()]
+            else:
+                args.claude_root = [str(p) for p in sorted(Path.home().glob(".claude*/projects")) if p.is_dir()]
+        report = build_report(args)
+    except OSError:
+        if not args.strict_io:
+            raise
+        parser.error("unable to scan or read agent sessions")
     if args.json:
         json.dump(report, sys.stdout, indent=1)
         sys.stdout.write("\n")

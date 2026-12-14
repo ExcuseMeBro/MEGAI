@@ -54,7 +54,7 @@ and move the plist out of LaunchAgents. The manual command still works.
 
 ## Local event views
 
-For an existing install, first verify both live files match the previous revision.
+For an existing install, first verify all three live files match the previous revision.
 Keep a private rollback copy. The plist is unchanged. No new service or iii install.
 
 ```sh
@@ -62,14 +62,17 @@ set -e
 tool="$HOME/.local/bin/megai-team"
 rule="$HOME/.pi/agent/rules/team.md"
 backup=$(mktemp -d "$HOME/.pi/agent/state/team-backup.XXXXXX")
-cp -p "$tool" "$rule" "$backup/"
+metrics="$HOME/.local/bin/megai-task-metrics"
+cp -p "$tool" "$metrics" "$rule" "$backup/"
+install -m 700 scripts/megai_task_metrics.py "$metrics"
 install -m 700 scripts/megai_team.py "$tool"
 install -m 600 pi-config/agent/rules/team.md "$rule"
 "$tool" --refresh
 "$tool" --discover
 ```
 
-Roll back with `cp -p "$backup/megai-team" "$tool"` and
+Roll back with `cp -p "$backup/megai-team" "$tool"`,
+`cp -p "$backup/megai-task-metrics" "$metrics"` and
 `cp -p "$backup/team.md" "$rule"`. The old tool ignores the new snapshot.
 Query the upgraded helper:
 
@@ -115,9 +118,9 @@ backup of replaced files. From the same revision, on the worker:
 
 ```sh
 install -d -m 700 ~/.local/lib/megai-team
+install -m 700 scripts/megai_task_metrics.py ~/.local/bin/megai-task-metrics
 install -m 600 scripts/megai_team.py ~/.local/lib/megai-team/megai_team.py
 install -m 700 scripts/megai_team_worker.py ~/.local/bin/megai-team
-install -m 700 scripts/megai_task_metrics.py ~/.local/bin/megai-task-metrics
 install -m 600 pi-config/agent/rules/team.md ~/.pi/agent/rules/team.md
 megai-team --discover
 megai-team --trace 'megai#2280' --sessions
@@ -132,6 +135,9 @@ worker exec -- .local/bin/megai-team --discover
 megai-team --trace 'megai#2280' --sessions --worker
 ```
 
+Upgrade metrics first on both hosts. Traces require `--strict-io` so unreadable
+logs are errors. The Mac requires a worker-only protocol flag (older helpers
+reject it) and rejects replies over 1 MiB or taking more than 90 seconds.
 Only an explicit `--worker` sends the task key via `worker exec`. The Mac joins
 `worker_sessions_1d` alongside its own `sessions_1d` and observed board events.
 These are per-host agent sessions, not container jobs or distinct people. No raw

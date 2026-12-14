@@ -333,7 +333,9 @@ class FlowTest(unittest.TestCase):
             with self.subTest(key=key):
                 self.assertEqual(key, self.query("--trace", key)["task"])
                 self.query("--trace", key, "--sessions", code=1)
-        for rows in ({}, "", [None]):
+        for rows in ({}, "", [None], [{"task": ""}], [{"task": "bad"}],
+                     [dict(task="app#1", source="pi", kind="main", start="2026-12-10T08:00:01Z",
+                           end="2026-12-10T08:00:00Z", wall_s=1, tool_calls=0, failed_tool_calls=0, retries=0)]):
             with self.subTest(rows=rows):
                 self.run.return_value.stdout = json.dumps({"sessions": rows})
                 self.query("--trace", "app#1", "--sessions", code=1)
@@ -370,6 +372,7 @@ class FlowTest(unittest.TestCase):
                          worker("--trace", "app#1", "--sessions"))
         self.run.assert_called_once()
         self.assertIn("--no-brokan", self.run.call_args.args[0])
+        self.assertIn("--strict-io", self.run.call_args.args[0])
         self.export.assert_not_called()
         self.assertFalse(team.STATE.exists())
 
@@ -382,23 +385,28 @@ class FlowTest(unittest.TestCase):
                     end="2026-12-10T08:01:01Z", wall_s=61, tool_calls=2,
                     failed_tool_calls=1, retries=1)
         reply = dict(task="app#1", host="worker", sessions_1d=[dict(span, title="private")])
-        def responses(data):
-            return [subprocess.CompletedProcess([], 0, '{"sessions":[]}'),
-                    subprocess.CompletedProcess([], 0, json.dumps(data))]
-        self.run.side_effect = responses(reply)
+        worker = self.root / ".local/bin/worker"
+        worker.parent.mkdir(parents=True)
+        worker.write_text("""#!/bin/sh
+[ "$#" = 7 ] && [ "$1 $2 $3 $4 $5 $6 $7" = "exec -- .local/bin/megai-team --worker-v1 --trace app#1 --sessions" ] || exit 2
+exec /bin/cat "$0.reply"
+""")
+        worker.chmod(0o700)
+        output = worker.with_suffix(".reply")
+        output.write_text(json.dumps(reply))
+        self.run.return_value.stdout = '{"sessions":[]}'
         trace = self.query(*flags)
         self.assertEqual([], trace["sessions_1d"])
         self.assertEqual([span], trace["worker_sessions_1d"])
-        cmd = self.run.call_args.args[0]
-        self.assertEqual([self.root / ".local/bin/worker", "exec", "--", ".local/bin/megai-team",
-                          "--trace", "app#1", "--sessions"], cmd)
         self.assertNotIn("private", str(trace))
         self.assertNotIn("sessions", self.path.read_text())
         for bad in (dict(reply, task="app#2"), dict(reply, host="mac"),
                     dict(reply, sessions_1d={}), dict(reply, sessions_1d=[dict(span, retries=True)])):
-            self.run.side_effect = responses(bad)
+            output.write_text(json.dumps(bad))
             self.query(*flags, code=1)
-        self.run.side_effect = [responses(reply)[0], subprocess.CalledProcessError(3, "worker")]
+        output.write_text(json.dumps(reply) + " " * (1024 * 1024))
+        self.query(*flags, code=1)
+        output.unlink()
         self.query(*flags, code=1)
         with self.assertRaises(SystemExit):
             self.query("--worker", "--inbox")

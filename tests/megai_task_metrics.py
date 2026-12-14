@@ -13,6 +13,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from unittest.mock import patch
 
 SCRIPT = Path(__file__).resolve().parents[1] / "scripts/megai_task_metrics.py"
 spec = importlib.util.spec_from_file_location("megai_task_metrics", SCRIPT)
@@ -20,6 +21,26 @@ metrics = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(metrics)
 
 SECRET = "sk-abcdef1234567890abcdef1234"
+
+
+class CollectionTest(unittest.TestCase):
+    def test_strict_collection_rejects_unreadable_session(self):
+        with tempfile.TemporaryDirectory() as root:
+            write_jsonl(Path(root) / "ok.jsonl", pi_fixture())
+            bad = Path(root) / "unreadable.jsonl"
+            bad.touch()
+            def read(path, *args, **kwargs):
+                if Path(path) == bad:
+                    raise PermissionError("private")
+                return open(path, *args, **kwargs)
+            with patch.object(metrics, "open", read, create=True):
+                roots = [("pi", root)]
+                self.assertEqual(["megai#1790"], [s["task"] for s in metrics.collect(roots, 0, 300, 1)])
+                with self.assertRaises(PermissionError):
+                    metrics.collect(roots, 0, 300, 1, strict_io=True)
+            with patch("os.scandir", side_effect=PermissionError("private")):
+                with self.assertRaises(PermissionError):
+                    metrics.collect(roots, 0, 300, 1, strict_io=True)
 
 
 def ts(minute, second=0, hour=10):

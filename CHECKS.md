@@ -1,5 +1,6 @@
 # Checks
 
+- `python3 -B -m unittest tests.megai_team tests.megai_task_metrics` passes: a worker join uses the worker-only protocol; unreadable logs, invalid metrics and oversized replies must not produce successful traces (source: megai#2280)
 - `/usr/bin/python3 -B -m unittest tests.megai_team` passes: a damaged flow index fails closed without suppressing a valid morning brief; delayed requests cannot overwrite clears; inconsistent actions and invalid metrics fail rather than look empty (source: megai#2280)
 
 - `python3 -B -m unittest tests.megai_deliver` and `node --test tests/pi-test-guard.test.mjs` pass: Factory refuses a moved base, hidden edits and weakened tests, drains cancelled checks, respects session gates and never merges into a switched main (source: megai#2213)
