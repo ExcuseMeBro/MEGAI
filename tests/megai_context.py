@@ -49,6 +49,12 @@ class ContextTest(unittest.TestCase):
             self.source.write_bytes(data)
             self.call(*args, ok=False)
 
+    def test_literal_arguments_never_enable_full_source(self):
+        self.call("--", "pkg/test.py", "--repair", ok=False)
+        self.call("pkg/test.py", "--repair", ok=False)
+        self.source.rename(self.root / "-target.py")
+        self.assertIn("def run", self.call("--", "-target.py", "run"))
+
     def test_repair_path_is_local_and_unambiguous(self):
         (self.root / "link.py").symlink_to(self.source)
         (self.root / "alias").symlink_to("pkg")

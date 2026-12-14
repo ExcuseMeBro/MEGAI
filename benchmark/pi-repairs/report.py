@@ -17,7 +17,7 @@ def report():
     totals = {"read": [], "attach": []}
     for i, case in enumerate(CASES):
         name = case[0]
-        ref, broken, _ = fixture(i)
+        ref, broken, prompt = fixture(i)
         clean = inspect.getsource(ref).encode()
         red, passed = check(i, clean)
         if len(broken.encode()) > 2048:
@@ -25,8 +25,14 @@ def report():
         order = ("read", "attach") if i % 2 == 0 else ("attach", "read")
         for arm, row in zip(order, rows[2*i:2*i+2]):
             calls = row["tools"].split("+")
-            tokens = sum(int(row[k]) for k in ("input", "output", "cacheRead", "cacheWrite"))
-            if (row["kind"] != arm or row["case"] != name
+            usage = [int(row[k]) for k in ("input", "output", "cacheRead", "cacheWrite")]
+            tokens = sum(usage)
+            if (row["kind"] != arm or row["case"] != name or min(usage) < 0
+                    or row["run"] != f"{i:02d}-{arm}" or row["stop"] != "stop"
+                    or row["provider"] != "openai-codex" or row["model"] != "gpt-6.3-astra"
+                    or row["thinking"] != "high" or row["pi"] != "1.10.0"
+                    or row["prompt_sha256"] != hashlib.sha256(prompt.encode()).hexdigest()
+                    or row["source_sha256"] != hashlib.sha256(broken.encode()).hexdigest()
                     or int(row["totalTokens"]) != tokens or tokens <= 0
                     or row["sha256"] != hashlib.sha256(clean).hexdigest()
                     or (int(row["red"]), int(row["passed"])) != (red, passed)

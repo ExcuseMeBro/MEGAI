@@ -41,10 +41,16 @@ measurement is not model generation speed or a full-project performance claim.
 ## Recheck offline
 
 From the repo root on the same Xcode Python: `/usr/bin/python3 -B benchmark/pi-repairs/report.py`.
+Also run `/usr/bin/python3 -B benchmark/pi-repairs/test_report.py` for tamper cases.
 No model calls. Checks the ordered [run ledger](records.csv), hashes against the
 installed originals, token arithmetic, red controls (615 failures per arm), test
 counts and adoption rule. Other stdlib revisions may not match. This cannot
 reconstruct provider timing or independently attest the original sessions.
+Provenance columns were joined after collection: run = unique trial directory
+(not a provider ID), hashes from the unchanged fixture generator, Pi version
+from preflight, thinking from pinned CLI arguments. The collector required
+provider/model on every assistant response, normal stop and exit 0 before
+recording a run. No transcripts, host paths or provider session IDs retained.
 
 ## Reproduce with model access (consumes quota)
 

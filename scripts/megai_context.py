@@ -112,24 +112,23 @@ def packet(path, symbols, known):
 
 
 def main():
-    parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
-    parser.add_argument("file", help="regular UTF-8 .py file below cwd, <=1 MiB")
-    parser.add_argument("--repair", action="store_true",
-                        help="print one approved complete .py attachment (UTF-8 LF, <=2 KiB); no upload")
-    parser.add_argument("symbols", nargs="*", help="1–32 direct names, e.g. parse Report.render")
-    parser.add_argument("--known", help="previous stamp for text still in context; skip identical input")
-    args = parser.parse_intermixed_args()
-    if args.repair:
-        if args.symbols or args.known is not None:
+    parser = argparse.ArgumentParser(
+        description=__doc__, allow_abbrev=False,
+        epilog="Or: %(prog)s --repair FILE (print one approved UTF-8 LF attachment <=2 KiB; no upload)")
+    # Whole-file access must be explicit, never a symbol reinterpreted after '--'.
+    if sys.argv[1:2] == ["--repair"]:
+        if len(sys.argv) != 3:
             parser.error("--repair takes one file only")
         try:
-            sys.stdout.buffer.write(repair_packet(args.file).encode())
+            sys.stdout.buffer.write(repair_packet(sys.argv[2]).encode())
         except (OSError, ValueError):
             print("megai-context: unsuitable repair file; use direct read", file=sys.stderr)
             return 1
         return 0
-    if not args.symbols:
-        parser.error("provide symbols or explicitly request --repair")
+    parser.add_argument("file", help="regular UTF-8 .py file below cwd, <=1 MiB")
+    parser.add_argument("symbols", nargs="+", help="1–32 direct names, e.g. parse Report.render")
+    parser.add_argument("--known", help="previous stamp for text still in context; skip identical input")
+    args = parser.parse_args()
     if args.known is not None and not re.fullmatch("[0-9a-f]{64}", args.known):
         parser.error("expected a full stamp")
     try:
