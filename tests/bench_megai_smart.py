@@ -2,10 +2,12 @@
 import argparse
 from collections import Counter, defaultdict
 import json
+import os
 from pathlib import Path
 import statistics
 import subprocess
 import sys
+import tempfile
 import time
 
 
@@ -14,6 +16,26 @@ TEAM = ROOT / "scripts/megai_team.py"
 CONTEXT = ROOT / "scripts/megai_context.py"
 FILE = "scripts/megai_task_metrics.py"
 NAMES = ("summarize", "build_report")
+
+
+def check_fixture():
+    at = "2026-12-15T00:00:00+00:00"
+    cards = {}
+    for key, need in [("app#1", "approval"), ("app#2", None)]:
+        event = dict(at=at, status="review", need=need)
+        cards[key] = dict(status="review", need=need, events=[event])
+    data = dict(observed_at=at, projects=["app"], cards=cards,
+                inbox=[dict(task="app#1", action="review"), dict(task="app#2", action="review"),
+                       dict(task="app#1", action="approval")])
+    with tempfile.TemporaryDirectory() as home:
+        state = Path(home) / ".pi/agent/state/team"
+        state.mkdir(parents=True)
+        (state / "flow-v1.json").write_text(json.dumps(data))
+        result = subprocess.check_output([sys.executable, "-IB", TEAM, "--inbox", "--counts", "--ready"],
+                                         env=dict(os.environ, HOME=home), timeout=10)
+    if json.loads(result) != dict(observed_at=at, counts={"app": {"approval": 1, "review": 2}},
+                                  ready=["app#2"]):
+        raise ValueError("blocked-review fixture mismatch")
 
 
 def measure(*commands):
@@ -28,7 +50,15 @@ def benchmark(rounds, trace, baseline):
         raise ValueError("positive rounds and either both --trace/--baseline or neither")
     inbox = [TEAM, "--inbox"]
     packet = [CONTEXT, FILE, *NAMES]
-    receipt = measure(packet)[1][0].splitlines()[0].split()[-1].decode()
+    first_ms, (initial,) = measure(packet)
+    receipt = initial.splitlines()[0].split()[-1].decode()
+    # Independently inspected source ranges at c30821c. Re-check if metrics moves.
+    lines = (ROOT / FILE).read_bytes().splitlines(keepends=True)
+    reference = [f"{FILE}:{a}-{b}\n".encode() + b"".join(lines[a-1:b])
+                 for a, b in [(479, 566), (705, 737)]]
+    if initial.split(b"\n", 1)[1] != b"".join(reference):
+        raise ValueError("first packet does not match inspected source")
+    check_fixture()
     jobs = {
         "two_processes": [[CONTEXT, FILE, name] for name in NAMES],
         "batch": [packet], "reuse": [[*packet, "--known", receipt]],
@@ -50,7 +80,7 @@ def benchmark(rounds, trace, baseline):
         if trace and result["serial"] != result["parallel"]:
             raise ValueError("traces differ; use a stable task and snapshot")
         bodies = [s.split(b"\n", 1)[1] for s in result["two_processes"]]
-        if (b"".join(bodies) != result["batch"][0].split(b"\n", 1)[1]
+        if (bodies != reference or result["batch"][0] != initial
                 or result["reuse"] != [b"unchanged\n"]):
             raise ValueError("context mismatch")
         raw = json.loads(result["raw"][0])
@@ -71,7 +101,7 @@ def benchmark(rounds, trace, baseline):
                 or a != {k: expected[k] for k in ("observed_at", "counts")}
                 or b != {k: expected[k] for k in ("observed_at", "ready")}):
             raise ValueError("inbox mismatch or changed snapshot")
-    return dict(rounds=rounds, actions=len(raw["inbox"]), file_bytes=(ROOT / FILE).stat().st_size,
+    return dict(rounds=rounds, first_ms=round(first_ms, 2), actions=len(raw["inbox"]), file_bytes=(ROOT / FILE).stat().st_size,
                 bytes_last=sizes, median_ms={k: round(statistics.median(v), 2) for k, v in samples.items()})
 
 

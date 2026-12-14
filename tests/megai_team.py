@@ -6,7 +6,9 @@ import os
 from threading import Barrier, BrokenBarrierError, Event
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
+import signal
 import subprocess
+import sys
 import tempfile
 import unittest
 from unittest.mock import Mock, patch
@@ -453,11 +455,14 @@ exec /bin/cat "$0.reply"
         self.export.return_value = [board(card(1)), board(card(1, project="x"), slug="x")]
         team.refresh_board()
         barrier = Barrier(2, timeout=3)
-        def join(key):
+        def join(key, *args):
             barrier.wait()
             return []
         with patch.object(team, "session_spans", side_effect=join) as local, \
-                patch.object(team, "worker_spans", side_effect=join) as remote:
+                patch.object(team, "worker_spans", side_effect=join) as remote, \
+                patch.object(team.subprocess, "Popen") as start:
+            proc = start.return_value.__enter__.return_value
+            proc.wait.return_value = 0
             for key in ("x#1", "app#2"):
                 self.query("--trace", key, "--sessions", "--worker", code=1)
             local.assert_not_called()
@@ -465,10 +470,45 @@ exec /bin/cat "$0.reply"
             result = self.query("--trace", "app#1", "--sessions", "--worker")
             self.assertEqual([], result["worker_sessions_1d"])
             self.assertEqual([], result["sessions_1d"])
-            remote.assert_called_once_with("app#1")
+            remote.assert_called_once()
+            self.assertEqual("app#1", remote.call_args.args[0])
             local.side_effect = ValueError("private")
             remote.side_effect = None
-            self.query("--trace", "app#1", "--sessions", "--worker", code=1)
+            proc.returncode = None
+            with patch.object(team.os, "killpg") as kill:
+                self.query("--trace", "app#1", "--sessions", "--worker", code=1)
+                kill.assert_called_once_with(proc.pid, signal.SIGKILL)
+
+    def test_interrupt_reaps_stalled_worker_before_join(self):
+        self.export.return_value = [board(card(1))]
+        team.refresh_board()
+        home = self.root / "child"
+        state = home / ".pi/agent/state/team"
+        state.mkdir(parents=True)
+        (state / team.FLOW_FILE).write_bytes(self.path.read_bytes())
+        worker = home / ".local/bin/worker"
+        worker.parent.mkdir(parents=True)
+        worker.write_text(f"#!{sys.executable} -I\n"
+                          "import os, signal\nsignal.alarm(5)\n"
+                          "with open('pid','w') as f: f.write(str(os.getpid()))\n"
+                          "os.kill(os.getppid(), signal.SIGINT)\nsignal.pause()\n")
+        metrics = worker.with_name("megai-task-metrics")
+        metrics.write_text("#!/bin/sh\nprintf '{\"sessions\":[]}'\n")
+        for f in (metrics, worker):
+            f.chmod(0o700)
+        with subprocess.Popen([sys.executable, "-IB", Path(team.__file__).resolve(),
+                               "--trace", "app#1", "--sessions", "--worker"],
+                              env=dict(os.environ, HOME=str(home)), cwd=home,
+                              stdout=subprocess.PIPE, stderr=subprocess.PIPE, start_new_session=True) as cli:
+            try:
+                out, err = cli.communicate(timeout=2)
+            except subprocess.TimeoutExpired:
+                cli.kill()
+                self.fail("interrupt blocked on worker")
+        self.assertEqual(b"", out)
+        self.assertIn(b"KeyboardInterrupt", err)
+        with self.assertRaises(ProcessLookupError):
+            os.kill(int((home / "pid").read_text()), 0)
 
     def test_conflicting_scope_is_not_a_fallback(self):
         for flags in (["--trace", "app#1;id"], ["--sessions"], ["--trace", "app#1", "--project", "x"],

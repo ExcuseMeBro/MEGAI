@@ -186,14 +186,43 @@ git show c30821c:scripts/megai_team.py > "$base" &&
 rm -f "$base"
 ```
 
-Eight Mac rounds with 68 actions: two symbol processes 177.73 ms vs one
-88.74 ms; two projections 251.21 ms vs one 134.58 ms (medians). Batch from
-the second needed result, not speculatively. Whole source 41,225 bytes,
-two definitions 6,035 bytes, unchanged receipt 10 bytes. The receipt still
-cost 81.66 ms, so do not revalidate an already known fresh packet. Both
-projections used 1,672 vs 4,881 raw bytes but took 134.58 vs 128.98 ms.
-An explicit two-host trace took 974.66 vs 1,330.15 ms serial, with identical
-output. Bytes aren't tokens and these times don't measure coding throughput.
+Eight Mac rounds with 68 actions. The first two-definition request in this run
+took 89.69 ms (no receipt, OS caches not flushed). Subsequent medians: two
+separate symbol processes 172.07 ms vs one 86.19 ms, two projections 239.97 ms
+vs one 131.29 ms. **Batch from the second needed result**, not speculatively.
+Whole source 41,225 bytes, two definitions 6,035 bytes, unchanged receipt 10
+bytes. The receipt still cost 80.61 ms, so do not revalidate an already known
+fresh packet. Both projections used 1,672 vs 4,881 raw bytes but took 131.29
+vs 119.41 ms. A two-host trace took 938.34 vs 1,450.43 ms serial, identical
+output. The trial checks inspected metrics ranges and a fixed blocked-review
+fixture separately from live consistency. Bytes aren't tokens.
+
+### Controlled coding trial (Mac, one task)
+
+Six isolated Pi runs (openai-codex/gpt-6.3-astra, high, read/edit, no session
+or extensions). Each started with the same stub and task: dedent text, then
+prefix only lines whose first non-whitespace character is `>`, preserving
+whitespace, using the two public textwrap functions. Vary only the supplied
+reference: installed textwrap.py in full (19,407 bytes), a fresh dedent/indent
+packet (2,470 bytes), or ideal known ranges via inspect (2,360 bytes). Run
+full, packet, ranges, then reverse. Times include acquisition, CLI startup
+and edits, not independent verification. Every solution passed the same 125
+cases (margins, tabs, empty lines, markers, CRLF and trailing newlines).
+No reused receipts in coding runs. Means, summing Pi usage across turns:
+
+| Reference | Turns by run | Input | Output | Cache read | Total | Prep ms | Wall s |
+| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Full | 3, 4 | 5816 | 174.5 | 14169 | 20159.5 | 0.05 | 12.280 |
+| Packet | 4, 3 | 2030 | 148.5 | 4704 | 6882.5 | 104.25 | 12.631 |
+| Known ranges | 4, 4 | 2024.5 | 153 | 5543.5 | 7721 | 2.40 | 13.824 |
+
+For this task one packet already saved 3,786 input tokens against full source,
+but not against narrow ranges. Use existing ranges first. If another tool turn
+or missing dependencies would consume that saving, widen the read instead.
+Total includes cache reads; it is not a bill. There was **no demonstrated
+coding speedup** (packet +0.35 s vs full). Two runs per arm, preselected
+names and variable service latency do not establish a global file-size or
+time threshold. Keep this a targeted choice, not a mandatory preprocessing step.
 
 ## Reproduce the local benchmark
 

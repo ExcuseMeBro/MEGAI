@@ -5,6 +5,9 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from unittest.mock import patch
+
+from scripts import megai_context as context
 
 CLI = Path(__file__).resolve().parents[1] / "scripts/megai_context.py"
 
@@ -50,6 +53,24 @@ class ContextTest(unittest.TestCase):
         self.call(*args, "--known", "invalid", ok=False)
         self.source.unlink()
         self.call(*args, "--known", stamp, ok=False)
+
+    def test_atomic_directory_swap_during_read_rejects_previous_receipt(self):
+        stamp = self.call("pkg/test.py", "run").split()[1]
+        original = os.fstat
+        def swap(fd):
+            info = original(fd)
+            if not (self.root / "previous").exists():
+                self.source.parent.rename(self.root / "previous")
+                self.source.parent.mkdir()
+                self.source.write_text("def run(): return 3")
+            return info
+        cwd = os.getcwd()
+        try:
+            os.chdir(self.root)
+            with patch.object(context.os, "fstat", swap), self.assertRaises(ValueError):
+                context.packet("pkg/test.py", ["run"], stamp)
+        finally:
+            os.chdir(cwd)
 
     def test_parenthesized_decorator_and_no_unrelated_source_on_stderr(self):
         self.source.write_text("if 1 is 2: print('private')\n@(\n    deco\n)\ndef run(): pass\n")

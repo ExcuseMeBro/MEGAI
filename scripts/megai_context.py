@@ -14,7 +14,7 @@ MAX_SOURCE = 1024 * 1024
 MAX_OUTPUT = 32 * 1024
 
 
-def source_bytes(path):
+def open_source(path):
     # Walk from the checkout with pinned directory descriptors, including on macOS.
     parts = path.split("/")
     if (not path.endswith(".py") or len(path) > 1024 or not path.isprintable()
@@ -27,16 +27,26 @@ def source_bytes(path):
             child = os.open(part, flags | os.O_DIRECTORY, dir_fd=parent)
             os.close(parent)
             parent = child
-        with os.fdopen(os.open(parts[-1], flags | os.O_NONBLOCK, dir_fd=parent), "rb") as stream:
-            info = os.fstat(stream.fileno())
-            if not stat.S_ISREG(info.st_mode) or info.st_size > MAX_SOURCE:
-                raise ValueError("not a small regular file")
-            data = stream.read(MAX_SOURCE + 1)
-            if len(data) != info.st_size or os.fstat(stream.fileno()).st_mtime_ns != info.st_mtime_ns:
-                raise ValueError("changed during read")
-            return data
+        return os.fdopen(os.open(parts[-1], flags | os.O_NONBLOCK, dir_fd=parent), "rb")
     finally:
         os.close(parent)
+
+
+def version(info):
+    return info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns, info.st_ctime_ns
+
+
+def source_bytes(path):
+    with open_source(path) as stream:
+        info = os.fstat(stream.fileno())
+        if not stat.S_ISREG(info.st_mode) or info.st_size > MAX_SOURCE:
+            raise ValueError("not a small regular file")
+        data = stream.read(MAX_SOURCE + 1)
+        # An atomic save can replace any directory or leaf, leaving the old fd intact.
+        with open_source(path) as current:
+            if len(data) != info.st_size or version(os.fstat(current.fileno())) != version(info):
+                raise ValueError("changed during read")
+        return data
 
 
 def bounds(tree, name, lines):

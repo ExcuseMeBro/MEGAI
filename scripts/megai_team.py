@@ -292,37 +292,49 @@ def session_spans(key):
     return sorted(spans, key=lambda s: s["start"])
 
 
-def worker_spans(key):
+def joined_spans(key):
+    from concurrent.futures import ThreadPoolExecutor
+
     # Only the validated key leaves the Mac. The remote command cannot query its old board.
     command = [HOME / ".local/bin/worker", "exec", "--", ".local/bin/megai-team",
                "--worker-v1", "--trace", key, "--sessions"]
-    output = bytearray()
     deadline = time.monotonic() + 90
-    with selectors.DefaultSelector() as selector, subprocess.Popen(
+    with subprocess.Popen(
         command, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
         start_new_session=True,
-    ) as proc:
+    ) as proc, ThreadPoolExecutor(max_workers=1) as pool:
+        # Join the reader before Popen closes its fd (closing can drop a pending kqueue event).
         try:
-            selector.register(proc.stdout, selectors.EVENT_READ)
-            while True:
-                remaining = deadline - time.monotonic()
-                if remaining <= 0 or not selector.select(remaining):
-                    raise subprocess.TimeoutExpired(command, 90)
-                chunk = os.read(proc.stdout.fileno(), 65536)
-                if not chunk:
-                    break
-                if len(output) + len(chunk) > 1024 * 1024:
-                    raise ValueError("oversized worker response")
-                output.extend(chunk)
+            remote = pool.submit(worker_spans, key, proc, deadline)
+            local = session_spans(key)
+            spans = remote.result()
             if proc.wait(timeout=deadline - time.monotonic()):
                 raise subprocess.CalledProcessError(proc.returncode, command)
+            return local, spans
         except BaseException:
-            # The fleet wrapper may still have a live SSH child holding stdout.
-            try:
-                os.killpg(proc.pid, signal.SIGKILL)
-            except ProcessLookupError:
-                pass
+            # Interrupt the SSH group before waiting on either its pipe or the reader.
+            if proc.returncode is None:
+                try:
+                    os.killpg(proc.pid, signal.SIGKILL)
+                except ProcessLookupError:
+                    pass
             raise
+
+
+def worker_spans(key, proc, deadline):
+    output = bytearray()
+    with selectors.DefaultSelector() as selector:
+        selector.register(proc.stdout, selectors.EVENT_READ)
+        while True:
+            remaining = deadline - time.monotonic()
+            if remaining <= 0 or not selector.select(remaining):
+                raise subprocess.TimeoutExpired(proc.args, 90)
+            chunk = os.read(proc.stdout.fileno(), 65536)
+            if not chunk:
+                break
+            if len(output) + len(chunk) > 1024 * 1024:
+                raise ValueError("oversized worker response")
+            output.extend(chunk)
     data = json.loads(output)
     if (not isinstance(data, dict) or data["host"] != "worker" or data["task"] != key
             or not isinstance(data["sessions_1d"], list)):
@@ -385,12 +397,7 @@ def inspect_flow(args):
             if args.worker:
                 if not METRICS_KEY.fullmatch(args.trace):
                     raise ValueError("unsupported metrics key")
-                # Independent, bounded readers; never publish a partial join.
-                from concurrent.futures import ThreadPoolExecutor
-                with ThreadPoolExecutor(max_workers=1) as pool:
-                    remote = pool.submit(worker_spans, args.trace)
-                    result["sessions_1d"] = session_spans(args.trace)
-                    result["worker_sessions_1d"] = remote.result()
+                result["sessions_1d"], result["worker_sessions_1d"] = joined_spans(args.trace)
             else:
                 result["sessions_1d"] = session_spans(args.trace)
     return result
