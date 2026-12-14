@@ -172,7 +172,7 @@ def refresh(report, now, directory):
                    timeout=10, check=True, stderr=subprocess.DEVNULL)
 
 
-def discover():
+def discover(*, worker_host=False):
     """Inventory only. Never run a candidate, load a plugin or interpret a skill."""
     binaries = HOME / ".local/bin"
     commands = sorted(p.name for p in binaries.glob("*")
@@ -180,13 +180,13 @@ def discover():
                       and p.is_file() and os.access(p, os.X_OK))
     skills = sorted(p.parent.name for p in (HOME / ".pi/agent/skills").glob("*/SKILL.md")
                     if re.fullmatch(SLUG, p.parent.name) and p.is_file())
-    indexed = (STATE / FLOW_FILE).is_file()
+    indexed = not worker_host and (STATE / FLOW_FILE).is_file()
     return {"commands": commands, "pi_skills": skills, "operations": {
-        "refresh": {"argv": ["--refresh"], "available": "brokan" in commands},
+        "refresh": {"argv": ["--refresh"], "available": not worker_host and "brokan" in commands},
         "inbox": {"argv": ["--inbox"], "available": indexed},
         "trace": {"argv": ["--trace", "PROJECT#ID"], "available": indexed},
         "trace.sessions": {"argv": ["--trace", "PROJECT#ID", "--sessions"],
-                           "available": indexed and "megai-task-metrics" in commands},
+                           "available": (worker_host or indexed) and "megai-task-metrics" in commands},
     }}
 
 
@@ -274,27 +274,45 @@ def session_spans(key):
          "--json", "--no-brokan", "--top", "0", "--jobs", "1"],
         stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, check=True, timeout=60,
     )
-    spans = []
     data = json.loads(result.stdout)
     if not isinstance(data, dict) or not isinstance(data["sessions"], list):
         raise ValueError("sessions")
+    spans = []
     for row in data["sessions"]:
         if not isinstance(row, dict) or not isinstance(row["task"], str):
             raise ValueError("session")
         if row["task"] != key:  # task-metrics also matches incidental mentions
             continue
-        if row["source"] not in ("pi", "claude", "codex") or row["kind"] not in ("main", "subagent"):
-            raise ValueError("session type")
-        span = {"source": row["source"], "kind": row["kind"]}
-        for field in ("start", "end"):
-            span[field] = datetime.strptime(row[field], "%Y-%m-%dT%H:%M:%SZ").isoformat() + "Z"
-        for field in ("wall_s", "tool_calls", "failed_tool_calls", "retries"):
-            value = row[field]
-            if type(value) is not int or value < 0:
-                raise ValueError("session metric")
-            span[field] = value
-        spans.append(span)
+        spans.append(checked_span(row))
     return sorted(spans, key=lambda s: s["start"])
+
+
+def worker_spans(key):
+    # Only the validated key leaves the Mac. The remote command cannot query its old board.
+    result = subprocess.run(
+        [HOME / ".local/bin/worker", "exec", "--", ".local/bin/megai-team", "--trace", key, "--sessions"],
+        stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, check=True, timeout=90,
+    )
+    data = json.loads(result.stdout)
+    if (not isinstance(data, dict) or data["host"] != "worker" or data["task"] != key
+            or not isinstance(data["sessions_1d"], list)):
+        raise ValueError("worker response")
+    return [checked_span(row) for row in data["sessions_1d"]]
+
+
+def checked_span(row):
+    if (not isinstance(row, dict) or row["source"] not in ("pi", "claude", "codex")
+            or row["kind"] not in ("main", "subagent")):
+        raise ValueError("session type")
+    span = {"source": row["source"], "kind": row["kind"]}
+    for field in ("start", "end"):
+        span[field] = datetime.strptime(row[field], "%Y-%m-%dT%H:%M:%SZ").isoformat() + "Z"
+    for field in ("wall_s", "tool_calls", "failed_tool_calls", "retries"):
+        value = row[field]
+        if type(value) is not int or value < 0:
+            raise ValueError("session metric")
+        span[field] = value
+    return span
 
 
 def inspect_flow(args):
@@ -311,25 +329,38 @@ def inspect_flow(args):
         result.update(task=args.trace, **data["cards"][args.trace])
         if args.sessions:
             result["sessions_1d"] = session_spans(args.trace)
+            if args.worker:
+                result["worker_sessions_1d"] = worker_spans(args.trace)
     return result
 
 
-def main():
-    parser = argparse.ArgumentParser(description=__doc__)
+def main(*, worker_host=False):
+    parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
     modes = parser.add_mutually_exclusive_group()
-    modes.add_argument("--inbox", action="store_true", help="cached decisions and recent reviews (JSON)")
+    if worker_host:
+        parser.description = "Worker metrics only. Use the Mac for Brokan history and inbox."
+        parser.set_defaults(inbox=False, launch_agent=False, project=None, details=False, refresh=False)
+    else:
+        modes.add_argument("--inbox", action="store_true", help="cached decisions and recent reviews (JSON)")
     modes.add_argument("--discover", action="store_true", help="local commands, Pi skills and operations (JSON)")
-    modes.add_argument("--trace", metavar="PROJECT#ID", help="cached task transitions (JSON)")
+    modes.add_argument("--trace", metavar="PROJECT#ID",
+                       help="worker metrics with --sessions" if worker_host else "cached task transitions (JSON)")
     parser.add_argument("--sessions", action="store_true", help="join primary agent sessions (1d) to --trace")
-    modes.add_argument("--launch-agent", action="store_true", help="print the macOS LaunchAgent plist")
-    parser.add_argument("--project", help="active Brokan slug")
-    parser.add_argument("--details", action="store_true", help="include all matching IDs and suggestions")
-    modes.add_argument("--refresh", action="store_true", help="update private launchd snapshots")
+    if not worker_host:
+        parser.add_argument("--worker", action="store_true", help="also join worker metrics with --trace --sessions")
+        modes.add_argument("--launch-agent", action="store_true", help="print the macOS LaunchAgent plist")
+        parser.add_argument("--project", help="active Brokan slug")
+        parser.add_argument("--details", action="store_true", help="include all matching IDs and suggestions")
+        modes.add_argument("--refresh", action="store_true", help="update private launchd snapshots")
     args = parser.parse_args()
+    if worker_host and not (args.discover or (args.trace and args.sessions)):
+        parser.error("use --discover or --trace PROJECT#ID --sessions; Brokan is on the Mac")
     if args.project is not None and not re.fullmatch(SLUG, args.project):
         parser.error("invalid project slug")
     if args.trace is not None and not TASK.fullmatch(args.trace):
         parser.error("invalid task key")
+    if not worker_host and args.worker and not args.sessions:
+        parser.error("--worker requires --trace and --sessions")
     if args.sessions and not args.trace:
         parser.error("--sessions requires --trace")
     if (args.details and args.inbox) or ((args.project or args.details) and (args.trace or args.discover)):
@@ -340,7 +371,11 @@ def main():
     if args.refresh and (args.project is not None or args.details):
         parser.error("--refresh is only for the global summary")
     try:
-        if args.refresh:
+        if worker_host:
+            result = discover(worker_host=True) if args.discover else {
+                "task": args.trace, "sessions_1d": session_spans(args.trace)}
+            print(json.dumps({"host": "worker", **result}, indent=2))
+        elif args.refresh:
             refresh_board()
         elif args.inbox or args.trace or args.discover:
             print(json.dumps(inspect_flow(args), indent=2))
@@ -349,7 +384,7 @@ def main():
             print(summarize(projects, datetime.now().astimezone(), args.project, args.details), end="")
     except (OSError, subprocess.SubprocessError, ValueError, KeyError, TypeError, AttributeError,
             OverflowError, RecursionError) as exc:
-        print(f"megai-team: {type(exc).__name__}; check Brokan, scope, --refresh snapshot or metrics/notification",
+        print(f"megai-team: {type(exc).__name__}; check scope, Mac snapshot, metrics, fleet or notification",
               file=sys.stderr)
         return 1
     return 0

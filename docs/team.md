@@ -106,6 +106,38 @@ megai-team --trace 'megai#2280' --sessions
   aside privately before rebuilding; history starts
   over. Existing text snapshots are published separately from the JSON generation.
 
+## Linux worker profile
+
+The Mac owns the board and watcher. Do not run another watcher, copy snapshots,
+or start Brokan on the worker. Use the same core on both hosts; install the
+worker entry point **instead** of the Mac executable on Linux. Keep a private
+backup of replaced files. From the same revision, on the worker:
+
+```sh
+install -d -m 700 ~/.local/lib/megai-team
+install -m 600 scripts/megai_team.py ~/.local/lib/megai-team/megai_team.py
+install -m 700 scripts/megai_team_worker.py ~/.local/bin/megai-team
+install -m 700 scripts/megai_task_metrics.py ~/.local/bin/megai-task-metrics
+install -m 600 pi-config/agent/rules/team.md ~/.pi/agent/rules/team.md
+megai-team --discover
+megai-team --trace 'megai#2280' --sessions
+```
+
+Use the same Team routing trigger as on the Mac; worker agents return evidence
+to the Mac lead rather than editing a local board. The worker entry point rejects
+board operations even if an old DB exists. Verify from the Mac with fleet enabled:
+
+```sh
+worker exec -- .local/bin/megai-team --discover
+megai-team --trace 'megai#2280' --sessions --worker
+```
+
+Only an explicit `--worker` sends the task key via `worker exec`. The Mac joins
+`worker_sessions_1d` alongside its own `sessions_1d` and observed board events.
+These are per-host agent sessions, not container jobs or distinct people. No raw
+sessions cross hosts. Unavailable worker, disabled fleet or invalid metrics fail the
+query rather than returning a partial report; omit `--worker` for local results.
+
 ## Reproduce the local benchmark
 
 Use a quiet board with actions and a trusted baseline. The benchmark runs real CLI

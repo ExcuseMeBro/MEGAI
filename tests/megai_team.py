@@ -9,7 +9,7 @@ from pathlib import Path
 import subprocess
 import tempfile
 import unittest
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 from scripts import megai_team as team
 
@@ -172,6 +172,7 @@ class FlowTest(unittest.TestCase):
         self.export = stack.enter_context(patch.object(team, "export_board"))
         self.run = stack.enter_context(patch.object(team.subprocess, "run"))
         clock = stack.enter_context(patch.object(team, "datetime", wraps=datetime))
+        clock.now.return_value = Mock()
         clock.now.return_value.astimezone.return_value = NOW
         self.path = team.STATE / team.FLOW_FILE
 
@@ -348,6 +349,59 @@ class FlowTest(unittest.TestCase):
             with self.subTest(items=items):
                 self.path.write_text(json.dumps(dict(data, inbox=items)))
                 self.query("--inbox", code=1)
+
+    def test_worker_role_ignores_old_board_and_uses_local_metrics(self):
+        cli = self.root / ".local/bin/megai-task-metrics"
+        cli.parent.mkdir(parents=True)
+        cli.touch(mode=0o700)
+        def worker(*args):
+            with patch("sys.argv", ["megai-team", *args]), redirect_stdout(io.StringIO()) as out, \
+                    redirect_stderr(io.StringIO()):
+                self.assertEqual(0, team.main(worker_host=True))
+                return json.loads(out.getvalue())
+        for flags in ([], ["--refresh"], ["--inbox"], ["--trace", "app#1"],
+                      ["--trace", "app#1", "--sessions", "--worker"]):
+            with self.assertRaises(SystemExit):
+                worker(*flags)
+        ops = worker("--discover")["operations"]
+        self.assertEqual(["trace.sessions"], [k for k, v in ops.items() if v["available"]])
+        self.run.return_value.stdout = '{"sessions":[]}'
+        self.assertEqual({"host": "worker", "task": "app#1", "sessions_1d": []},
+                         worker("--trace", "app#1", "--sessions"))
+        self.run.assert_called_once()
+        self.assertIn("--no-brokan", self.run.call_args.args[0])
+        self.export.assert_not_called()
+        self.assertFalse(team.STATE.exists())
+
+    def test_worker_join_is_explicit_scoped_and_fails_closed(self):
+        self.export.return_value = [board(card(1, (1, "private")))]
+        team.refresh_board()
+        self.run.reset_mock()
+        flags = ["--trace", "app#1", "--sessions", "--worker"]
+        span = dict(source="pi", kind="main", start="2026-12-10T08:00:00Z",
+                    end="2026-12-10T08:01:01Z", wall_s=61, tool_calls=2,
+                    failed_tool_calls=1, retries=1)
+        reply = dict(task="app#1", host="worker", sessions_1d=[dict(span, title="private")])
+        def responses(data):
+            return [subprocess.CompletedProcess([], 0, '{"sessions":[]}'),
+                    subprocess.CompletedProcess([], 0, json.dumps(data))]
+        self.run.side_effect = responses(reply)
+        trace = self.query(*flags)
+        self.assertEqual([], trace["sessions_1d"])
+        self.assertEqual([span], trace["worker_sessions_1d"])
+        cmd = self.run.call_args.args[0]
+        self.assertEqual([self.root / ".local/bin/worker", "exec", "--", ".local/bin/megai-team",
+                          "--trace", "app#1", "--sessions"], cmd)
+        self.assertNotIn("private", str(trace))
+        self.assertNotIn("sessions", self.path.read_text())
+        for bad in (dict(reply, task="app#2"), dict(reply, host="mac"),
+                    dict(reply, sessions_1d={}), dict(reply, sessions_1d=[dict(span, retries=True)])):
+            self.run.side_effect = responses(bad)
+            self.query(*flags, code=1)
+        self.run.side_effect = [responses(reply)[0], subprocess.CalledProcessError(3, "worker")]
+        self.query(*flags, code=1)
+        with self.assertRaises(SystemExit):
+            self.query("--worker", "--inbox")
 
     def test_conflicting_scope_is_not_a_fallback(self):
         for flags in (["--trace", "app#1;id"], ["--sessions"], ["--trace", "app#1", "--project", "x"],
