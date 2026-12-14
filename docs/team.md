@@ -51,3 +51,66 @@ Only manual details include human task titles. Failed exports leave the timestam
 previous snapshot intact; check `launchctl print gui/$(id -u)/uz.megai.team` for exit
 status. Disable automatic refresh with `launchctl bootout gui/$(id -u)/uz.megai.team`
 and move the plist out of LaunchAgents. The manual command still works.
+
+## Local event views
+
+Upgrade the existing executable as above, install the matching team rule and run
+`megai-team --refresh` once. The plist is unchanged. No new service or iii install.
+
+```sh
+megai-team --discover
+megai-team --inbox --project megai
+megai-team --trace 'megai#2280'
+megai-team --trace 'megai#2280' --sessions
+```
+
+- Discovery lists executable MEGAI, Brokan, fleet and worker commands in
+  `~/.local/bin`, skill names under `~/.pi/agent/skills` and operation arguments.
+  Availability checks installation/file presence only, not health, permissions to
+  act or freshness. No discovered code runs.
+- Every refresh serializes export and publication. One atomic, private (0600)
+  `~/.pi/agent/state/team/flow-v1.json` contains the inbox and per-card observations.
+  Decisions follow the live brief's priority order, followed by recent reviews.
+  A card may have both a decision and a review. Clear/resolve removes the respective
+  action on refresh. This routes attention only: no auto-approval, dispatch or board write.
+- Check `observed_at`: the 24-hour cutoff is evaluated on refresh, not read. For
+  current data use the live brief or refresh. Events are the initial observation and
+  up to 32 most recent observations total per card, appended on status or need changes.
+  Timestamps are observation times, not original transitions. Coalesced updates may
+  miss intermediate changes. Nonstandard states map to `other`. Removed cards and
+  archived projects drop out of the next snapshot. No titles, comments or sessions
+  are saved here. This is not a durable queue or an audit log.
+- Optional `--sessions` queries local `megai-task-metrics` on demand for the last
+  day, retaining primary key matches only. Attribution is heuristic. An empty list
+  means no matches; failure is nonzero, not a zero count. Plain trace works offline.
+- A missing index needs a refresh. Invalid JSON stops the refresh instead of erasing
+  history. Move the damaged file aside privately before rebuilding; history starts
+  over. Existing text snapshots are published separately from the JSON generation.
+
+## Reproduce the local benchmark
+
+Use a quiet board with actions and a trusted baseline. The benchmark runs real CLI
+processes with private temporary snapshot homes, not the live notification state.
+It alternates order after one warm-up, checks ordered action equality each round,
+and reports median and nearest-rank p95 including process startup.
+
+```sh
+base=$(mktemp)
+git show f921251:scripts/megai_team.py > "$base" &&
+  /usr/bin/python3 -B tests/bench_megai_team.py "$base"
+rm -f "$base"
+```
+
+Mac measurement (20 rounds, 17 active projects, 2,213 cards): all 68 actions
+matched in every round. The old short text snapshot showed 7 of them. The new
+index used 291,093 bytes. Times are milliseconds, median / p95.
+
+| Operation | Before (f921251) | After |
+| --- | ---: | ---: |
+| Live `--details` | 273.29 / 300.95 | 273.01 / 303.16 |
+| Cached actions `--inbox` | unavailable | 118.97 / 133.87 |
+| Background `--refresh` | 272.62 / 299.82 | 279.12 / 309.34 |
+
+Reading the same actions from the cache instead of a live detailed export saved
+154.32 ms at the median; it omits titles and proposals and can be stale. Refresh
+cost 6.50 ms more. This measures neither model speed nor end-to-end task time.

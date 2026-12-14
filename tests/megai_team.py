@@ -1,6 +1,7 @@
 import io
+import json
 from concurrent.futures import ThreadPoolExecutor
-from contextlib import redirect_stderr, redirect_stdout
+from contextlib import ExitStack, redirect_stderr, redirect_stdout
 import os
 from threading import Barrier, BrokenBarrierError
 from datetime import datetime, timedelta, timezone
@@ -159,3 +160,133 @@ class TeamTest(unittest.TestCase):
         self.assertEqual(["/Users/fixture/brokan/brokan.db"], config["WatchPaths"])
         self.assertEqual("--refresh", config["ProgramArguments"][-1])
         self.assertNotIn("KeepAlive", config)
+
+
+class FlowTest(unittest.TestCase):
+    def setUp(self):
+        stack = ExitStack()
+        self.addCleanup(stack.close)
+        self.root = Path(stack.enter_context(tempfile.TemporaryDirectory()))
+        stack.enter_context(patch.object(team, "HOME", self.root))
+        stack.enter_context(patch.object(team, "STATE", self.root / "state"))
+        self.export = stack.enter_context(patch.object(team, "export_board"))
+        self.run = stack.enter_context(patch.object(team.subprocess, "run"))
+        clock = stack.enter_context(patch.object(team, "datetime", wraps=datetime))
+        clock.now.return_value.astimezone.return_value = NOW
+        self.path = team.STATE / team.FLOW_FILE
+
+    def query(self, *args, code=0):
+        with patch("sys.argv", ["megai-team", *args]), redirect_stdout(io.StringIO()) as out, \
+                redirect_stderr(io.StringIO()) as err:
+            self.assertEqual(code, team.main(), err.getvalue())
+        if code:
+            self.assertEqual("", out.getvalue())
+            self.assertNotIn("private", err.getvalue())
+            return
+        return json.loads(out.getvalue())
+
+    def test_handoff_clear_replay_and_privacy(self):
+        self.export.return_value = [
+            board(card(1, (1, "private\nTEAM:need access")), card(2, status="review", age=25)),
+            board(card(1, project="app2", human=True), slug="app2"),
+        ]
+        team.refresh_board()
+        self.assertEqual([{"task": "app#1", "action": "access"}],
+                         self.query("--inbox", "--project", "app")["inbox"])
+        self.assertEqual(2, len(self.query("--inbox")["inbox"]))
+        self.export.return_value = [board(card(1, (1, "TEAM:need access"), (2, "TEAM:clear"), status="review"))]
+        team.refresh_board()
+        team.refresh_board()
+        self.assertEqual([{"task": "app#1", "action": "review"}], self.query("--inbox")["inbox"])
+        trace = self.query("--trace", "app#1")
+        self.assertEqual([("doing", "access"), ("review", None)],
+                         [(e["status"], e["need"]) for e in trace["events"]])
+        self.assertNotIn("private", self.path.read_text())
+        self.assertNotIn("TEAM:", self.path.read_text())
+        self.assertEqual(0o600, self.path.stat().st_mode & 0o777)
+        self.query("--trace", "app2#1", code=1)
+        self.query("--inbox", "--project", "app2", code=1)
+        self.export.assert_called_with()
+        self.assertEqual(3, self.export.call_count)
+        self.run.assert_called_once()  # only the existing morning notification
+        self.export.return_value = [board(card(1, status="done"))]
+        team.refresh_board()
+        self.assertFalse(self.query("--inbox")["inbox"])
+
+    def test_concurrent_refresh_and_bounded_history(self):
+        self.export.return_value = [board(card(1))]
+        with ThreadPoolExecutor(3) as pool:
+            list(pool.map(lambda _: team.refresh_board(), range(6)))
+        self.assertEqual(1, len(self.query("--trace", "app#1")["events"]))
+        for n in range(team.HISTORY + 2):
+            self.export.return_value = [board(card(1, human=n % 2 == 0))]
+            team.refresh_board()
+        events = self.query("--trace", "app#1")["events"]
+        self.assertEqual(team.HISTORY, len(events))
+        self.assertEqual(["human", None], [e["need"] for e in events[-2:]])
+
+    def test_bad_input_and_interrupted_publication_preserve_snapshot(self):
+        self.query("--inbox", code=1)
+        self.export.return_value = [board(card(1))]
+        team.refresh_board()
+        before = self.path.read_bytes()
+        self.export.return_value = [board(card(1), card(1))]
+        self.query("--refresh", code=1)
+        self.export.return_value = [board(card(1, status="review"))]
+        with patch("os.replace", side_effect=OSError("private")):
+            self.query("--refresh", code=1)
+        self.assertEqual(before, self.path.read_bytes())
+        leaked = json.loads(before)
+        leaked["cards"]["app#1"]["events"][0]["body"] = "private"
+        self.path.write_text(json.dumps(leaked))
+        self.query("--trace", "app#1", code=1)
+        self.path.write_text('{"private":')
+        self.query("--refresh", code=1)
+        self.query("--trace", "app#1", code=1)
+        self.assertEqual('{"private":', self.path.read_text())
+
+    def test_dynamic_discovery_never_runs_candidates(self):
+        cli = self.root / ".local/bin/megai-task-metrics"
+        skill = self.root / ".pi/agent/skills/local-test/SKILL.md"
+        for file in (cli, skill):
+            file.parent.mkdir(parents=True)
+            file.write_text("private")
+        self.assertFalse(self.query("--discover")["commands"])
+        cli.chmod(0o700)
+        self.export.return_value = []
+        team.refresh_board()
+        result = self.query("--discover")
+        self.assertTrue(result["operations"]["trace.sessions"]["available"])
+        self.assertEqual(["megai-task-metrics"], result["commands"])
+        self.assertEqual(["local-test"], result["pi_skills"])
+        cli.unlink()
+        self.assertFalse(self.query("--discover")["operations"]["trace.sessions"]["available"])
+        self.run.assert_called_once()
+
+    def test_optional_session_join_is_scoped_and_allowlisted(self):
+        self.export.return_value = [board(card(1))]
+        team.refresh_board()
+        sample = dict(task="app#1", source="pi", kind="main", title="private",
+                      start="2026-12-10T08:00:00Z", end="2026-12-10T08:01:01Z",
+                      wall_s=61, tool_calls=2, failed_tool_calls=1, retries=1)
+        self.run.return_value.stdout = json.dumps({"sessions": [dict(sample, task="app#2"), sample]})
+        trace = self.query("--trace", "app#1", "--sessions")
+        self.assertEqual(1, len(trace["sessions_1d"]))
+        self.assertEqual(61, trace["sessions_1d"][0]["wall_s"])
+        self.assertNotIn("private", str(trace))
+        self.assertNotIn("sessions", self.path.read_text())
+        self.assertIn("--no-brokan", self.run.call_args.args[0])
+        self.run.return_value.stdout = json.dumps({"sessions": [dict(sample, retries="private")]})
+        self.query("--trace", "app#1", "--sessions", code=1)
+        self.run.side_effect = subprocess.TimeoutExpired("private", 60)
+        self.query("--trace", "app#1", "--sessions", code=1)
+        self.assertNotIn("sessions_1d", self.query("--trace", "app#1"))
+
+    def test_conflicting_scope_is_not_a_fallback(self):
+        for flags in (["--trace", "app#1;id"], ["--sessions"], ["--trace", "app#1", "--project", "x"],
+                      ["--refresh", "--inbox"], ["--discover", "--details"]):
+            with patch("sys.argv", ["megai-team", *flags]), redirect_stderr(io.StringIO()):
+                with self.assertRaises(SystemExit):
+                    team.main()
+        self.run.assert_not_called()
+        self.export.assert_not_called()
