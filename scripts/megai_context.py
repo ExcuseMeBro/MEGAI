@@ -117,12 +117,10 @@ def blocks(stream, remaining, lines=None):
 def anchors(specs):
     if not 2 <= len(specs) <= 64 or len(specs) % 2:
         raise ValueError("expected 1-32 file/literal pairs")
-    seen = set()
     for path, literal in zip(specs[::2], specs[1::2]):
-        if (path in seen or path.startswith("-") or ":" in path or "\\" in path or SENSITIVE.search(path)
+        if (path.startswith("-") or ":" in path or "\\" in path or SENSITIVE.search(path)
                 or not literal.strip() or len(literal) > 256 or not literal.isprintable()):
             raise ValueError("invalid path or literal")
-        seen.add(path)
         yield path, literal.encode("utf-8")
 
 
@@ -178,11 +176,17 @@ def range_packet(specs, *, around=False):
     # scanning the first must invalidate the entire handoff, in either order.
     with ExitStack() as stack:
         inputs = []
+        identities = set()
         for path, selection in (anchors(specs) if around else selections(specs)):
             stream = stack.enter_context(open_source(path))
             info = os.fstat(stream.fileno())
             if not stat.S_ISREG(info.st_mode):
                 raise ValueError("not a regular file")
+            if around:
+                identity = (info.st_dev, info.st_ino)
+                if identity in identities:
+                    raise ValueError("one literal per file")
+                identities.add(identity)
             versions[path] = version(info)
             inputs.append((path, selection, stream, info.st_size))
         for path, selection, stream, expected_size in inputs:
@@ -281,8 +285,8 @@ def main():
     if sys.argv[1:2] in (["--repair"], ["--ranges"], ["--around"]):
         repair = sys.argv[1] == "--repair"
         if repair and len(sys.argv) != 3:
-            print("megai-context: --repair takes one file only", file=sys.stderr)
-            return 2
+            import argparse
+            argparse.ArgumentParser(allow_abbrev=False).error("--repair takes one file only")
         try:
             result = repair_packet(sys.argv[2]) if repair else range_packet(
                 sys.argv[2:], around=sys.argv[1] == "--around")

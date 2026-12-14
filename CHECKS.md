@@ -1,5 +1,6 @@
 # Checks
 
+- `/usr/bin/python3 -B -m unittest tests.megai_context` passes: `--around` rejects aliases of a single file with empty stdout and all five window positions match fixed bytes (source: megai#2280)
 - `/usr/bin/python3 -B -m unittest tests.megai_context` rejects changed files in either scan order and malformed skipped prefixes without emitting an excerpt (source: megai#2280)
 - `/usr/bin/python3 -B -m unittest tests.megai_context` passes: only a leading `--repair` can emit a full attachment; literal symbols after `--` never enable it (source: megai#2280)
 

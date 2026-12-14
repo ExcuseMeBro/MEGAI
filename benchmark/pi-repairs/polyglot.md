@@ -46,8 +46,10 @@ Both arms could grep/read/edit; the lookup prompt asks for grep with two lines
 of context when excerpts aren't supplied. Each lookup used two greps and one
 edit. Each packet used only the edit, after preparing both excerpts locally
 with `--around`. No extra model or persistent index. 12/12 exact outputs.
-The trial used isolated Python with site initialization; the installed shebang
-also disables site. These are paired observations, not a general speed guarantee.
+The Mac trial used isolated Python (-IB) with site initialization before the
+final alias and argument-error checks. No model ran on the worker. A replay
+using the final executable on all 12 inputs matched the exact corresponding
+a3ab072 range packets. Paired observations, not a general speed guarantee.
 
 | Language | Lookup ms | Around ms | Lookup tokens | Around tokens |
 |---|---:|---:|---:|---:|
@@ -66,17 +68,29 @@ were timed. Don't compound these figures with the offset trial.
 
 ## Local CLI only
 
-On the Mac (system Python 3.9.6), 12 alternating pairs, median elapsed time
-per fresh process including startup after one warmup per arm. Compare the
-same output with `a3ab072`: small repair 94.30 → 55.17 ms, line 900000 of
-a 20.7 MB LF fixture 626.68 → 70.55 ms. Reproduce from the repository root:
+12 alternating pairs per host, median elapsed ms per fresh process including
+startup after one warmup per arm. Direct shebang execution: `a3ab072` (-I)
+vs final (-IS). Every output checked against independent expected bytes.
+The second case targets line 900000 of a 20.7 MB LF fixture. Host-local times
+do not include transfer or remote dispatch.
+
+| Host | Small repair before → after | Late line before → after |
+|---|---:|---:|
+| Mac, system Python 3.9.6 | 95.93 → 55.90 | 630.66 → 74.08 |
+| Linux worker, system Python 3.14.10 | 30.57 → 14.28 | 388.44 → 29.71 |
+
+Reproduce from the repository root:
 
 ```sh
-d=$(mktemp -d) &&
-git show a3ab072:scripts/megai_context.py > "$d/before" &&
-chmod 700 "$d/before" &&
-/usr/bin/python3 -IB tests/bench_megai_context.py "$d/before"
-rm -f "$d/before" && rmdir "$d"
+(
+  set -eu
+  d=$(mktemp -d) || exit 1
+  test -n "$d" && test -d "$d" || exit 1
+  trap 'rm -f "$d/before"; rmdir "$d"' EXIT
+  git show a3ab072:scripts/megai_context.py > "$d/before"
+  chmod 700 "$d/before"
+  /usr/bin/python3 -IB tests/bench_megai_context.py "$d/before"
+)
 ```
 
 These numbers measure extraction, not inference. Startup avoids imports not

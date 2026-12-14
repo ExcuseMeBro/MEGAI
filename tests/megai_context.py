@@ -95,6 +95,24 @@ class ContextTest(unittest.TestCase):
             dict(path="pkg/test.py", start=5, end=7, text="        return x + 1\n\ndef run(): return 2\n")
         ], json.loads(self.call("--around", "lib.rs", "match.*", "pkg/test.py", "def run(")))
 
+    def test_around_rejects_file_aliases(self):
+        os.link(self.source, self.root / "alias.py")
+        self.call("--around", "pkg/test.py", "class C:", "alias.py", "def run(", ok=False)
+
+    def test_installed_interpreter_flags_and_repair_usage(self):
+        def run(*args):
+            return subprocess.run([CLI, *args], cwd=self.root, capture_output=True, timeout=5)
+        for args in (["--repair", "pkg/test.py"], ["--ranges", "pkg/test.py:2-5"],
+                     ["--around", "pkg/test.py", "class C:"], ["pkg/test.py", "run"]):
+            result = run(*args)
+            self.assertEqual((0, self.call(*args).encode(), b""),
+                             (result.returncode, result.stdout, result.stderr))
+        for args in ([], ["pkg/test.py", "extra"]):
+            result = run("--repair", *args)
+            self.assertEqual((2, b""), (result.returncode, result.stdout))
+            self.assertEqual(b"usage: megai_context.py [-h]\n"
+                             b"megai_context.py: error: --repair takes one file only\n", result.stderr)
+
     def test_around_whole_batch_fails_closed(self):
         args = ["--around", "pkg/test.py", "def run("]
         self.call("--around", ok=False)
@@ -170,14 +188,20 @@ class ContextTest(unittest.TestCase):
 
     def test_around_every_window_position_including_across_blocks(self):
         lines = ["λ\r\n".encode(), b"\n", b"x" * 37 + b"\n", b"\t\n", b"last"]
+        expected = [
+            (1, 3, "hitλ\r\n\n".encode() + b"x" * 37 + b"\n"),
+            (1, 4, "λ\r\nhit\n".encode() + b"x" * 37 + b"\n\t\n"),
+            (1, 5, "λ\r\n\nhit".encode() + b"x" * 37 + b"\n\t\nlast"),
+            (2, 5, b"\n" + b"x" * 37 + b"\nhit\t\nlast"),
+            (3, 5, b"x" * 37 + b"\n\t\nhitlast"),
+        ]
         for block in (8, 32, 128):
             for at in range(len(lines)):
                 with patch.object(context, "BLOCK", block):
                     rows = lines.copy()
                     rows[at] = b"hit" + rows[at]
                     data = b"".join(rows)
-                    start, stop = max(at - 2, 0), min(at + 3, len(rows))
-                    self.assertEqual((len(rows), len(data), (start + 1, stop, b"".join(rows[start:stop]))),
+                    self.assertEqual((len(rows), len(data), expected[at]),
                                      context.around_match(BytesIO(data), b"hit", len(data), len(rows)))
                     with self.assertRaises(ValueError):
                         context.around_match(BytesIO(data), b"hit", len(data), len(rows) - 1)
