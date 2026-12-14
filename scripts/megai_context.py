@@ -1,20 +1,15 @@
-#!/usr/bin/python3 -I
+#!/usr/bin/python3 -IS
 """Prepare local source handoffs in any language or read Python definitions. Never run the target."""
-import argparse
-import ast
-from contextlib import ExitStack
-import hashlib
-import json
 import os
 import re
 import stat
 import sys
-import warnings
 
 
 MAX_SOURCE = 1024 * 1024
 MAX_OUTPUT = 32 * 1024
 MAX_REPAIR = 2048
+BLOCK = 128 * 1024
 MAX_SCAN = 64 * 1024 * 1024
 MAX_LINES = 1_000_000
 # A backstop for common mistakes, not a substitute for source approval.
@@ -93,44 +88,125 @@ def selections(specs):
         yield path, merged
 
 
-def range_packet(specs):
-    # Scan each prefix once. Keep only selected bytes; never read an entire long line.
-    remaining, available = MAX_SCAN, MAX_OUTPUT
+def blocks(stream, remaining, lines=None):
+    """Yield validated groups of complete lines. Never consume past a requested prefix."""
+    while lines is None or lines:
+        # Even a run of empty lines can't cross the target within this many bytes.
+        size = min(BLOCK, remaining, MAX_SOURCE, lines if lines is not None else BLOCK)
+        data = stream.read(size) if size >= 8 else b""
+        if not data.endswith(b"\n"):
+            tail = len(data) - data.rfind(b"\n") - 1
+            extra = stream.readline(min(remaining - len(data), MAX_SOURCE - tail) + 1)
+            if len(extra) + tail > MAX_SOURCE or len(data) + len(extra) > remaining:
+                raise ValueError("scan limit exceeded")
+            data += extra
+        if not data:
+            if lines is not None:
+                raise ValueError("missing line")
+            return
+        if b"\0" in data or (b"\r" in data and b"\r" in data.replace(b"\r\n", b"")):
+            raise ValueError("binary or unsupported line ending")
+        data.decode("utf-8")
+        count = data.count(b"\n") + (not data.endswith(b"\n"))
+        yield data, count
+        remaining -= len(data)
+        if lines is not None:
+            lines -= count
+
+
+def anchors(specs):
+    if not 2 <= len(specs) <= 64 or len(specs) % 2:
+        raise ValueError("expected 1-32 file/literal pairs")
+    seen = set()
+    for path, literal in zip(specs[::2], specs[1::2]):
+        if (path in seen or path.startswith("-") or ":" in path or "\\" in path or SENSITIVE.search(path)
+                or not literal.strip() or len(literal) > 256 or not literal.isprintable()):
+            raise ValueError("invalid path or literal")
+        seen.add(path)
+        yield path, literal.encode("utf-8")
+
+
+def around_match(stream, literal, remaining, line_budget):
+    number = scanned = 0
+    previous = []
+    hit = None
+    window = []
+    for data, count in blocks(stream, remaining):
+        if number + count > line_budget:
+            raise ValueError("too many lines")
+        scanned += len(data)
+        pos = data.find(literal)
+        if pos >= 0:
+            if hit is not None or data.find(literal, pos + 1) >= 0:
+                raise ValueError("ambiguous literal")
+            at = data.count(b"\n", 0, pos)
+            hit = number + at + 1
+            nearby = previous + data.splitlines(keepends=True)
+            center = len(previous) + at
+            window = nearby[max(0, center - 2):center + 3]
+        elif hit is not None:
+            if number < hit + 2:
+                window.extend(data.splitlines(keepends=True)[:hit + 2 - number])
+        else:
+            # Only the two lines before a possible cross-block window matter.
+            tail = data.rsplit(b"\n", 3)[-3:-1]
+            previous = (previous + [line + b"\n" for line in tail])[-2:]
+        number += count
+    if hit is None:
+        raise ValueError("missing literal")
+    return number, scanned, (max(1, hit - 2), min(number, hit + 2), b"".join(window))
+
+
+def range_packet(specs, *, around=False):
+    import json
+    from contextlib import ExitStack
+
+    remaining, line_budget, available = MAX_SCAN, MAX_LINES, MAX_OUTPUT
     records, versions = [], {}
+
+    def collect(path, first, last, selected):
+        nonlocal available
+        available -= len(selected)
+        if available < 0:
+            raise ValueError("oversized selection")
+        source = selected.decode("utf-8")
+        if any(not c.isprintable() and c not in "\t\n" for c in source.replace("\r\n", "\n")):
+            raise ValueError("nonprinting selection")
+        records.append(dict(path=path, start=first, end=last, text=source))
+
     # Pin every input before reading any source. A save of the last file while
     # scanning the first must invalidate the entire handoff, in either order.
     with ExitStack() as stack:
         inputs = []
-        for path, ranges in selections(specs):
+        for path, selection in (anchors(specs) if around else selections(specs)):
             stream = stack.enter_context(open_source(path))
             info = os.fstat(stream.fileno())
             if not stat.S_ISREG(info.st_mode):
                 raise ValueError("not a regular file")
             versions[path] = version(info)
-            inputs.append((path, ranges, stream))
-        for path, ranges, stream in inputs:
+            inputs.append((path, selection, stream, info.st_size))
+        for path, selection, stream, expected_size in inputs:
+            if around:
+                count, size, match = around_match(stream, selection, remaining, line_budget)
+                if size != expected_size:
+                    raise ValueError("incomplete read")
+                remaining -= size
+                line_budget -= count
+                collect(path, *match)
+                continue
             number = 0
-            for first, last in ranges:
+            for first, last in selection:
                 selected = bytearray()
-                while number < last:
-                    line = stream.readline(min(remaining, MAX_SOURCE) + 1)
-                    remaining -= len(line)
-                    if not line or remaining < 0 or len(line) > MAX_SOURCE or b"\0" in line:
-                        raise ValueError("missing, binary or oversized line")
-                    # A bare CR in skipped text can shift the requested line number.
-                    if b"\r" in line.removesuffix(b"\r\n"):
-                        raise ValueError("unsupported line ending")
-                    line.decode("utf-8")
-                    number += 1
-                    if number >= first:
-                        available -= len(line)
-                        if available < 0:
+                for data, count in blocks(stream, remaining, last - number):
+                    remaining -= len(data)
+                    if number + count >= first:
+                        if number + 1 < first:
+                            data = data.split(b"\n", first - number - 1)[-1]
+                        if len(selected) + len(data) > available:
                             raise ValueError("oversized selection")
-                        selected.extend(line)
-                source = selected.decode("utf-8")
-                if any(not c.isprintable() and c not in "\t\n" for c in source.replace("\r\n", "\n")):
-                    raise ValueError("nonprinting selection")
-                records.append(dict(path=path, start=first, end=last, text=source))
+                        selected.extend(data)
+                    number += count
+                collect(path, first, last, selected)
     result = json.dumps(records, ensure_ascii=False, separators=(",", ":")) + "\n"
     if len(result.encode()) > MAX_OUTPUT:
         raise ValueError("oversized output")
@@ -143,6 +219,8 @@ def range_packet(specs):
 
 
 def bounds(tree, name, lines):
+    import ast
+
     node = tree
     for part in name.split("."):
         matches = [item for item in node.body
@@ -163,6 +241,10 @@ def bounds(tree, name, lines):
 
 
 def packet(path, symbols, known):
+    import ast
+    import hashlib
+    import warnings
+
     if not path.endswith(".py"):
         raise ValueError("expected Python source")
     if not 1 <= len(symbols) <= 32 or any(
@@ -195,23 +277,27 @@ def packet(path, symbols, known):
 
 
 def main():
-    parser = argparse.ArgumentParser(
-        description=__doc__, allow_abbrev=False,
-        epilog="Or: %(prog)s --repair FILE (one approved UTF-8 LF attachment <=2 KiB); "
-               "%(prog)s --ranges PATH:START-END [...] (1-32 inclusive UTF-8 excerpts, <=32 KiB JSON). "
-               "Local only; no redaction or upload.")
     # Whole-file access must be explicit, never a symbol reinterpreted after '--'.
-    if sys.argv[1:2] in (["--repair"], ["--ranges"]):
+    if sys.argv[1:2] in (["--repair"], ["--ranges"], ["--around"]):
         repair = sys.argv[1] == "--repair"
         if repair and len(sys.argv) != 3:
-            parser.error("--repair takes one file only")
+            print("megai-context: --repair takes one file only", file=sys.stderr)
+            return 2
         try:
-            result = repair_packet(sys.argv[2]) if repair else range_packet(sys.argv[2:])
+            result = repair_packet(sys.argv[2]) if repair else range_packet(
+                sys.argv[2:], around=sys.argv[1] == "--around")
             sys.stdout.buffer.write(result.encode())
         except (OSError, ValueError):
             print("megai-context: unsuitable file or selection; use direct read", file=sys.stderr)
             return 1
         return 0
+    import argparse
+    parser = argparse.ArgumentParser(
+        description=__doc__, allow_abbrev=False,
+        epilog="Or: %(prog)s --repair FILE (one approved UTF-8 LF attachment <=2 KiB); "
+               "%(prog)s --ranges PATH:START-END [...] (1-32 inclusive UTF-8 excerpts, <=32 KiB JSON). "
+               "%(prog)s --around FILE LITERAL [...] (unique match and two lines each side). "
+               "Local only; no redaction or upload.")
     parser.add_argument("file", help="regular UTF-8 .py file below cwd, <=1 MiB")
     parser.add_argument("symbols", nargs="+", help="1–32 direct names, e.g. parse Report.render")
     parser.add_argument("--known", help="previous stamp for text still in context; skip identical input")

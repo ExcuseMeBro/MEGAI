@@ -177,12 +177,22 @@ After backing up existing files, install `scripts/megai_context.py` as
   lines, nonprinting selections, invalid UTF-8, bare CR or NUL in scanned
   prefixes and oversized requests as a unit.
   Up to 1 MiB per scanned line, 64 MiB and one million lines across all scanned
-  prefixes, 32 KiB total JSON. No silent clipping. Both handoff modes reject
+  prefixes, 32 KiB total JSON. No silent clipping. All handoff modes reject
   some common credential filenames, not all sensitive content. Do not pipe
   unreviewed data into an agent. Paths are checked again before emission, not
   locked: changing checkouts need a fresh read. Read directly for unknown scope,
   insufficient context, unsupported input or any verification uncertainty.
   See the [paired large-file experiment](../benchmark/pi-repairs/polyglot.md).
+- When files and unique public text are known but offsets aren't, use
+  `megai-context --around src/main.rs 'fn parse(' tests/check.rs 'fn test_empty('`.
+  Supply 1–32 distinct paths, one case-sensitive literal each (1–256 printable
+  characters, not all spaces; no leading dash on paths). Approve the surrounding
+  **two lines on each side** too. Arguments can be visible to other processes;
+  never pass private data. Full-file scan under the same combined limits as
+  `--ranges`, same JSON. Missing or repeated literals (even overlapping or in
+  comments) reject the entire batch. This isn't a symbol resolver. Prefer ranges
+  for known offsets and direct reads if five lines aren't enough. No fallback
+  to a guess. See [paired lookup trial](../benchmark/pi-repairs/polyglot.md#known-text-unknown-lines).
 - From the owned checkout, after discovery: `megai-context scripts/megai_team.py inbox_view inspect_flow`.
   This reads one UTF-8 Python source file (up to 1 MiB), with the host Python parser,
   without importing it. Use direct def/class names, including dotted methods. Output

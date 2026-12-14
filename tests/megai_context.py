@@ -1,4 +1,5 @@
 """Black-box tests of the installed command's isolated Python execution path."""
+from io import BytesIO
 import json
 import os
 from pathlib import Path
@@ -86,6 +87,33 @@ class ContextTest(unittest.TestCase):
         ], json.loads(out))
         self.assertLess(len(out.encode()), 512)
 
+    def test_around_unique_literal_only_returns_neighbors(self):
+        data = b"private\n" * 80000 + "a\r\nβ\nmatch.*\r\nx\nlast".encode()
+        (self.root / "lib.rs").write_bytes(data)
+        self.assertEqual([
+            dict(path="lib.rs", start=80001, end=80005, text="a\r\nβ\nmatch.*\r\nx\nlast"),
+            dict(path="pkg/test.py", start=5, end=7, text="        return x + 1\n\ndef run(): return 2\n")
+        ], json.loads(self.call("--around", "lib.rs", "match.*", "pkg/test.py", "def run(")))
+
+    def test_around_whole_batch_fails_closed(self):
+        args = ["--around", "pkg/test.py", "def run("]
+        self.call("--around", ok=False)
+        self.call("--", *args, ok=False)
+        self.call(*args, "extra", ok=False)
+        self.call(*args, *args[1:], ok=False)
+        other = self.root / "other"
+        other.write_bytes(b"private\n")
+        (self.root / "link").symlink_to(other)
+        (self.root / "prod.key").write_bytes(other.read_bytes())
+        for path in ("link", "prod.key", "../other"):
+            self.call(*args, path, "private", ok=False)
+        for anchor in ("", " ", "a\nb", "x" * 257, "absent"):
+            self.call(*args, "other", anchor, ok=False)
+        for data in (b"aaaa", b"aaa\n" + b"x\n" * 90000 + b"aaa", b"x" * 32768 + b"aaa",
+                     b"aaa\n1\n2\n3\n\xff", b"aaa\n1\n2\n3\n\0", b"aaa\n1\n2\n3\n\r"):
+            other.write_bytes(data)
+            self.call(*args, "other", "aaa", ok=False)
+
     def test_explicit_only_no_partial_packet_on_error(self):
         args = ["--ranges", "pkg/test.py:1-1"]
         self.call("--ranges", ok=False)
@@ -123,6 +151,51 @@ class ContextTest(unittest.TestCase):
                 context.range_packet([path.name + ":1-1", "pkg/test.py:2-2"])
             with patch.object(context, "MAX_SCAN", 4), self.assertRaises(ValueError):
                 context.range_packet([path.name + ":1-1", "pkg/test.py:1-1"])
+        finally:
+            os.chdir(cwd)
+
+    def test_block_limits_and_prefix_end_are_exact(self):
+        with patch.object(context, "BLOCK", 8), patch.object(context, "MAX_SOURCE", 12):
+            for raw in (b"x" * 11 + b"\n", b"x" * 12, b"x" * 7 + b"\r\n", "x" * 7 + "λ\n"):
+                data = raw.encode() if isinstance(raw, str) else raw
+                self.assertEqual([(data, 1)], list(context.blocks(BytesIO(data), len(data))))
+                with self.assertRaises(ValueError):
+                    list(context.blocks(BytesIO(data), len(data) - 1))
+            for raw in (b"x" * 12 + b"\n", b"x" * 7 + b"\rx", b"x" * 7 + b"\xff\n"):
+                with self.assertRaises(ValueError):
+                    list(context.blocks(BytesIO(raw), 100))
+            stream = BytesIO(b"\n" * 8 + b"x\xff\n")
+            self.assertEqual([(b"\n" * 8, 8)], list(context.blocks(stream, 8, 8)))
+            self.assertEqual(8, stream.tell())
+
+    def test_around_every_window_position_including_across_blocks(self):
+        lines = ["λ\r\n".encode(), b"\n", b"x" * 37 + b"\n", b"\t\n", b"last"]
+        for block in (8, 32, 128):
+            for at in range(len(lines)):
+                with patch.object(context, "BLOCK", block):
+                    rows = lines.copy()
+                    rows[at] = b"hit" + rows[at]
+                    data = b"".join(rows)
+                    start, stop = max(at - 2, 0), min(at + 3, len(rows))
+                    self.assertEqual((len(rows), len(data), (start + 1, stop, b"".join(rows[start:stop]))),
+                                     context.around_match(BytesIO(data), b"hit", len(data), len(rows)))
+                    with self.assertRaises(ValueError):
+                        context.around_match(BytesIO(data), b"hit", len(data), len(rows) - 1)
+
+    def test_around_totals_include_all_files_and_trailing_lines(self):
+        cwd = os.getcwd()
+        try:
+            os.chdir(self.root)
+            Path("a").write_bytes(b"key\n\n\n\n")
+            Path("b").write_bytes(b"y")
+            args = ["a", "key", "b", "y"]
+            with patch.object(context, "MAX_LINES", 4), self.assertRaises(ValueError):
+                context.range_packet(args, around=True)
+            with patch.object(context, "MAX_SCAN", 7), self.assertRaises(ValueError):
+                context.range_packet(args, around=True)
+            with patch.object(context, "MAX_SCAN", 8), patch.object(context, "MAX_LINES", 5):
+                self.assertEqual(["key\n\n\n", "y"], [r["text"] for r in json.loads(
+                    context.range_packet(args, around=True))])
         finally:
             os.chdir(cwd)
 

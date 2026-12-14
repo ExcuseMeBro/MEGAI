@@ -36,3 +36,49 @@ In a separate local replay on the repaired fixtures (two alternating pairs
 per language), 12/12 outputs matched byte for byte. Median extraction time
 including Python startup was 162.96 ms before and 199.76 ms after hardening.
 The Pi timings above are not a new measurement of that hardened build.
+
+## Known text, unknown lines
+
+Separate trial, same six synthetic repairs, Pi settings, alternating order,
+golden bytes and timing boundaries above. Instead of offsets the prompt gave
+a unique source literal (e.g. `function expired(`) and `Contract:` in spec.txt.
+Both arms could grep/read/edit; the lookup prompt asks for grep with two lines
+of context when excerpts aren't supplied. Each lookup used two greps and one
+edit. Each packet used only the edit, after preparing both excerpts locally
+with `--around`. No extra model or persistent index. 12/12 exact outputs.
+The trial used isolated Python with site initialization; the installed shebang
+also disables site. These are paired observations, not a general speed guarantee.
+
+| Language | Lookup ms | Around ms | Lookup tokens | Around tokens |
+|---|---:|---:|---:|---:|
+| js | 10970 | 7693 | 4964 | 3248 |
+| rs | 10344 | 8051 | 5038 | 3288 |
+| go | 10424 | 7120 | 4958 | 3240 |
+| rb | 10201 | 7041 | 4948 | 3234 |
+| ts | 10551 | 8045 | 5018 | 3322 |
+| java | 9825 | 7327 | 5028 | 3274 |
+| Total | 62315 | 45277 | 29954 | 19606 |
+
+Wall time −27.3%, total tokens including cache −34.5%. Uncached input
+10474 → 9875, cache reads 18662 → 9294, output 818 → 437. Not a billing
+comparison. Neither arbitrary file discovery nor missing/ambiguous anchors
+were timed. Don't compound these figures with the offset trial.
+
+## Local CLI only
+
+On the Mac (system Python 3.9.6), 12 alternating pairs, median elapsed time
+per fresh process including startup after one warmup per arm. Compare the
+same output with `a3ab072`: small repair 94.30 → 55.17 ms, line 900000 of
+a 20.7 MB LF fixture 626.68 → 70.55 ms. Reproduce from the repository root:
+
+```sh
+d=$(mktemp -d) &&
+git show a3ab072:scripts/megai_context.py > "$d/before" &&
+chmod 700 "$d/before" &&
+/usr/bin/python3 -IB tests/bench_megai_context.py "$d/before"
+rm -f "$d/before" && rmdir "$d"
+```
+
+These numbers measure extraction, not inference. Startup avoids imports not
+needed by the selected mode. Prefix scans validate whole groups of complete
+lines, without interpreting bytes beyond the requested end.
