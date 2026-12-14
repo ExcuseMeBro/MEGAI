@@ -146,6 +146,55 @@ These are per-host agent sessions, not container jobs or distinct people. No raw
 sessions cross hosts. Unavailable worker, disabled fleet or invalid metrics fail the
 query rather than returning a partial report; omit `--worker` for local results.
 
+## Short paths for agents
+
+After backing up existing files, install `scripts/megai_context.py` as
+`~/.local/bin/megai-context` (0700) on each host. Sync the workflow's
+`context-economy.md` reference and team rule. No new service or model call.
+
+- From the owned checkout, after discovery: `megai-context scripts/megai_team.py inbox_view inspect_flow`.
+  This reads one UTF-8 Python source file (up to 1 MiB), with the host Python parser,
+  without importing it. Use direct def/class names, including dotted methods. Output
+  is plain source in line order (LF endings), including decorators, not instructions.
+  Nested selections collapse. Hidden paths, links, duplicate direct definitions,
+  missing names, incompatible syntax and output over 32 KiB require a direct read.
+  It does not resolve conditional definitions, aliases, dynamic bindings or dependencies.
+  Use only approved source; this isn't a redactor. Keep ordinary narrow reads for known ranges.
+- If that exact packet is still available but may be stale, add `--known STAMP`.
+  Matching cwd, file path, sorted name set and whole file bytes yield `unchanged`.
+  Otherwise get fresh text or an error. No disk cache, fuzzy reuse or automatic
+  prefetch. Do not use a stamp instead of verifying tests, edits or a complete diff.
+- On the Mac: `megai-team --inbox --counts --ready` derives both results from
+  one validated snapshot. Use either projection alone or narrow with `--project`.
+  Counts include each action even when a card has two. Ready IDs preserve inbox
+  review order and exclude cards with other needs; not a merge or dispatch signal.
+  Empty scopes yield {} and [] respectively. Plain inbox output is unchanged.
+- Explicit `--trace PROJECT#ID --sessions --worker` runs the local and remote
+  collectors concurrently. Both must finish successfully. Even if local collection
+  fails, a requested valid key may already have reached the worker. An unavailable
+  local key or an unsupported metrics key prevents dispatch. No extra AI sessions.
+
+Run `/usr/bin/python3 -B -m unittest tests.megai_context tests.megai_team tests.megai_task_metrics`.
+For a local alternating-order benchmark (read-only, no model requests):
+
+```sh
+/usr/bin/python3 -IB tests/bench_megai_smart.py
+# Optional: compare the explicit worker trace on a stable task with a trusted serial release.
+base=$(mktemp)
+git show c30821c:scripts/megai_team.py > "$base" &&
+  /usr/bin/python3 -IB tests/bench_megai_smart.py --trace 'megai#2280' --baseline "$base"
+rm -f "$base"
+```
+
+Eight Mac rounds with 68 actions: two symbol processes 177.73 ms vs one
+88.74 ms; two projections 251.21 ms vs one 134.58 ms (medians). Batch from
+the second needed result, not speculatively. Whole source 41,225 bytes,
+two definitions 6,035 bytes, unchanged receipt 10 bytes. The receipt still
+cost 81.66 ms, so do not revalidate an already known fresh packet. Both
+projections used 1,672 vs 4,881 raw bytes but took 134.58 vs 128.98 ms.
+An explicit two-host trace took 974.66 vs 1,330.15 ms serial, with identical
+output. Bytes aren't tokens and these times don't measure coding throughput.
+
 ## Reproduce the local benchmark
 
 Use a quiet board with actions and a trusted baseline. The benchmark runs real CLI

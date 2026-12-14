@@ -188,6 +188,7 @@ def discover(*, worker_host=False):
     return {"commands": commands, "pi_skills": skills, "operations": {
         "refresh": {"argv": ["--refresh"], "available": not worker_host and "brokan" in commands},
         "inbox": {"argv": ["--inbox"], "available": indexed},
+        "inbox.triage": {"argv": ["--inbox", "--counts", "--ready"], "available": indexed},
         "trace": {"argv": ["--trace", "PROJECT#ID"], "available": indexed},
         "trace.sessions": {"argv": ["--trace", "PROJECT#ID", "--sessions"],
                            "available": (worker_host or indexed) and "megai-task-metrics" in commands},
@@ -349,6 +350,24 @@ def checked_span(row):
     return span
 
 
+def inbox_view(items, counts, ready):
+    if not counts and not ready:
+        return {"inbox": items}
+    result = {}
+    if counts:
+        totals = {}
+        for item in items:
+            group = totals.setdefault(item["task"].partition("#")[0], {})
+            action = item["action"]
+            group[action] = group.get(action, 0) + 1
+        result["counts"] = totals
+    if ready:
+        blocked = {i["task"] for i in items if i["action"] != "review"}
+        result["ready"] = [i["task"] for i in items
+                           if i["action"] == "review" and i["task"] not in blocked]
+    return result
+
+
 def inspect_flow(args):
     if args.discover:
         return discover()
@@ -357,14 +376,23 @@ def inspect_flow(args):
     if args.inbox:
         if args.project and args.project not in data["projects"]:
             raise ValueError("unknown project")
-        result["inbox"] = [item for item in data["inbox"]
-                           if not args.project or item["task"].startswith(args.project + "#")]
+        items = [item for item in data["inbox"]
+                 if not args.project or item["task"].startswith(args.project + "#")]
+        result.update(inbox_view(items, args.counts, args.ready))
     else:
         result.update(task=args.trace, **data["cards"][args.trace])
         if args.sessions:
-            result["sessions_1d"] = session_spans(args.trace)
             if args.worker:
-                result["worker_sessions_1d"] = worker_spans(args.trace)
+                if not METRICS_KEY.fullmatch(args.trace):
+                    raise ValueError("unsupported metrics key")
+                # Independent, bounded readers; never publish a partial join.
+                from concurrent.futures import ThreadPoolExecutor
+                with ThreadPoolExecutor(max_workers=1) as pool:
+                    remote = pool.submit(worker_spans, args.trace)
+                    result["sessions_1d"] = session_spans(args.trace)
+                    result["worker_sessions_1d"] = remote.result()
+            else:
+                result["sessions_1d"] = session_spans(args.trace)
     return result
 
 
@@ -377,6 +405,8 @@ def main(*, worker_host=False):
         parser.set_defaults(inbox=False, launch_agent=False, project=None, details=False, refresh=False)
     else:
         modes.add_argument("--inbox", action="store_true", help="cached decisions and recent reviews (JSON)")
+        parser.add_argument("--counts", action="store_true", help="inbox counts by project and action")
+        parser.add_argument("--ready", action="store_true", help="inbox review IDs without a pending need")
     modes.add_argument("--discover", action="store_true", help="local commands, Pi skills and operations (JSON)")
     modes.add_argument("--trace", metavar="PROJECT#ID",
                        help="worker metrics with --sessions" if worker_host else "cached task transitions (JSON)")
@@ -394,6 +424,8 @@ def main(*, worker_host=False):
         parser.error("invalid project slug")
     if args.trace is not None and not TASK.fullmatch(args.trace):
         parser.error("invalid task key")
+    if not worker_host and (args.counts or args.ready) and not args.inbox:
+        parser.error("--counts and --ready require --inbox")
     if not worker_host and args.worker and not args.sessions:
         parser.error("--worker requires --trace and --sessions")
     if args.sessions and not args.trace:

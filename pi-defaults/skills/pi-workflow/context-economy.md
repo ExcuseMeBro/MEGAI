@@ -37,6 +37,13 @@ No startup indexing, daemon or repository upload. For direct CLI calls keep
 `CODEDB_NO_TELEMETRY=1`. After edits or branch changes use native source/`rg` until
 the current tree's index coverage is verified. Reuse successful paths, not stale text.
 
+After locating Python symbols in a large file, if ranges are unknown and the
+helper is installed, batch just the needed bodies: `megai-context src/a.py parse Item.run`.
+Prefer a direct read for known ranges. Reuse text already in context; only when
+freshness is uncertain, repeat with `--known STAMP` from that same packet. A hit
+covers that file only. On missing context, ambiguity or error read source directly.
+Definitions omit surrounding imports, callers and contracts; check those as needed.
+
 ## Tgrep: default text discovery; index only when it pays off
 
 Tgrep is the default literal/regex and filename-glob discovery tool. Without an index

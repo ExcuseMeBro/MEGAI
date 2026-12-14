@@ -424,6 +424,52 @@ exec /bin/cat "$0.reply"
         with self.assertRaises(SystemExit):
             self.query("--worker", "--inbox")
 
+    def test_native_projections_use_one_validated_snapshot(self):
+        self.export.return_value = [board(card(2, status="review"),
+                                          card(1, (1, "TEAM:need access"), status="review"),
+                                          card(3, status="review", age=1), card(4, human=True)),
+                                    board(card(1, project="app2", status="review"), slug="app2"),
+                                    board(slug="empty")]
+        team.refresh_board()
+        self.run.reset_mock()
+        self.export.reset_mock()
+        raw = self.query("--inbox")
+        both = self.query("--inbox", "--counts", "--ready")
+        self.assertEqual({"observed_at": raw["observed_at"],
+                          "counts": {"app": {"access": 1, "human": 1, "review": 3}, "app2": {"review": 1}},
+                          "ready": ["app2#1", "app#2", "app#3"]}, both)
+        self.assertEqual(["app#2", "app#3"], self.query("--inbox", "--ready", "--project", "app")["ready"])
+        self.assertEqual({}, self.query("--inbox", "--counts", "--project", "empty")["counts"])
+        self.query("--inbox", "--ready", "--project", "missing", code=1)
+        self.path.write_text("{")
+        self.query("--inbox", "--counts", code=1)
+        for flag in ("--ready", "--counts"):
+            with self.assertRaises(SystemExit):
+                self.query(flag)
+        self.run.assert_not_called()
+        self.export.assert_not_called()
+
+    def test_both_session_collectors_overlap_only_for_valid_explicit_requests(self):
+        self.export.return_value = [board(card(1)), board(card(1, project="x"), slug="x")]
+        team.refresh_board()
+        barrier = Barrier(2, timeout=3)
+        def join(key):
+            barrier.wait()
+            return []
+        with patch.object(team, "session_spans", side_effect=join) as local, \
+                patch.object(team, "worker_spans", side_effect=join) as remote:
+            for key in ("x#1", "app#2"):
+                self.query("--trace", key, "--sessions", "--worker", code=1)
+            local.assert_not_called()
+            remote.assert_not_called()
+            result = self.query("--trace", "app#1", "--sessions", "--worker")
+            self.assertEqual([], result["worker_sessions_1d"])
+            self.assertEqual([], result["sessions_1d"])
+            remote.assert_called_once_with("app#1")
+            local.side_effect = ValueError("private")
+            remote.side_effect = None
+            self.query("--trace", "app#1", "--sessions", "--worker", code=1)
+
     def test_conflicting_scope_is_not_a_fallback(self):
         for flags in (["--trace", "app#1;id"], ["--sessions"], ["--trace", "app#1", "--project", "x"],
                       ["--refresh", "--inbox"], ["--discover", "--details"]):
