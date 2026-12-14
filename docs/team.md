@@ -54,8 +54,24 @@ and move the plist out of LaunchAgents. The manual command still works.
 
 ## Local event views
 
-Upgrade the existing executable as above, install the matching team rule and run
-`megai-team --refresh` once. The plist is unchanged. No new service or iii install.
+For an existing install, first verify both live files match the previous revision.
+Keep a private rollback copy. The plist is unchanged. No new service or iii install.
+
+```sh
+set -e
+tool="$HOME/.local/bin/megai-team"
+rule="$HOME/.pi/agent/rules/team.md"
+backup=$(mktemp -d "$HOME/.pi/agent/state/team-backup.XXXXXX")
+cp -p "$tool" "$rule" "$backup/"
+install -m 700 scripts/megai_team.py "$tool"
+install -m 600 pi-config/agent/rules/team.md "$rule"
+"$tool" --refresh
+"$tool" --discover
+```
+
+Roll back with `cp -p "$backup/megai-team" "$tool"` and
+`cp -p "$backup/team.md" "$rule"`. The old tool ignores the new snapshot.
+Query the upgraded helper:
 
 ```sh
 megai-team --discover
@@ -82,9 +98,12 @@ megai-team --trace 'megai#2280' --sessions
   are saved here. This is not a durable queue or an audit log.
 - Optional `--sessions` queries local `megai-task-metrics` on demand for the last
   day, retaining primary key matches only. Attribution is heuristic. An empty list
-  means no matches; failure is nonzero, not a zero count. Plain trace works offline.
+  means no matches; failure is nonzero, not a zero count. Metrics supports letter-leading
+  slugs of 2–31 characters and 1–6 digits after #. Plain trace accepts wider board keys
+  and works offline.
 - A missing index needs a refresh. Invalid JSON stops the refresh instead of erasing
-  history. Move the damaged file aside privately before rebuilding; history starts
+  history. A valid brief and its notification still proceed. Move the damaged file
+  aside privately before rebuilding; history starts
   over. Existing text snapshots are published separately from the JSON generation.
 
 ## Reproduce the local benchmark
@@ -107,10 +126,10 @@ index used 291,093 bytes. Times are milliseconds, median / p95.
 
 | Operation | Before (f921251) | After |
 | --- | ---: | ---: |
-| Live `--details` | 273.29 / 300.95 | 273.01 / 303.16 |
-| Cached actions `--inbox` | unavailable | 118.97 / 133.87 |
-| Background `--refresh` | 272.62 / 299.82 | 279.12 / 309.34 |
+| Live `--details` | 268.01 / 280.13 | 266.88 / 273.98 |
+| Cached actions `--inbox` | unavailable | 116.27 / 118.26 |
+| Background `--refresh` | 259.64 / 266.95 | 268.36 / 276.63 |
 
 Reading the same actions from the cache instead of a live detailed export saved
-154.32 ms at the median; it omits titles and proposals and can be stale. Refresh
-cost 6.50 ms more. This measures neither model speed nor end-to-end task time.
+151.74 ms at the median; it omits titles and proposals and can be stale. Refresh
+cost 8.72 ms more. This measures neither model speed nor end-to-end task time.

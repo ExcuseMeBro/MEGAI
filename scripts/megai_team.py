@@ -198,6 +198,7 @@ def read_flow(path):
     projects = set(data["projects"])
     if not all(re.fullmatch(SLUG, p) for p in projects):
         raise ValueError("project")
+    needs = set()
     for key, card in data["cards"].items():
         if not TASK.fullmatch(key) or key.partition("#")[0] not in projects or set(card) != {"status", "need", "events"}:
             raise ValueError("card")
@@ -210,10 +211,25 @@ def read_flow(path):
                 raise ValueError("event")
         if any(history[-1][field] != card[field] for field in ("status", "need")):
             raise ValueError("inconsistent history")
+        if card["need"] is not None:
+            if card["status"] not in ("todo", "doing", "review"):
+                raise ValueError("inactive need")
+            needs.add((key, card["need"]))
+    reviews = set()
     for item in data["inbox"]:
-        if (set(item) != {"task", "action"} or item["task"] not in data["cards"]
-                or item["action"] not in (*ACTIONS, "review")):
+        if set(item) != {"task", "action"}:
             raise ValueError("action")
+        key, action = item["task"], item["action"]
+        if action == "review":
+            if key in reviews or data["cards"][key]["status"] != "review":
+                raise ValueError("review")
+            reviews.add(key)
+        elif (key, action) in needs:
+            needs.remove((key, action))
+        else:
+            raise ValueError("unexpected need")
+    if needs:
+        raise ValueError("missing need")
     return data
 
 
@@ -241,11 +257,17 @@ def refresh_board():
         now = datetime.now().astimezone()
         view = {"cards": {}, "projects": []}
         report = summarize(projects, now, view=view)
-        publish_flow(view, now, STATE)
-        refresh(report, now, STATE)
+        try:
+            publish_flow(view, now, STATE)
+        finally:
+            # A damaged history must not suppress a valid brief or its notification.
+            refresh(report, now, STATE)
 
 
 def session_spans(key):
+    # megai_task_metrics.TASK_RE cannot attribute all valid Brokan keys.
+    if not re.fullmatch(r"[a-z][a-z0-9_-]{1,30}#[0-9]{1,6}", key):
+        raise ValueError("unsupported metrics key")
     # Optional on-demand join. Do not persist or forward raw CLI output or tool names.
     result = subprocess.run(
         [HOME / ".local/bin/megai-task-metrics", "--task", key, "--since", "1d",
@@ -253,7 +275,12 @@ def session_spans(key):
         stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, check=True, timeout=60,
     )
     spans = []
-    for row in json.loads(result.stdout)["sessions"]:
+    data = json.loads(result.stdout)
+    if not isinstance(data, dict) or not isinstance(data["sessions"], list):
+        raise ValueError("sessions")
+    for row in data["sessions"]:
+        if not isinstance(row, dict) or not isinstance(row["task"], str):
+            raise ValueError("session")
         if row["task"] != key:  # task-metrics also matches incidental mentions
             continue
         if row["source"] not in ("pi", "claude", "codex") or row["kind"] not in ("main", "subagent"):

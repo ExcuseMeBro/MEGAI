@@ -3,7 +3,7 @@ import json
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import ExitStack, redirect_stderr, redirect_stdout
 import os
-from threading import Barrier, BrokenBarrierError
+from threading import Barrier, BrokenBarrierError, Event
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 import subprocess
@@ -213,6 +213,37 @@ class FlowTest(unittest.TestCase):
         team.refresh_board()
         self.assertFalse(self.query("--inbox")["inbox"])
 
+    def test_delayed_request_cannot_overwrite_clear(self):
+        first, release, competing, entered = Event(), Event(), Event(), Event()
+
+        def export():
+            if not first.is_set():
+                first.set()
+                self.assertTrue(release.wait(3))
+                return [board(card(1, (1, "TEAM:need access")))]
+            entered.set()
+            return [board(card(1, (1, "TEAM:need access"), (2, "TEAM:clear")))]
+
+        def clear():
+            competing.set()
+            team.refresh_board()
+
+        self.export.side_effect = export
+        with ThreadPoolExecutor(2) as pool:
+            slow = pool.submit(team.refresh_board)
+            self.assertTrue(first.wait(3))
+            later = pool.submit(clear)
+            try:
+                self.assertTrue(competing.wait(3))
+                self.assertFalse(entered.wait(0.2))
+            finally:
+                release.set()
+            slow.result(timeout=3)
+            later.result(timeout=3)
+        self.assertEqual([], self.query("--inbox")["inbox"])
+        events = self.query("--trace", "app#1")["events"]
+        self.assertEqual(["access", None], [event["need"] for event in events])
+
     def test_concurrent_refresh_and_bounded_history(self):
         self.export.return_value = [board(card(1))]
         with ThreadPoolExecutor(3) as pool:
@@ -281,6 +312,42 @@ class FlowTest(unittest.TestCase):
         self.run.side_effect = subprocess.TimeoutExpired("private", 60)
         self.query("--trace", "app#1", "--sessions", code=1)
         self.assertNotIn("sessions_1d", self.query("--trace", "app#1"))
+
+    def test_bad_flow_still_publishes_morning_brief(self):
+        team.STATE.mkdir()
+        self.path.write_text("{")
+        self.export.return_value = [board(card(1, human=True))]
+        self.query("--refresh", code=1)
+        self.assertEqual("{", self.path.read_text())
+        for name in ("latest.txt", "morning.txt"):
+            self.assertIn("app#1 · human", (team.STATE / name).read_text())
+        self.run.assert_called_once()
+
+    def test_session_join_rejects_unsupported_keys_and_invalid_collections(self):
+        self.export.return_value = [board(card(1), card(1000000)), board(card(1, project="x"), slug="x")]
+        team.refresh_board()
+        self.run.return_value.stdout = '{"sessions":[]}'
+        self.assertEqual([], self.query("--trace", "app#1", "--sessions")["sessions_1d"])
+        for key in ("x#1", "app#1000000"):
+            with self.subTest(key=key):
+                self.assertEqual(key, self.query("--trace", key)["task"])
+                self.query("--trace", key, "--sessions", code=1)
+        for rows in ({}, "", [None]):
+            with self.subTest(rows=rows):
+                self.run.return_value.stdout = json.dumps({"sessions": rows})
+                self.query("--trace", "app#1", "--sessions", code=1)
+
+    def test_cached_actions_must_match_current_state(self):
+        self.export.return_value = [board(card(1, (1, "TEAM:need access"), status="review"),
+                                          card(2, status="done"))]
+        team.refresh_board()
+        data = json.loads(self.path.read_text())
+        access, review = self.query("--inbox")["inbox"]
+        for items in ([access, access, review], [dict(access, action="approval"), review],
+                      [access, dict(review, task="app#2")], [review]):
+            with self.subTest(items=items):
+                self.path.write_text(json.dumps(dict(data, inbox=items)))
+                self.query("--inbox", code=1)
 
     def test_conflicting_scope_is_not_a_fallback(self):
         for flags in (["--trace", "app#1;id"], ["--sessions"], ["--trace", "app#1", "--project", "x"],
