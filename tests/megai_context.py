@@ -6,7 +6,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 from scripts import megai_context as context
 
@@ -98,6 +98,9 @@ class ContextTest(unittest.TestCase):
         for data in (b"x" * 32768, b"\xff", b"\x00", b"ab\rc", b"\x1b", b"\xe2\x80\xae"):
             (self.root / "lib.s").write_bytes(data)
             self.call(*args, "lib.s:1-1", ok=False)
+        for prefix in (b"header\rpublic\n", b"\xff\n"):
+            (self.root / "lib.s").write_bytes(prefix + b"private\n")
+            self.call("--ranges", "lib.s:2-2", ok=False)
         for name in ("id_ed25519", "credentials.json", "prod.pem", ".env", "private.key"):
             (self.root / name).write_text("private")
             self.call("--repair", name, ok=False)
@@ -105,20 +108,45 @@ class ContextTest(unittest.TestCase):
 
     def test_range_bounds_prefix_only_and_json_framing(self):
         path = self.root / 'a "file".kt'
-        path.write_bytes(b'x\n</file>\t"hi"\n' + b'z' * (1024 * 1024 + 1))
+        path.write_bytes(b'x\n</file>\t"hi"\n' + b'z' * (1024 * 1024) + b"\nok\n")
         args = ["--ranges", path.name + ":1-1", path.name + ":2-2"]
         self.assertEqual([dict(path=path.name, start=1, end=2, text='x\n</file>\t"hi"\n')],
                          json.loads(self.call(*args)))
-        self.call(*args, path.name + ":3-3", ok=False)
-        self.call(*args, "pkg/test.py:1-999999", ok=False)
+        self.call("--ranges", path.name + ":4-4", ok=False)
         path.write_text("\t" * 17000)
         self.call("--ranges", path.name + ":1-1", ok=False)
         path.write_text("ok\n")
         cwd = os.getcwd()
         try:
             os.chdir(self.root)
+            with patch.object(context, "MAX_LINES", 2), self.assertRaises(ValueError):
+                context.range_packet([path.name + ":1-1", "pkg/test.py:2-2"])
             with patch.object(context, "MAX_SCAN", 4), self.assertRaises(ValueError):
                 context.range_packet([path.name + ":1-1", "pkg/test.py:1-1"])
+        finally:
+            os.chdir(cwd)
+
+    def test_range_rejects_later_file_replaced_during_first_read(self):
+        later = self.root / "last.rb"
+        later.write_text("approved")
+        replacement = self.root / "save"
+        replacement.write_text("private")
+        original = context.open_source
+        def watch(path):
+            stream = original(path)
+            if path == "pkg/test.py":
+                read = stream.readline
+                def swap(*args):
+                    replacement.replace(later)
+                    return read(*args)
+                stream.readline = Mock(side_effect=swap)
+            return stream
+        cwd = os.getcwd()
+        try:
+            os.chdir(self.root)
+            with patch.object(context, "open_source", watch), self.assertRaises(ValueError):
+                context.range_packet(["pkg/test.py:1-1", "last.rb:1-1"])
+            self.assertFalse(replacement.exists())
         finally:
             os.chdir(cwd)
 

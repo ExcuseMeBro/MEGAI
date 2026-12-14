@@ -30,3 +30,9 @@ Overall −24.9% wall time and −34.1% tokens in this sample. No estimate for
 novel navigation, larger repairs, automatic discovery, unrelated languages or
 general developer productivity. Network variance and cache state were not
 controlled. Use only when the ranges are already known and appropriate.
+
+The Pi runs preceded the final batch snapshot and prefix validation checks.
+In a separate local replay on the repaired fixtures (two alternating pairs
+per language), 12/12 outputs matched byte for byte. Median extraction time
+including Python startup was 162.96 ms before and 199.76 ms after hardening.
+The Pi timings above are not a new measurement of that hardened build.

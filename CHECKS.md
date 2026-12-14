@@ -1,5 +1,6 @@
 # Checks
 
+- `/usr/bin/python3 -B -m unittest tests.megai_context` rejects changed files in either scan order and malformed skipped prefixes without emitting an excerpt (source: megai#2280)
 - `/usr/bin/python3 -B -m unittest tests.megai_context` passes: only a leading `--repair` can emit a full attachment; literal symbols after `--` never enable it (source: megai#2280)
 
 - `/usr/bin/python3 -B -m unittest tests.megai_context tests.megai_team` passes: source replacement invalidates reuse, interrupted joins reap the worker before exit, and blocked reviews stay out of ready IDs (source: megai#2280)

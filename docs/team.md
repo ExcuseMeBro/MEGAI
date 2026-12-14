@@ -174,7 +174,8 @@ After backing up existing files, install `scripts/megai_context.py` as
   ranges (no colons or backslashes in names). It merges adjacent/overlapping
   intervals per path in source order, files in first-seen order. Selected UTF-8
   text preserves tabs, LF/CRLF and missing final newlines. Rejects missing
-  lines, nonprinting text, scanned NULs and oversized requests as a unit.
+  lines, nonprinting selections, invalid UTF-8, bare CR or NUL in scanned
+  prefixes and oversized requests as a unit.
   Up to 1 MiB per scanned line, 64 MiB and one million lines across all scanned
   prefixes, 32 KiB total JSON. No silent clipping. Both handoff modes reject
   some common credential filenames, not all sensitive content. Do not pipe

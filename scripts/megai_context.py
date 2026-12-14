@@ -2,6 +2,7 @@
 """Prepare local source handoffs in any language or read Python definitions. Never run the target."""
 import argparse
 import ast
+from contextlib import ExitStack
 import hashlib
 import json
 import os
@@ -96,12 +97,18 @@ def range_packet(specs):
     # Scan each prefix once. Keep only selected bytes; never read an entire long line.
     remaining, available = MAX_SCAN, MAX_OUTPUT
     records, versions = [], {}
-    for path, ranges in selections(specs):
-        with open_source(path) as stream:
+    # Pin every input before reading any source. A save of the last file while
+    # scanning the first must invalidate the entire handoff, in either order.
+    with ExitStack() as stack:
+        inputs = []
+        for path, ranges in selections(specs):
+            stream = stack.enter_context(open_source(path))
             info = os.fstat(stream.fileno())
             if not stat.S_ISREG(info.st_mode):
                 raise ValueError("not a regular file")
             versions[path] = version(info)
+            inputs.append((path, ranges, stream))
+        for path, ranges, stream in inputs:
             number = 0
             for first, last in ranges:
                 selected = bytearray()
@@ -110,6 +117,10 @@ def range_packet(specs):
                     remaining -= len(line)
                     if not line or remaining < 0 or len(line) > MAX_SOURCE or b"\0" in line:
                         raise ValueError("missing, binary or oversized line")
+                    # A bare CR in skipped text can shift the requested line number.
+                    if b"\r" in line.removesuffix(b"\r\n"):
+                        raise ValueError("unsupported line ending")
+                    line.decode("utf-8")
                     number += 1
                     if number >= first:
                         available -= len(line)
