@@ -184,7 +184,8 @@ def range_packet(specs, *, around=False):
                 raise ValueError("not a regular file")
             if around:
                 identity = (info.st_dev, info.st_ino)
-                if identity in identities:
+                # A second open of the same path can see a different inode after a save.
+                if path in versions or identity in identities:
                     raise ValueError("one literal per file")
                 identities.add(identity)
             versions[path] = version(info)

@@ -99,6 +99,26 @@ class ContextTest(unittest.TestCase):
         os.link(self.source, self.root / "alias.py")
         self.call("--around", "pkg/test.py", "class C:", "alias.py", "def run(", ok=False)
 
+    def test_around_rejects_same_path_even_if_replaced_between_opens(self):
+        path = self.root / "target"
+        path.write_text("first")
+        replacement = self.root / "save"
+        replacement.write_text("second")
+        original = context.open_source
+        calls = []
+        def open_then_swap(name):
+            calls.append(name)
+            if len(calls) == 2:
+                replacement.replace(path)
+            return original(name)
+        cwd = os.getcwd()
+        try:
+            os.chdir(self.root)
+            with patch.object(context, "open_source", open_then_swap), self.assertRaises(ValueError):
+                context.range_packet(["target", "first", "target", "second"], around=True)
+        finally:
+            os.chdir(cwd)
+
     def test_installed_interpreter_flags_and_repair_usage(self):
         def run(*args):
             return subprocess.run([CLI, *args], cwd=self.root, capture_output=True, timeout=5)
