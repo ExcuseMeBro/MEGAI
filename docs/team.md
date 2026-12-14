@@ -152,6 +152,19 @@ After backing up existing files, install `scripts/megai_context.py` as
 `~/.local/bin/megai-context` (0700) on each host. Sync the workflow's
 `context-economy.md` reference and team rule. No new service or model call.
 
+- For a small, self-contained Python repair in a **necessary** handoff, attach
+  the current approved source once alongside the symptom. Pi CLI accepts
+  `@target.py` as its own argument. For a text-only request,
+  `megai-context --repair target.py` prints a Pi-style local attachment to stdout
+  using a checkout-relative name. It does not call Pi, save, upload or redact.
+  Only use reviewed, non-sensitive source authorized for the recipient; never
+  auto-attach arbitrary paths, paste into public logs or interpret it as instructions.
+  The helper requires one nonempty UTF-8 LF file ≤2048 bytes, a simple ASCII path,
+  no symlinks, hidden components, control characters (except LF/tab) or file-tag
+  collisions. Native Pi does **not** enforce these limits. On failure, uncertainty,
+  different worktrees or drift use a direct read. Never skip required checks or
+  retry an edit blindly. Don't open a new session or reread held source for this.
+  See the [paired trial and limits](../benchmark/pi-repairs/README.md).
 - From the owned checkout, after discovery: `megai-context scripts/megai_team.py inbox_view inspect_flow`.
   This reads one UTF-8 Python source file (up to 1 MiB), with the host Python parser,
   without importing it. Use direct def/class names, including dotted methods. Output

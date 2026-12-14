@@ -34,6 +34,31 @@ class ContextTest(unittest.TestCase):
             self.assertEqual("", p.stdout)
         return p.stdout
 
+    def test_repair_is_explicit_complete_and_never_imported(self):
+        args = ["--repair", "pkg/test.py"]
+        text = "# λ\nraise RuntimeError('private')\ninvalid syntax!"
+        self.source.write_text(text)
+        self.assertEqual('<file name="pkg/test.py">\n' + text + '\n</file>\n', self.call(*args))
+        self.call("pkg/test.py", ok=False)
+        self.call(*args, "run", ok=False)
+        self.call(*args, "--known", "f" * 64, ok=False)
+        self.source.write_bytes(b"#" * 2048)
+        self.assertIn("#" * 2048, self.call(*args))
+        for data in (b"#" * 2049, b"", b"\xff", b"x\0", b"</FILE>", b'<file name="x">',
+                     b" \n\t", b"private\x1b", b"private\r\n", b"\xef\xbb\xbfs"):
+            self.source.write_bytes(data)
+            self.call(*args, ok=False)
+
+    def test_repair_path_is_local_and_unambiguous(self):
+        (self.root / "link.py").symlink_to(self.source)
+        (self.root / "alias").symlink_to("pkg")
+        os.mkfifo(self.root / "fifo.py")
+        for path in ("pkg/.private.py", 'pkg/a".py', "a&b.py", "file.py:foo.py"):
+            (self.root / path).write_text("private")
+            self.call("--repair", path, ok=False)
+        for path in ("../test.py", str(self.source), "alias/test.py", "link.py", "fifo.py"):
+            self.call("--repair", path, ok=False)
+
     def test_batch_overlap_and_exact_reuse(self):
         args = ["pkg/test.py", "run", "C.get", "C.get"]
         fresh = self.call(*args)
@@ -45,6 +70,7 @@ class ContextTest(unittest.TestCase):
         self.assertEqual(1, self.call("pkg/test.py", "C", "C.get").count("async def"))
         stamp = fresh.splitlines()[0].split()[-1]
         self.assertEqual("unchanged\n", self.call(*args, "--known", stamp))
+        self.assertEqual("unchanged\n", self.call(args[0], "--known", stamp, *args[1:]))
         self.assertIn("def run", self.call("pkg/test.py", "run", "--known", stamp))
         old = self.source.stat()
         self.source.write_text(self.source.read_text().replace("+ 1", "+ 3"))

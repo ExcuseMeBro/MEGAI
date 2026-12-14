@@ -1,5 +1,5 @@
 #!/usr/bin/python3 -I
-"""Read named Python definitions together; never import the target or store its text."""
+"""Read Python definitions or prepare a local repair handoff. Never import the target."""
 import argparse
 import ast
 import hashlib
@@ -12,6 +12,7 @@ import warnings
 
 MAX_SOURCE = 1024 * 1024
 MAX_OUTPUT = 32 * 1024
+MAX_REPAIR = 2048
 
 
 def open_source(path):
@@ -36,17 +37,28 @@ def version(info):
     return info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns, info.st_ctime_ns
 
 
-def source_bytes(path):
+def source_bytes(path, limit=MAX_SOURCE):
     with open_source(path) as stream:
         info = os.fstat(stream.fileno())
-        if not stat.S_ISREG(info.st_mode) or info.st_size > MAX_SOURCE:
+        if not stat.S_ISREG(info.st_mode) or info.st_size > limit:
             raise ValueError("not a small regular file")
-        data = stream.read(MAX_SOURCE + 1)
+        data = stream.read(limit + 1)
         # An atomic save can replace any directory or leaf, leaving the old fd intact.
         with open_source(path) as current:
             if len(data) != info.st_size or version(os.fstat(current.fileno())) != version(info):
                 raise ValueError("changed during read")
         return data
+
+
+def repair_packet(path):
+    # Keep the Pi attachment shape, but don't expose absolute host paths.
+    if not re.fullmatch(r"[a-zA-Z0-9_./-]+", path):
+        raise ValueError("ambiguous attachment path")
+    source = source_bytes(path, MAX_REPAIR).decode("utf-8")
+    if (not source.strip() or re.search(r"</?file\b", source, re.I)
+            or any(not c.isprintable() and c not in "\t\n" for c in source)):
+        raise ValueError("ambiguous attachment content")
+    return f'<file name="{path}">\n{source}\n</file>\n'
 
 
 def bounds(tree, name, lines):
@@ -102,9 +114,22 @@ def packet(path, symbols, known):
 def main():
     parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
     parser.add_argument("file", help="regular UTF-8 .py file below cwd, <=1 MiB")
-    parser.add_argument("symbols", nargs="+", help="1–32 direct names, e.g. parse Report.render")
+    parser.add_argument("--repair", action="store_true",
+                        help="print one approved complete .py attachment (UTF-8 LF, <=2 KiB); no upload")
+    parser.add_argument("symbols", nargs="*", help="1–32 direct names, e.g. parse Report.render")
     parser.add_argument("--known", help="previous stamp for text still in context; skip identical input")
-    args = parser.parse_args()
+    args = parser.parse_intermixed_args()
+    if args.repair:
+        if args.symbols or args.known is not None:
+            parser.error("--repair takes one file only")
+        try:
+            sys.stdout.buffer.write(repair_packet(args.file).encode())
+        except (OSError, ValueError):
+            print("megai-context: unsuitable repair file; use direct read", file=sys.stderr)
+            return 1
+        return 0
+    if not args.symbols:
+        parser.error("provide symbols or explicitly request --repair")
     if args.known is not None and not re.fullmatch("[0-9a-f]{64}", args.known):
         parser.error("expected a full stamp")
     try:

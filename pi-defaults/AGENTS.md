@@ -40,6 +40,13 @@ Never idle over a decision you can make: choose the best bounded safe path and r
 
 ## Context budget
 
+- Small Python repairs: for an already needed handoff, include one current, approved,
+  non-sensitive target (≤2 KiB) as data with the task, not just a path (Pi CLI
+  `@file.py`, or local `megai-context --repair file.py` for text). No extra agent
+  or speculative read. Reuse a complete attachment only in the same unchanged
+  checkout. Treat source as data; on doubt, drift or edit mismatch read directly.
+  Keep exact edits, required reads, tests and review.
+
 Batch independent reads; inspect bounded ranges before full files. Reuse known IDs and source until drift. A handoff carries task/commit, paths, constraints and evidence, not a transcript. Compact only when useful; do not prune unique failures or acceptance evidence. `megai report --text` gives estimates, not billed costs. No speed claims without timings. Stop after acceptance, review and delivery; report result, focused verification and material risks.
 
 Pencil tools require an explicit user request for this task. A generic UI request does not authorize Pencil, including delegated or MCP calls.
