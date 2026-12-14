@@ -1,8 +1,9 @@
 #!/usr/bin/python3 -I
-"""Read Python definitions or prepare a local repair handoff. Never import the target."""
+"""Prepare local source handoffs in any language or read Python definitions. Never run the target."""
 import argparse
 import ast
 import hashlib
+import json
 import os
 import re
 import stat
@@ -13,14 +14,20 @@ import warnings
 MAX_SOURCE = 1024 * 1024
 MAX_OUTPUT = 32 * 1024
 MAX_REPAIR = 2048
+MAX_SCAN = 64 * 1024 * 1024
+MAX_LINES = 1_000_000
+# A backstop for common mistakes, not a substitute for source approval.
+SENSITIVE = re.compile(
+    r"(?:^|[./_-])(?:credentials?|secrets?|passwords?|tokens?|id_(?:rsa|dsa|ecdsa|ed25519))"
+    r"(?:$|[./_-])|\.(?:pem|key|p12|pfx|jks|kdbx|env)$", re.I)
 
 
 def open_source(path):
     # Walk from the checkout with pinned directory descriptors, including on macOS.
     parts = path.split("/")
-    if (not path.endswith(".py") or len(path) > 1024 or not path.isprintable()
+    if (len(path) > 1024 or not path.isprintable()
             or any(not p or p.startswith(".") for p in parts)):
-        raise ValueError("use a relative non-hidden .py path")
+        raise ValueError("use a relative non-hidden path")
     flags = os.O_RDONLY | os.O_NOFOLLOW
     parent = os.open(".", flags | os.O_DIRECTORY)
     try:
@@ -52,13 +59,76 @@ def source_bytes(path, limit=MAX_SOURCE):
 
 def repair_packet(path):
     # Keep the Pi attachment shape, but don't expose absolute host paths.
-    if not re.fullmatch(r"[a-zA-Z0-9_./-]+", path):
+    if not re.fullmatch(r"[a-zA-Z0-9_./+-]+", path) or SENSITIVE.search(path):
         raise ValueError("ambiguous attachment path")
     source = source_bytes(path, MAX_REPAIR).decode("utf-8")
     if (not source.strip() or re.search(r"</?file\b", source, re.I)
             or any(not c.isprintable() and c not in "\t\n" for c in source)):
         raise ValueError("ambiguous attachment content")
     return f'<file name="{path}">\n{source}\n</file>\n'
+
+
+def selections(specs):
+    if not 1 <= len(specs) <= 32:
+        raise ValueError("expected 1-32 ranges")
+    files = {}
+    for spec in specs:
+        match = re.fullmatch(r"([^:\\]+):([1-9][0-9]{0,6})-([1-9][0-9]{0,6})", spec)
+        if not match or SENSITIVE.search(match[1]):
+            raise ValueError("invalid range path")
+        path, first, last = match[1], int(match[2]), int(match[3])
+        if not first <= last <= MAX_LINES:
+            raise ValueError("invalid line numbers")
+        files.setdefault(path, []).append((first, last))
+    if sum(max(end for _, end in ranges) for ranges in files.values()) > MAX_LINES:
+        raise ValueError("too many lines to scan")
+    for path, ranges in files.items():
+        merged = []
+        for first, last in sorted(ranges):
+            if merged and first <= merged[-1][1] + 1:
+                merged[-1] = (merged[-1][0], max(last, merged[-1][1]))
+            else:
+                merged.append((first, last))
+        yield path, merged
+
+
+def range_packet(specs):
+    # Scan each prefix once. Keep only selected bytes; never read an entire long line.
+    remaining, available = MAX_SCAN, MAX_OUTPUT
+    records, versions = [], {}
+    for path, ranges in selections(specs):
+        with open_source(path) as stream:
+            info = os.fstat(stream.fileno())
+            if not stat.S_ISREG(info.st_mode):
+                raise ValueError("not a regular file")
+            versions[path] = version(info)
+            number = 0
+            for first, last in ranges:
+                selected = bytearray()
+                while number < last:
+                    line = stream.readline(min(remaining, MAX_SOURCE) + 1)
+                    remaining -= len(line)
+                    if not line or remaining < 0 or len(line) > MAX_SOURCE or b"\0" in line:
+                        raise ValueError("missing, binary or oversized line")
+                    number += 1
+                    if number >= first:
+                        available -= len(line)
+                        if available < 0:
+                            raise ValueError("oversized selection")
+                        selected.extend(line)
+                source = selected.decode("utf-8")
+                if any(not c.isprintable() and c not in "\t\n" for c in source.replace("\r\n", "\n")):
+                    raise ValueError("nonprinting selection")
+                records.append(dict(path=path, start=first, end=last, text=source))
+    result = json.dumps(records, ensure_ascii=False, separators=(",", ":")) + "\n"
+    if len(result.encode()) > MAX_OUTPUT:
+        raise ValueError("oversized output")
+    # Later reads can race a save of an earlier file. Reopen every path before emitting.
+    for path, expected in versions.items():
+        with open_source(path) as current:
+            if version(os.fstat(current.fileno())) != expected:
+                raise ValueError("changed during read")
+    return result
 
 
 def bounds(tree, name, lines):
@@ -82,6 +152,8 @@ def bounds(tree, name, lines):
 
 
 def packet(path, symbols, known):
+    if not path.endswith(".py"):
+        raise ValueError("expected Python source")
     if not 1 <= len(symbols) <= 32 or any(
             len(s) > 256 or not all(p.isidentifier() for p in s.split(".")) for s in symbols):
         raise ValueError("invalid selection")
@@ -114,15 +186,19 @@ def packet(path, symbols, known):
 def main():
     parser = argparse.ArgumentParser(
         description=__doc__, allow_abbrev=False,
-        epilog="Or: %(prog)s --repair FILE (print one approved UTF-8 LF attachment <=2 KiB; no upload)")
+        epilog="Or: %(prog)s --repair FILE (one approved UTF-8 LF attachment <=2 KiB); "
+               "%(prog)s --ranges PATH:START-END [...] (1-32 inclusive UTF-8 excerpts, <=32 KiB JSON). "
+               "Local only; no redaction or upload.")
     # Whole-file access must be explicit, never a symbol reinterpreted after '--'.
-    if sys.argv[1:2] == ["--repair"]:
-        if len(sys.argv) != 3:
+    if sys.argv[1:2] in (["--repair"], ["--ranges"]):
+        repair = sys.argv[1] == "--repair"
+        if repair and len(sys.argv) != 3:
             parser.error("--repair takes one file only")
         try:
-            sys.stdout.buffer.write(repair_packet(sys.argv[2]).encode())
+            result = repair_packet(sys.argv[2]) if repair else range_packet(sys.argv[2:])
+            sys.stdout.buffer.write(result.encode())
         except (OSError, ValueError):
-            print("megai-context: unsuitable repair file; use direct read", file=sys.stderr)
+            print("megai-context: unsuitable file or selection; use direct read", file=sys.stderr)
             return 1
         return 0
     parser.add_argument("file", help="regular UTF-8 .py file below cwd, <=1 MiB")

@@ -1,6 +1,7 @@
 # One-file regression repair: include the target on the first turn?
 
-**Adopt for small, authorized Python repair handoffs only.** For a necessary Pi CLI
+**This trial covers small, authorized Python repair handoffs only.** See the separate
+[polyglot large-file experiment](polyglot.md) for range handoffs. For a necessary Pi CLI
 invocation put `@target.py` before the prompt. Don't start a session for this.
 If complete current source is already present, use it as data rather than asking
 for the same file. See [operating limits](../../docs/team.md#short-paths-for-agents).

@@ -152,7 +152,7 @@ After backing up existing files, install `scripts/megai_context.py` as
 `~/.local/bin/megai-context` (0700) on each host. Sync the workflow's
 `context-economy.md` reference and team rule. No new service or model call.
 
-- For a small, self-contained Python repair in a **necessary** handoff, attach
+- For a small, self-contained repair in **any language** in a **necessary** handoff, attach
   the current approved source once alongside the symptom. Pi CLI accepts
   `@target.py` as its own argument. For a text-only request,
   `megai-context --repair target.py` prints a Pi-style local attachment to stdout
@@ -164,7 +164,24 @@ After backing up existing files, install `scripts/megai_context.py` as
   collisions. Native Pi does **not** enforce these limits. On failure, uncertainty,
   different worktrees or drift use a direct read. Never skip required checks or
   retry an edit blindly. Don't open a new session or reread held source for this.
-  See the [paired trial and limits](../benchmark/pi-repairs/README.md).
+  See the [Python trial and limits](../benchmark/pi-repairs/README.md).
+- For larger projects, discover first. When the source and test lines are known,
+  `megai-context --ranges src/main.rs:30-45 tests/check.rs:8-14` prints a JSON
+  array of `path,start,end,text` excerpts for the same approved handoff. No index,
+  globbing, execution or repository scan. Any source language, including
+  extensionless files; this selects **lines**, not syntax or dependencies.
+  It takes 1–32 relative, non-hidden, non-symlink paths with 1-based inclusive
+  ranges (no colons or backslashes in names). It merges adjacent/overlapping
+  intervals per path in source order, files in first-seen order. Selected UTF-8
+  text preserves tabs, LF/CRLF and missing final newlines. Rejects missing
+  lines, nonprinting text, scanned NULs and oversized requests as a unit.
+  Up to 1 MiB per scanned line, 64 MiB and one million lines across all scanned
+  prefixes, 32 KiB total JSON. No silent clipping. Both handoff modes reject
+  some common credential filenames, not all sensitive content. Do not pipe
+  unreviewed data into an agent. Paths are checked again before emission, not
+  locked: changing checkouts need a fresh read. Read directly for unknown scope,
+  insufficient context, unsupported input or any verification uncertainty.
+  See the [paired large-file experiment](../benchmark/pi-repairs/polyglot.md).
 - From the owned checkout, after discovery: `megai-context scripts/megai_team.py inbox_view inspect_flow`.
   This reads one UTF-8 Python source file (up to 1 MiB), with the host Python parser,
   without importing it. Use direct def/class names, including dotted methods. Output
@@ -172,7 +189,7 @@ After backing up existing files, install `scripts/megai_context.py` as
   Nested selections collapse. Hidden paths, links, duplicate direct definitions,
   missing names, incompatible syntax and output over 32 KiB require a direct read.
   It does not resolve conditional definitions, aliases, dynamic bindings or dependencies.
-  Use only approved source; this isn't a redactor. Keep ordinary narrow reads for known ranges.
+  Use only approved source; this isn't a redactor. Keep ordinary narrow reads outside handoffs.
 - If that exact packet is still available but may be stale, add `--known STAMP`.
   Matching cwd, file path, sorted name set and whole file bytes yield `unchanged`.
   Otherwise get fresh text or an error. No disk cache, fuzzy reuse or automatic

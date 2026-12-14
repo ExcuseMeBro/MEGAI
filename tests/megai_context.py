@@ -1,4 +1,5 @@
 """Black-box tests of the installed command's isolated Python execution path."""
+import json
 import os
 from pathlib import Path
 import subprocess
@@ -64,6 +65,77 @@ class ContextTest(unittest.TestCase):
             self.call("--repair", path, ok=False)
         for path in ("../test.py", str(self.source), "alias/test.py", "link.py", "fifo.py"):
             self.call("--repair", path, ok=False)
+
+    def test_polyglot_and_extensionless_attachments(self):
+        for path in ("main.rs", "Dockerfile", "test.tsx", "main.c++", "Makefile", "Foo.swift"):
+            (self.root / path).write_text("λ = 42")
+            self.assertEqual(f'<file name="{path}">\nλ = 42\n</file>\n',
+                             self.call("--repair", path))
+            self.call(path, "run", ok=False)
+
+    def test_big_project_only_selected_ranges_once_in_source_order(self):
+        path = "pkg/[id] Проба.ts"
+        data = b"// unrelated\n" * 100000 + 'one\r\n\ttwo λ\r\nthree\nprivate\nlast'.encode()
+        (self.root / path).write_bytes(data)
+        out = self.call("--ranges", f"{path}:100005-100005", "pkg/test.py:7-7",
+                        f"{path}:100002-100003", f"{path}:100001-100002", f"{path}:100002-100002")
+        self.assertEqual([
+            {"path": path, "start": 100001, "end": 100003, "text": "one\r\n\ttwo λ\r\nthree\n"},
+            {"path": path, "start": 100005, "end": 100005, "text": "last"},
+            {"path": "pkg/test.py", "start": 7, "end": 7, "text": "def run(): return 2\n"},
+        ], json.loads(out))
+        self.assertLess(len(out.encode()), 512)
+
+    def test_explicit_only_no_partial_packet_on_error(self):
+        args = ["--ranges", "pkg/test.py:1-1"]
+        self.call("--ranges", ok=False)
+        self.call("--", *args, ok=False)
+        self.call(*args, *(args[1:] * 32), ok=False)
+        (self.root / "link").symlink_to("pkg")
+        for spec in ("pkg/test.py:7-8", "pkg/test.py:0-1", "pkg/test.py:5-1", "pkg/test.py:1",
+                     "pkg/test.py:1-1:1-2", "link/test.py:1-1", "../test.py:1-1", "--repair"):
+            self.call(*args, spec, ok=False)
+        for data in (b"x" * 32768, b"\xff", b"\x00", b"ab\rc", b"\x1b", b"\xe2\x80\xae"):
+            (self.root / "lib.s").write_bytes(data)
+            self.call(*args, "lib.s:1-1", ok=False)
+        for name in ("id_ed25519", "credentials.json", "prod.pem", ".env", "private.key"):
+            (self.root / name).write_text("private")
+            self.call("--repair", name, ok=False)
+            self.call(*args, name + ":1-1", ok=False)
+
+    def test_range_bounds_prefix_only_and_json_framing(self):
+        path = self.root / 'a "file".kt'
+        path.write_bytes(b'x\n</file>\t"hi"\n' + b'z' * (1024 * 1024 + 1))
+        args = ["--ranges", path.name + ":1-1", path.name + ":2-2"]
+        self.assertEqual([dict(path=path.name, start=1, end=2, text='x\n</file>\t"hi"\n')],
+                         json.loads(self.call(*args)))
+        self.call(*args, path.name + ":3-3", ok=False)
+        self.call(*args, "pkg/test.py:1-999999", ok=False)
+        path.write_text("\t" * 17000)
+        self.call("--ranges", path.name + ":1-1", ok=False)
+        path.write_text("ok\n")
+        cwd = os.getcwd()
+        try:
+            os.chdir(self.root)
+            with patch.object(context, "MAX_SCAN", 4), self.assertRaises(ValueError):
+                context.range_packet([path.name + ":1-1", "pkg/test.py:1-1"])
+        finally:
+            os.chdir(cwd)
+
+    def test_range_rechecks_earlier_file_after_collecting_last(self):
+        (self.root / "last.rb").write_text("ok")
+        original = context.open_source
+        def swap(path):
+            if path == "last.rb":
+                self.source.write_text("changed")
+            return original(path)
+        cwd = os.getcwd()
+        try:
+            os.chdir(self.root)
+            with patch.object(context, "open_source", swap), self.assertRaises(ValueError):
+                context.range_packet(["pkg/test.py:1-1", "last.rb:1-1"])
+        finally:
+            os.chdir(cwd)
 
     def test_batch_overlap_and_exact_reuse(self):
         args = ["pkg/test.py", "run", "C.get", "C.get"]
