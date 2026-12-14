@@ -24,6 +24,52 @@ SECRET = "sk-abcdef1234567890abcdef1234"
 
 
 class CollectionTest(unittest.TestCase):
+    def test_strict_records(self):
+        with tempfile.TemporaryDirectory() as root:
+            path = Path(root) / "bad.jsonl"
+            for source in metrics.PARSERS:
+                for data in (b'{"type":"attachment",', b'\xff', b'{"text":"0123456789"}', b'[]'):
+                    with self.subTest(source=source, data=data), patch.object(metrics, "MAX_LINE", 20):
+                        path.write_bytes(b'{}\n' + data + b'\n')
+                        metrics.collect([(source, root)], 0, 300, 1)
+                        with self.assertRaises(ValueError):
+                            metrics.collect([(source, root)], 0, 300, 1, strict_io=True)
+
+    def test_installed_worker_never_reads_board(self):
+        with tempfile.TemporaryDirectory() as root:
+            home = Path(root)
+            for i in range(5):
+                write_jsonl(home / f".pi/agent/sessions/session{i}.jsonl", pi_fixture())
+            db = home / "brokan/brokan.db"
+            db.parent.mkdir()
+            db.touch()
+            core = home / ".local/lib/megai-team"
+            core.mkdir(parents=True)
+            for name in ("megai_team.py", "megai_task_metrics.py"):
+                (core / name).write_bytes(SCRIPT.with_name(name).read_bytes())
+            launch = SCRIPT.with_name("megai_team_worker.py").read_bytes()
+            script = """import runpy, sys
+def guard(event, args):
+    if event == 'sqlite3.connect':
+        raise AssertionError('board read')
+sys.addaudithook(guard)
+sys.argv.pop(0)
+runpy.run_path(sys.argv[0], run_name='__main__')
+"""
+            for command, flags in (("megai-task-metrics", ["--task", "megai#1790", "--since", "3650d", "--json", "--jobs", "2"]),
+                                   ("megai-team", ["--discover"])):
+                entry = home / command
+                entry.write_bytes(launch)
+                proc = subprocess.run([sys.executable, "-I", "-c", script, str(entry), *flags],
+                                      capture_output=True, timeout=10, env={**os.environ, "HOME": root})
+                self.assertEqual(0, proc.returncode, proc.stderr)
+                data = json.loads(proc.stdout)
+                if command == "megai-team":
+                    self.assertEqual(data["host"], "worker")
+                else:
+                    self.assertEqual(data["sessions"][0]["task"], "megai#1790")
+                    self.assertNotIn("brokan", data["tasks"][0])
+
     def test_strict_collection_rejects_unreadable_session(self):
         with tempfile.TemporaryDirectory() as root:
             write_jsonl(Path(root) / "ok.jsonl", pi_fixture())

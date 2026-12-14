@@ -310,6 +310,8 @@ class FlowTest(unittest.TestCase):
         self.assertIn("--no-brokan", self.run.call_args.args[0])
         self.run.return_value.stdout = json.dumps({"sessions": [dict(sample, retries="private")]})
         self.query("--trace", "app#1", "--sessions", code=1)
+        self.run.return_value.stdout = json.dumps({"sessions": [dict(sample, wall_s=86400)]})
+        self.query("--trace", "app#1", "--sessions", code=1)
         self.run.side_effect = subprocess.TimeoutExpired("private", 60)
         self.query("--trace", "app#1", "--sessions", code=1)
         self.assertNotIn("sessions_1d", self.query("--trace", "app#1"))
@@ -333,7 +335,7 @@ class FlowTest(unittest.TestCase):
             with self.subTest(key=key):
                 self.assertEqual(key, self.query("--trace", key)["task"])
                 self.query("--trace", key, "--sessions", code=1)
-        for rows in ({}, "", [None], [{"task": ""}], [{"task": "bad"}],
+        for rows in ({}, "", [None], [{"task": ""}], [{"task": "bad"}], [{"task": "app#2"}],
                      [dict(task="app#1", source="pi", kind="main", start="2026-12-10T08:00:01Z",
                            end="2026-12-10T08:00:00Z", wall_s=1, tool_calls=0, failed_tool_calls=0, retries=0)]):
             with self.subTest(rows=rows):
@@ -365,6 +367,11 @@ class FlowTest(unittest.TestCase):
                       ["--trace", "app#1", "--sessions", "--worker"]):
             with self.assertRaises(SystemExit):
                 worker(*flags)
+        sentinel = cli.with_name("brokan")
+        sentinel.write_text("#!/bin/sh\nexit 10\n")
+        sentinel.chmod(0o700)
+        team.STATE.mkdir()
+        self.path.write_text('{"private":true}')
         ops = worker("--discover")["operations"]
         self.assertEqual(["trace.sessions"], [k for k, v in ops.items() if v["available"]])
         self.run.return_value.stdout = '{"sessions":[]}'
@@ -374,7 +381,7 @@ class FlowTest(unittest.TestCase):
         self.assertIn("--no-brokan", self.run.call_args.args[0])
         self.assertIn("--strict-io", self.run.call_args.args[0])
         self.export.assert_not_called()
-        self.assertFalse(team.STATE.exists())
+        self.assertEqual('{"private":true}', self.path.read_text())
 
     def test_worker_join_is_explicit_scoped_and_fails_closed(self):
         self.export.return_value = [board(card(1, (1, "private")))]
@@ -401,13 +408,19 @@ exec /bin/cat "$0.reply"
         self.assertNotIn("private", str(trace))
         self.assertNotIn("sessions", self.path.read_text())
         for bad in (dict(reply, task="app#2"), dict(reply, host="mac"),
-                    dict(reply, sessions_1d={}), dict(reply, sessions_1d=[dict(span, retries=True)])):
+                    dict(reply, sessions_1d={}), dict(reply, sessions_1d=[dict(span, wall_s=86400)]),
+                    dict(reply, sessions_1d=[dict(span, retries=True)])):
             output.write_text(json.dumps(bad))
             self.query(*flags, code=1)
         output.write_text(json.dumps(reply) + " " * (1024 * 1024))
         self.query(*flags, code=1)
         output.unlink()
         self.query(*flags, code=1)
+        worker.write_text("#!/bin/sh\nexit 0\n")
+        with patch.object(team, "selectors") as selectors, patch.object(team.os, "killpg") as kill:
+            selectors.DefaultSelector.return_value.__enter__.return_value.select.return_value = []
+            self.query(*flags, code=1)
+            kill.assert_called_once()
         with self.assertRaises(SystemExit):
             self.query("--worker", "--inbox")
 

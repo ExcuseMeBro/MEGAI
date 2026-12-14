@@ -11,6 +11,7 @@ from pathlib import Path
 import plistlib
 import re
 import selectors
+import signal
 import subprocess
 import sys
 import tempfile
@@ -284,9 +285,9 @@ def session_spans(key):
     for row in data["sessions"]:
         if not isinstance(row, dict) or not METRICS_KEY.fullmatch(row["task"]):
             raise ValueError("session")
-        if row["task"] != key:  # task-metrics also matches incidental mentions
-            continue
-        spans.append(checked_span(row))
+        span = checked_span(row)
+        if row["task"] == key:  # task-metrics also matches incidental mentions
+            spans.append(span)
     return sorted(spans, key=lambda s: s["start"])
 
 
@@ -298,6 +299,7 @@ def worker_spans(key):
     deadline = time.monotonic() + 90
     with selectors.DefaultSelector() as selector, subprocess.Popen(
         command, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+        start_new_session=True,
     ) as proc:
         try:
             selector.register(proc.stdout, selectors.EVENT_READ)
@@ -313,9 +315,13 @@ def worker_spans(key):
                 output.extend(chunk)
             if proc.wait(timeout=deadline - time.monotonic()):
                 raise subprocess.CalledProcessError(proc.returncode, command)
-        finally:
-            if proc.poll() is None:
-                proc.kill()
+        except BaseException:
+            # The fleet wrapper may still have a live SSH child holding stdout.
+            try:
+                os.killpg(proc.pid, signal.SIGKILL)
+            except ProcessLookupError:
+                pass
+            raise
     data = json.loads(output)
     if (not isinstance(data, dict) or data["host"] != "worker" or data["task"] != key
             or not isinstance(data["sessions_1d"], list)):
@@ -328,15 +334,18 @@ def checked_span(row):
             or row["kind"] not in ("main", "subagent")):
         raise ValueError("session type")
     span = {"source": row["source"], "kind": row["kind"]}
-    for field in ("start", "end"):
-        span[field] = datetime.strptime(row[field], "%Y-%m-%dT%H:%M:%SZ").isoformat() + "Z"
-    if span["end"] < span["start"]:
+    start, end = (datetime.strptime(row[f], "%Y-%m-%dT%H:%M:%SZ") for f in ("start", "end"))
+    span.update(start=start.isoformat() + "Z", end=end.isoformat() + "Z")
+    if end < start:
         raise ValueError("session interval")
     for field in ("wall_s", "tool_calls", "failed_tool_calls", "retries"):
         value = row[field]
         if type(value) is not int or value < 0:
             raise ValueError("session metric")
         span[field] = value
+    # Timestamps are truncated while wall_s is rounded from sub-second times.
+    if abs((end - start).total_seconds() - span["wall_s"]) > 1:
+        raise ValueError("session duration")
     return span
 
 

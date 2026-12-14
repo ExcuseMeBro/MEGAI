@@ -197,14 +197,8 @@ class Session:
             self.vote_tasks(json.dumps(args)[:20000] if not isinstance(args, str) else args, 3)
 
 
-def parse_pi(path, session):
-    for raw in _lines(path):
-        try:
-            entry = json.loads(raw)
-        except (ValueError, UnicodeDecodeError):
-            continue
-        if not isinstance(entry, dict):
-            continue
+def parse_pi(path, session, *, strict_io=False):
+    for entry in _records(path, strict_io):
         kind = entry.get("type")
         ts = parse_ts(entry.get("timestamp"))
         if kind == "session":
@@ -264,24 +258,11 @@ def parse_pi(path, session):
             session.add(ts, "other")
 
 
-def parse_claude(path, session):
+def parse_claude(path, session, *, strict_io=False):
     stem = Path(path).stem
     if stem.startswith("agent-") or Path(path).parent.name == "subagents":
         session.kind = "subagent"
-    for raw in _lines(path):
-        start = raw.find(b'"type":"')
-        if start >= 0:
-            first = raw[start + 8:raw.find(b'"', start + 8)].decode("ascii", "replace")
-            if first in CLAUDE_SKIP:
-                continue
-        if b'"type":"attachment"' in raw:
-            continue
-        try:
-            entry = json.loads(raw)
-        except (ValueError, UnicodeDecodeError):
-            continue
-        if not isinstance(entry, dict):
-            continue
+    for entry in _records(path, strict_io, claude=True):
         kind = entry.get("type")
         if session.session_id is None and isinstance(entry.get("sessionId"), str):
             session.session_id = entry["sessionId"]
@@ -377,15 +358,11 @@ def codex_prompt(content):
     return "\n".join(t for t in texts if not t.lstrip().startswith(("<", "# AGENTS.md instructions")))
 
 
-def parse_codex(path, session):
+def parse_codex(path, session, *, strict_io=False):
     """Codex rollout files: one {timestamp, type, payload} object per line."""
     usage = None
-    for raw in _lines(path):
-        try:
-            row = json.loads(raw)
-        except ValueError:
-            continue
-        if not isinstance(row, dict) or not isinstance(row.get("payload"), dict):
+    for row in _records(path, strict_io):
+        if not isinstance(row.get("payload"), dict):
             continue
         ts, kind, body = parse_ts(row.get("timestamp")), row.get("type"), row["payload"]
         inner = body.get("type")
@@ -453,7 +430,29 @@ def _int(value):
     return value if isinstance(value, int) and not isinstance(value, bool) and value >= 0 else 0
 
 
-def _lines(path):
+def _records(path, strict_io, *, claude=False):
+    for raw in _lines(path, strict_io):
+        # Keep the fast skip for normal reports, but validate every record for traces.
+        if claude and not strict_io:
+            start = raw.find(b'"type":"')
+            if start >= 0:
+                first = raw[start + 8:raw.find(b'"', start + 8)].decode("ascii", "replace")
+                if first in CLAUDE_SKIP:
+                    continue
+            if b'"type":"attachment"' in raw:
+                continue
+        try:
+            entry = json.loads(raw.decode("utf-8") if strict_io else raw)
+            if not isinstance(entry, dict):
+                raise ValueError("expected session object")
+        except ValueError:
+            if strict_io:
+                raise ValueError("invalid session record") from None
+            continue
+        yield entry
+
+
+def _lines(path, strict_io=False):
     with open(path, "rb") as stream:
         while True:
             raw = stream.readline(MAX_LINE + 1)
@@ -461,6 +460,8 @@ def _lines(path):
                 return
             if len(raw) <= MAX_LINE:
                 yield raw
+            elif strict_io:
+                raise ValueError("oversized session record")
 
 
 CATEGORY = {"assistant": "model", "tool_result": "tool", "user": "user_wait", "resume": "user_wait",
@@ -573,7 +574,7 @@ def analyze_file(job, *, strict_io=False):
     source, path, gap_threshold = job
     session = Session(source, path)
     try:
-        PARSERS[source](path, session)
+        PARSERS[source](path, session, strict_io=strict_io)
     except OSError:
         if strict_io:
             raise
@@ -838,7 +839,7 @@ def main(argv=None):
     parser.add_argument("--codex-root", action="append", help="Codex sessions dir (repeatable)")
     parser.add_argument("--brokan-db", default=os.environ.get("BROKAN_DB", str(Path.home() / "brokan/brokan.db")))
     parser.add_argument("--no-brokan", action="store_true")
-    parser.add_argument("--strict-io", action="store_true", help="fail on session scan or read errors")
+    parser.add_argument("--strict-io", action="store_true", help="fail on session scan, read or record errors")
     args = parser.parse_args(argv)
     args.pi_root = args.pi_root or [str(Path.home() / ".pi/agent/sessions")]
     # Every Claude home: T3 Code runs extra accounts from ~/.claude-<N>.
@@ -853,7 +854,7 @@ def main(argv=None):
             else:
                 args.claude_root = [str(p) for p in sorted(Path.home().glob(".claude*/projects")) if p.is_dir()]
         report = build_report(args)
-    except OSError:
+    except (OSError, ValueError):
         if not args.strict_io:
             raise
         parser.error("unable to scan or read agent sessions")

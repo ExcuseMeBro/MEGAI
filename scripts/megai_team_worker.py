@@ -6,5 +6,11 @@ import sys
 
 
 if __name__ == "__main__":
-    core = runpy.run_path(str(Path.home() / ".local/lib/megai-team/megai_team.py"))
+    lib = Path.home() / ".local/lib/megai-team"
+    if Path(sys.argv[0]).name == "megai-task-metrics":
+        # Spawned collectors must be able to import the module by name.
+        sys.path.insert(0, str(lib))
+        import megai_task_metrics
+        sys.exit(megai_task_metrics.main(["--no-brokan", *sys.argv[1:]]))
+    core = runpy.run_path(str(lib / "megai_team.py"))
     sys.exit(core["main"](worker_host=True))

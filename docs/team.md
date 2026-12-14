@@ -118,7 +118,8 @@ backup of replaced files. From the same revision, on the worker:
 
 ```sh
 install -d -m 700 ~/.local/lib/megai-team
-install -m 700 scripts/megai_task_metrics.py ~/.local/bin/megai-task-metrics
+install -m 600 scripts/megai_task_metrics.py ~/.local/lib/megai-team/megai_task_metrics.py
+install -m 700 scripts/megai_team_worker.py ~/.local/bin/megai-task-metrics
 install -m 600 scripts/megai_team.py ~/.local/lib/megai-team/megai_team.py
 install -m 700 scripts/megai_team_worker.py ~/.local/bin/megai-team
 install -m 600 pi-config/agent/rules/team.md ~/.pi/agent/rules/team.md
@@ -135,8 +136,9 @@ worker exec -- .local/bin/megai-team --discover
 megai-team --trace 'megai#2280' --sessions --worker
 ```
 
-Upgrade metrics first on both hosts. Traces require `--strict-io` so unreadable
-logs are errors. The Mac requires a worker-only protocol flag (older helpers
+Upgrade metrics first on both hosts. The Linux launcher also forces `--no-brokan`
+for direct metrics requests. Traces require `--strict-io`: unreadable logs, broken
+JSONL and oversized records are errors. The Mac requires a worker-only protocol flag (older helpers
 reject it) and rejects replies over 1 MiB or taking more than 90 seconds.
 Only an explicit `--worker` sends the task key via `worker exec`. The Mac joins
 `worker_sessions_1d` alongside its own `sessions_1d` and observed board events.
