@@ -6,87 +6,120 @@ import { homedir } from "node:os";
 import { join, resolve } from "node:path";
 import { guardBroadSearch } from "./search-policy.mjs";
 
-const quote = (s: string) => `'${s.replaceAll("'", "'\\''")}'`;
 export interface SearchParams {
   pattern?: string;
   regex?: boolean;
   path?: string;
   glob?: string;
+  paths_only?: boolean;
   per_file?: number;
   index_path?: string;
 }
 const absolute = (cwd: string, p: string) => p === "~" ? homedir() : p.startsWith("~/") ? join(homedir(), p.slice(2)) : resolve(cwd, p);
 
-export function buildCommand(params: SearchParams, cwd: string): string {
+function searchArgs(params: SearchParams, scope: string): string[] {
   if (params.pattern === undefined && !params.glob?.trim()) throw new Error("Supply pattern for content search or glob for filename discovery.");
   if (params.pattern === "") throw new Error("Empty patterns are not supported; narrow the search.");
-  const scope = absolute(cwd, params.path ?? cwd);
+  if (params.paths_only && params.pattern === undefined) throw new Error("paths_only requires a pattern.");
   const args = params.pattern === undefined
     ? ["--files"]
     : ["-nH", "--no-heading", "--color", "never", "--smart-case", "--max-count", String(params.per_file ?? 5), ...(params.regex ? [] : ["-F"])];
+  if (params.paths_only) args.push("--files-with-matches");
   if (params.glob) args.push("--glob", params.glob);
-  const tail = [...args, "--", ...(params.pattern === undefined ? [] : [params.pattern]), scope];
-  const rg = ["rg", "--max-filesize", "64M", ...tail].map(quote).join(" ");
-  const indexed = params.index_path ? ["--index-path", absolute(cwd, params.index_path)] : ["--no-index"];
-  const native = ["tgrep", ...indexed, ...tail].map(quote).join(" ");
-  // Explicit indexes are opt-in and task-owned. Never build indexes or start servers here.
-  const readiness = params.index_path ? `
-    status=$(tgrep --index-path ${quote(absolute(cwd, params.index_path))} status ${quote(scope)} 2>&1)
-    status_code=$?
-    if [ "$status_code" -ne 0 ] || ! printf '%s\\n' "$status" | grep -Eq '^[[:space:]]*Indexing:[[:space:]]+complete[[:space:]]*$'; then
-      printf '%s\\n' "$status" >&2
-      printf '%s\\n' '[tgrep] Explicit index/server not ready; native rg fallback.' >&2
-      use_tgrep=0
-    fi` : "";
-  return `use_tgrep=0
-if command -v tgrep >/dev/null 2>&1; then
-  use_tgrep=1${readiness}
-else
-  printf '%s\\n' '[tgrep] Executable unavailable; native rg fallback.' >&2
-fi
-if [ "$use_tgrep" -eq 1 ]; then
-  printf '%s\\n' ${quote(`[backend=tgrep; mode=${params.index_path ? "explicit-index" : "live-scan"}]`)} >&2
-  ${native}
-  code=$?
-  if [ "$code" -eq 0 ]; then exit 0; fi
-  if [ "$code" -eq 1 ]; then printf '%s\\n' '[exit=1: no matches in searched coverage; not proof of absence]'; exit 0; fi
-  printf '[tgrep] Failed with exit %s; native rg fallback follows.\\n' "$code" >&2
-fi
-printf '%s\\n' '[backend=rg-fallback; max-filesize=64M]' >&2
-${rg}
-code=$?
-if [ "$code" -eq 1 ]; then printf '%s\\n' '[exit=1: no matches in searched coverage; not proof of absence]'; exit 0; fi
-exit "$code"`;
+  return [...args, "--", ...(params.pattern === undefined ? [] : [params.pattern]), scope];
+}
+
+// Keep the actual search absolute (ignore rules, globs, explicit roots). Only
+// replace the redundant cwd at column zero, never a path inside a matching line.
+function shortPaths(output: string, cwd: string): string {
+  const prefix = resolve(cwd) + "/";
+  if (prefix === "//" || prefix.includes("\n")) return output;
+  return ("\n" + output).replaceAll("\n" + prefix, "\n./").slice(1);
 }
 
 const SEARCH_TIMEOUT_MS = 30_000;
 const MAX_CAPTURE_BYTES = 4 * 1024 * 1024;
 
-// Run the search script directly. It must not depend on the `bash` tool: sessions and
-// children with a tool allowlist (e.g. --tools tgrep) do not have it.
-export function runSearch(command: string, cwd: string, signal?: AbortSignal): Promise<{ text: string; code: number | null }> {
+interface Result {
+  code: number | null;
+  output: string;
+  diagnostics: string;
+  clipped: boolean;
+}
+
+// One deadline covers readiness, the search and a possible fallback. Don't invoke
+// a shell or concatenate stderr into the middle of a source line.
+function invoke(bin: "tgrep" | "rg", args: string[], cwd: string, deadline: number, signal?: AbortSignal): Promise<Result> {
+  const left = deadline - performance.now();
+  if (signal?.aborted) throw new Error("tgrep cancelled.");
+  if (left <= 0) throw new Error("tgrep exceeded the 30 s limit.");
   return new Promise((done, fail) => {
-    const child = spawn("bash", ["-c", command], { cwd, detached: true, stdio: ["ignore", "pipe", "pipe"] });
-    const chunks: Buffer[] = [];
-    let size = 0, clipped = false, stoppedBy = "";
-    const take = (chunk: Buffer) => { if (size < MAX_CAPTURE_BYTES) { chunks.push(chunk); size += chunk.length; } else clipped = true; };
-    child.stdout.on("data", take);
-    child.stderr.on("data", take);
-    // Kill the whole process group so tgrep/rg do not outlive bash.
-    const stop = (reason: string) => { stoppedBy ||= reason; try { process.kill(-child.pid!, "SIGKILL"); } catch { child.kill("SIGKILL"); } };
-    const timer = setTimeout(() => stop("the 30 s limit"), SEARCH_TIMEOUT_MS);
-    const abort = () => stop("cancellation");
-    signal?.addEventListener("abort", abort, { once: true });
-    const finish = () => { clearTimeout(timer); signal?.removeEventListener("abort", abort); };
-    child.on("error", (error) => { finish(); fail(error); });
+    const child = spawn(bin, args, { cwd, detached: true, stdio: ["ignore", "pipe", "pipe"] });
+    const out: Buffer[] = [], err: Buffer[] = [];
+    let remaining = MAX_CAPTURE_BYTES, clipped = false, failure = "";
+    const take = (to: Buffer[]) => (chunk: Buffer) => {
+      const n = Math.min(chunk.length, remaining);
+      if (n) to.push(chunk.subarray(0, n));
+      remaining -= n;
+      if (n < chunk.length) clipped = true;
+    };
+    child.stdout.on("data", take(out));
+    child.stderr.on("data", take(err));
+    const stop = () => {
+      if (!child.pid) return;
+      try { process.kill(-child.pid, "SIGKILL"); } catch { child.kill("SIGKILL"); }
+    };
+    let timedOut = false;
+    const timer = setTimeout(() => { timedOut = true; stop(); }, Math.ceil(left));
+    signal?.addEventListener("abort", stop, { once: true });
+    child.on("error", (error: NodeJS.ErrnoException) => { failure = error.code || "spawn failed"; });
     child.on("close", (code) => {
-      finish();
-      let text = Buffer.concat(chunks).toString("utf8");
-      if (clipped) text += "\n[tgrep] Output exceeded 4 MiB; showing the first part only.";
-      if (stoppedBy) text += `\n[tgrep] Search stopped by ${stoppedBy}; narrow the path or pattern.`;
-      done({ text, code: stoppedBy ? null : code });
+      clearTimeout(timer);
+      signal?.removeEventListener("abort", stop);
+      if (signal?.aborted) return fail(new Error("tgrep cancelled."));
+      if (timedOut || performance.now() >= deadline) return fail(new Error("tgrep exceeded the 30 s limit; narrow the search."));
+      done({ code: failure ? null : code, clipped,
+        diagnostics: failure || Buffer.concat(err).toString("utf8"), output: Buffer.concat(out).toString("utf8") });
     });
   });
+}
+
+async function runSearch(params: SearchParams, scope: string, cwd: string, signal?: AbortSignal) {
+  const tail = searchArgs(params, scope);
+  const deadline = performance.now() + SEARCH_TIMEOUT_MS;
+  const run = (bin: "tgrep" | "rg", args: string[]) => invoke(bin, args, cwd, deadline, signal);
+  const notes: string[] = [];
+  const index = params.index_path ? ["--index-path", absolute(cwd, params.index_path)] : undefined;
+  if (index) {
+    // Status can echo paths, so don't let a path supply a readiness line.
+    if (/[\r\n\u2028\u2029]/.test(index[1] + scope)) throw new Error("Invalid multiline index path or scope.");
+    const status = await run("tgrep", [...index, "status", scope]);
+    if (status.code !== 0 || status.clipped || !/^[ \t]*Indexing:[ \t]+complete[ \t]*\r?$/m.test(status.output)) {
+      notes.push("[tgrep] Explicit index/server not ready; native rg fallback.",
+        (status.diagnostics + "\n" + status.output).trim().slice(0, 1024));
+    }
+  }
+  let result: Result | undefined;
+  if (!notes.length) {
+    const live = await run("tgrep", [...(index ?? ["--no-index"]), ...tail]);
+    if (live.code === 0 || live.code === 1) {
+      notes.push(index ? "[backend=tgrep; mode=explicit-index]" : "[backend=tgrep; mode=live-scan]");
+      result = live;
+    } else {
+      notes.push(live.code === null ? "[tgrep] Executable unavailable or killed; native rg fallback."
+        : "[tgrep] Failed with exit " + live.code + "; native rg fallback follows.", live.diagnostics.slice(0, 1024));
+    }
+  }
+  const indexed = !!index && !!result;
+  if (!result) {
+    notes.push("[backend=rg-fallback; max-filesize=64M]");
+    result = await run("rg", ["--max-filesize", "64M", ...tail]);
+  }
+  if (result.clipped) notes.push("[tgrep] Output exceeded 4 MiB; showing the first part only.");
+  if (result.code === 1) notes.push("[exit=1: no matches in searched coverage; not proof of absence]");
+  notes.push(result.diagnostics.trim());
+  return { text: notes.filter(Boolean).join("\n") + "\n" + shortPaths(result.output, cwd),
+    code: result.code === 1 ? 0 : result.code, clipped: result.clipped, indexed };
 }
 
 export default function (pi: ExtensionAPI) {
@@ -95,7 +128,7 @@ export default function (pi: ExtensionAPI) {
   pi.registerTool(defineTool({
     name: "tgrep",
     label: "tgrep",
-    description: "Default local literal/regex code discovery and filename glob search. Smart-case, literal by default. Uses live tgrep scans unless a ready task-owned external index_path is explicitly supplied; no startup indexing or daemon. Errors/unavailable indexes fall back to native rg with diagnostics. Default coverage excludes ignored/hidden/binary and >64MiB files. Not an authoritative absence/completeness check. Filename glob is not fuzzy search.",
+    description: "Default local literal/regex code discovery and filename glob search. Smart-case, literal by default. Uses live tgrep scans unless a ready task-owned external index_path is explicitly supplied; no startup indexing or daemon. Errors/unavailable indexes fall back to native rg with diagnostics. Default coverage excludes ignored/hidden/binary and >64MiB files. Not an authoritative absence/completeness check. Filename glob is not fuzzy search. Output capped at 400 lines or 24,000 bytes.",
     promptSnippet: "Default local code discovery via tgrep; filename globs",
     promptGuidelines: [
       "Use tgrep first for code discovery; use glob without pattern for filename discovery and read to inspect source. This user-selected default replaces FSearch.",
@@ -108,6 +141,7 @@ export default function (pi: ExtensionAPI) {
       regex: Type.Optional(Type.Boolean({ description: "Regex instead of literal; default false, smart-case." })),
       path: Type.Optional(Type.String({ description: "Scope; cwd-relative, absolute or ~/. Defaults to cwd." })),
       glob: Type.Optional(Type.String({ minLength: 1, description: "Filename glob/filter, e.g. **/*.ts or *queue*.py. Not fuzzy search." })),
+      paths_only: Type.Optional(Type.Boolean({ description: "With pattern: return matching paths only, not lines." })),
       per_file: Type.Optional(Type.Integer({ minimum: 1, maximum: 100, description: "Maximum matching lines per file, default 5. Results may be incomplete." })),
       index_path: Type.Optional(Type.String({ minLength: 1, description: "Optional ready task-owned external index with matching root/options and server. Omit for live scan; never reuse an unknown index." })),
     }),
@@ -116,14 +150,14 @@ export default function (pi: ExtensionAPI) {
       // A missing scope fails in both tgrep and rg; report it once instead of a fallback.
       const scope = absolute(ctx.cwd, params.path ?? ctx.cwd);
       if (!existsSync(scope)) throw new Error(`tgrep path not found: ${scope}. Check the path or search its parent directory.`);
-      const { text, code } = await runSearch(buildCommand(params, ctx.cwd), ctx.cwd, signal);
+      const { text, code, clipped, indexed } = await runSearch(params, scope, ctx.cwd, signal);
       if (signal?.aborted) throw new Error("tgrep cancelled.");
       const bounded = truncateHead(text, { maxBytes: 24000, maxLines: 400 });
       const exit = code === 0 ? "" : `\n[tgrep] Search failed (exit ${code ?? "killed"}); this is not a zero-match result.`;
       return {
         content: [{ type: "text", text: `${bounded.content}${bounded.truncated ? "\n[Discovery output truncated; narrow the query or use native bash/rg.]" : ""}${exit}\n[Discovery only: read source; native rg is authoritative for completeness.]` }],
         isError: code !== 0,
-        details: { scope, truncated: bounded.truncated, exitCode: code, indexed: !!params.index_path },
+        details: { scope, truncated: clipped || bounded.truncated, exitCode: code, indexed },
       };
     },
   }));

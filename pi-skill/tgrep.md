@@ -8,11 +8,16 @@ shell commands, replace other client tools, or change repository verification co
 
 ## Query
 
-In Pi use the `tgrep` tool (`pattern`, optional `path`, `glob`, `regex`). Elsewhere:
+In Pi use the `tgrep` tool (`pattern`, optional `path`, `glob`, `regex`). When only
+filenames are needed, use `paths_only: true` **with a pattern** to avoid sending
+matching lines. This differs from a glob without a pattern, which lists candidate
+files regardless of content. `./` is relative to the tool's working directory, not
+its search scope. Read the target before editing it. Elsewhere:
 
 ```bash
 tgrep --no-index -nH --color never --smart-case -F 'literal' path/
 tgrep --no-index -nH --color never --smart-case 'regex' path/
+tgrep --no-index --files-with-matches --smart-case -F 'literal' path/
 tgrep --no-index --files --glob '*name*' path/
 ```
 
