@@ -25,6 +25,7 @@ function searchArgs(params: SearchParams, scope: string): string[] {
     ? ["--files"]
     : ["-nH", "--no-heading", "--color", "never", "--smart-case", "--max-count", String(params.per_file ?? 5), ...(params.regex ? [] : ["-F"])];
   if (params.paths_only) args.push("--files-with-matches");
+  if (params.paths_only || params.pattern === undefined) args.push("--null");
   if (params.glob) args.push("--glob", params.glob);
   return [...args, "--", ...(params.pattern === undefined ? [] : [params.pattern]), scope];
 }
@@ -35,6 +36,21 @@ function shortPaths(output: string, cwd: string): string {
   const prefix = resolve(cwd) + "/";
   if (prefix === "//" || prefix.includes("\n")) return output;
   return ("\n" + output).replaceAll("\n" + prefix, "\n./").slice(1);
+}
+
+// Frame names before shortening. Drop an incomplete record at the capture
+// limit; an unterminated name from an incompatible binary isn't safe to use.
+function fileList(output: string, cwd: string, clipped: boolean): string {
+  if (output && !output.endsWith("\0") && !clipped) throw new Error("Expected NUL-delimited paths.");
+  const prefix = resolve(cwd) + "/";
+  const names = output.split("\0", 401);
+  const rows: string[] = [];
+  for (const name of names.slice(0, -1)) {
+    const path = name.startsWith(prefix) ? "./" + name.slice(prefix.length) : name;
+    rows.push(/[\x00-\x1f\x7f\u2028\u2029]/.test(path)
+      ? JSON.stringify(path).replaceAll("\u2028", "\\u2028").replaceAll("\u2029", "\\u2029") : path);
+  }
+  return rows.length ? rows.join("\n") + "\n" : "";
 }
 
 const SEARCH_TIMEOUT_MS = 30_000;
@@ -56,15 +72,18 @@ function invoke(bin: "tgrep" | "rg", args: string[], cwd: string, deadline: numb
   return new Promise((done, fail) => {
     const child = spawn(bin, args, { cwd, detached: true, stdio: ["ignore", "pipe", "pipe"] });
     const out: Buffer[] = [], err: Buffer[] = [];
-    let remaining = MAX_CAPTURE_BYTES, clipped = false, failure = "";
-    const take = (to: Buffer[]) => (chunk: Buffer) => {
-      const n = Math.min(chunk.length, remaining);
-      if (n) to.push(chunk.subarray(0, n));
-      remaining -= n;
-      if (n < chunk.length) clipped = true;
+    let clipped = false, failure = "";
+    const take = (to: Buffer[], limit: number) => {
+      let remaining = limit;
+      return (chunk: Buffer) => {
+        const n = Math.min(chunk.length, remaining);
+        if (n) to.push(chunk.subarray(0, n));
+        remaining -= n;
+        if (n < chunk.length) clipped = true;
+      };
     };
-    child.stdout.on("data", take(out));
-    child.stderr.on("data", take(err));
+    child.stdout.on("data", take(out, MAX_CAPTURE_BYTES));
+    child.stderr.on("data", take(err, 16 * 1024));
     const stop = () => {
       if (!child.pid) return;
       try { process.kill(-child.pid, "SIGKILL"); } catch { child.kill("SIGKILL"); }
@@ -89,14 +108,23 @@ async function runSearch(params: SearchParams, scope: string, cwd: string, signa
   const deadline = performance.now() + SEARCH_TIMEOUT_MS;
   const run = (bin: "tgrep" | "rg", args: string[]) => invoke(bin, args, cwd, deadline, signal);
   const notes: string[] = [];
+  let shortened = false;
+  const diagnostics = (message: string, clipped: boolean) => {
+    const view = truncateHead(message.trim(), { maxLines: 12, maxBytes: 2048 });
+    if (view.content) notes.push(view.content);
+    if (view.truncated || clipped) {
+      notes.push("[tgrep] Diagnostics truncated.");
+      shortened = true;
+    }
+  };
   const index = params.index_path ? ["--index-path", absolute(cwd, params.index_path)] : undefined;
   if (index) {
     // Status can echo paths, so don't let a path supply a readiness line.
     if (/[\r\n\u2028\u2029]/.test(index[1] + scope)) throw new Error("Invalid multiline index path or scope.");
     const status = await run("tgrep", [...index, "status", scope]);
     if (status.code !== 0 || status.clipped || !/^[ \t]*Indexing:[ \t]+complete[ \t]*\r?$/m.test(status.output)) {
-      notes.push("[tgrep] Explicit index/server not ready; native rg fallback.",
-        (status.diagnostics + "\n" + status.output).trim().slice(0, 1024));
+      notes.push("[tgrep] Explicit index/server not ready; native rg fallback.");
+      diagnostics(status.diagnostics + "\n" + status.output, status.clipped);
     }
   }
   let result: Result | undefined;
@@ -107,7 +135,8 @@ async function runSearch(params: SearchParams, scope: string, cwd: string, signa
       result = live;
     } else {
       notes.push(live.code === null ? "[tgrep] Executable unavailable or killed; native rg fallback."
-        : "[tgrep] Failed with exit " + live.code + "; native rg fallback follows.", live.diagnostics.slice(0, 1024));
+        : "[tgrep] Failed with exit " + live.code + "; native rg fallback follows.");
+      diagnostics(live.diagnostics, live.clipped);
     }
   }
   const indexed = !!index && !!result;
@@ -115,11 +144,13 @@ async function runSearch(params: SearchParams, scope: string, cwd: string, signa
     notes.push("[backend=rg-fallback; max-filesize=64M]");
     result = await run("rg", ["--max-filesize", "64M", ...tail]);
   }
-  if (result.clipped) notes.push("[tgrep] Output exceeded 4 MiB; showing the first part only.");
+  if (result.clipped) notes.push("[tgrep] Capture truncated; narrow the search.");
   if (result.code === 1) notes.push("[exit=1: no matches in searched coverage; not proof of absence]");
-  notes.push(result.diagnostics.trim());
-  return { text: notes.filter(Boolean).join("\n") + "\n" + shortPaths(result.output, cwd),
-    code: result.code === 1 ? 0 : result.code, clipped: result.clipped, indexed };
+  diagnostics(result.diagnostics, false);
+  const output = params.paths_only || params.pattern === undefined
+    ? fileList(result.output, cwd, result.clipped) : shortPaths(result.output, cwd);
+  return { text: notes.join("\n") + "\n" + output,
+    code: result.code === 1 ? 0 : result.code, clipped: shortened || result.clipped, indexed };
 }
 
 export default function (pi: ExtensionAPI) {

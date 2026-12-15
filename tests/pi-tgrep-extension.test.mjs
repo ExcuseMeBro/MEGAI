@@ -22,7 +22,13 @@ async function loadTool(root) {
   stubPackage(root, '@earendil-works/pi-ai',
     'const f = (o) => o; export const Type = { Object: f, Optional: f, String: f, Boolean: f, Integer: f };\n');
   stubPackage(root, '@earendil-works/pi-coding-agent',
-    'export const defineTool = (t) => t;\nexport const truncateHead = (text) => ({ content: text, truncated: false });\n');
+    `export const defineTool = (t) => t;
+    export function truncateHead(text, { maxLines, maxBytes }) {
+      const lines = text.split('\\n').slice(0, maxLines);
+      while (Buffer.byteLength(lines.join('\\n')) > maxBytes) lines.pop();
+      const content = lines.join('\\n');
+      return { content, truncated: content !== text };
+    }`);
   const mod = await import(pathToFileURL(join(root, 'ext', 'index.ts')));
   let tool, hook;
   mod.default({ on: (_event, handler) => { hook = handler; }, registerTool: (t) => { tool = t; } });
@@ -41,6 +47,33 @@ async function fixture(t) {
   const run = (args, signal) => tool.execute('query', args, signal, undefined, toolOnlyContext(scope));
   return { root, scope, run };
 }
+
+test('diagnostic flood cannot hide a successful hit or silent clipping', async (t) => {
+  const { root, scope, run } = await fixture(t);
+  const original = process.env.PATH;
+  t.after(() => { process.env.PATH = original; });
+  process.env.PATH = root + ':' + original;
+  writeFileSync(join(scope, 'sample'), 'Needle\n');
+  const fake = join(root, 'tgrep');
+  writeFileSync(fake, "#!/bin/sh\necho 'sample:1:Needle'\necho '" + 'warn\n'.repeat(405) + "' >&2\n", { mode: 0o700 });
+  const result = await run({ pattern: 'Needle' });
+  assert.ok(result.content[0].text.includes('sample:1:Needle'), 'missing successful search hit');
+  assert.match(result.content[0].text, /diagnostics truncated/i);
+  assert.equal(result.details.truncated, true);
+  writeFileSync(fake, "#!/bin/sh\necho '" + 'x'.repeat(1200) + " root cause' >&2\nexit 2\n");
+  const fallback = await run({ pattern: 'Needle' });
+  assert.match(fallback.content[0].text, /root cause|diagnostics truncated/i);
+  assert.match(fallback.content[0].text, /rg-fallback[\s\S]*sample:1:Needle/);
+});
+
+test('embedded newlines in matching names cannot invent additional results', async (t) => {
+  const { scope, run } = await fixture(t);
+  writeFileSync(join(scope, 'one\ntwo.ts'), 'Needle\n');
+  for (const args of [{ glob: '*.ts' }, { pattern: 'Needle', paths_only: true }]) {
+    const result = await run(args);
+    assert.ok(result.content[0].text.includes('"./one\\ntwo.ts"'), result.content[0].text);
+  }
+});
 
 test('index readiness uses the same deadline as search and fallback', async (t) => {
   const { root, run } = await fixture(t);
@@ -61,13 +94,38 @@ test('cancel during live search does not start a fallback or publish partial row
   const original = process.env.PATH;
   t.after(() => { process.env.PATH = original; });
   process.env.PATH = root;
-  writeFileSync(join(root, 'tgrep'), '#!/bin/sh\necho partial\nexec /bin/sleep 5\n', { mode: 0o700 });
+  const { readFileSync, watch } = await import('node:fs');
+  writeFileSync(join(root, 'tgrep'), `#!/bin/sh
+echo partial
+/bin/sh -c 'echo "$PPID $$" > "$PATH/pids"; /bin/mv "$PATH/pids" "$PATH/ready"; exec /bin/sleep 5'
+exit 2
+`, { mode: 0o700 });
+  const ready = new Promise((resolve, reject) => {
+    const timer = setTimeout(() => reject(new Error('missing readiness')), 3000);
+    const watcher = watch(root, () => {
+      if (existsSync(join(root, 'ready'))) resolve();
+    });
+    t.after(() => { clearTimeout(timer); watcher.close(); });
+  });
   const marker = join(root, 'fallback');
   writeFileSync(join(root, 'rg'), '#!/bin/sh\n: > "$PATH/fallback"\n', { mode: 0o700 });
   const cancel = new AbortController();
   const pending = run({ pattern: 'needle' }, cancel.signal);
-  cancel.abort();
+  try { await ready; } finally { cancel.abort(); }
+  const start = performance.now();
   await assert.rejects(pending, /cancelled/);
+  assert.ok(performance.now() - start < 2000, 'parent or descendant kept search pipes open');
+  const pids = readFileSync(join(root, 'ready'), 'utf8').trim().split(' ');
+  assert.equal(pids.length, 2);
+  for (const pid of pids) {
+    assert.match(pid, /^[1-9]\d*$/);
+    try { process.kill(Number(pid), 0); }
+    catch (error) { assert.equal(error.code, 'ESRCH'); continue; }
+    // Some Linux init processes reap orphaned descendants asynchronously.
+    const state = (await import('node:child_process')).spawnSync('/bin/ps',
+      ['-o', 'stat=', '-p', pid], { encoding: 'utf8' });
+    assert.ok(state.status === 1 || /^Z/.test(state.stdout.trim()), 'live process after cancellation');
+  }
   assert.equal(existsSync(marker), false);
 });
 

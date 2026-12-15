@@ -16,9 +16,9 @@ transfer time in the medians.
 
 | Query | Rows | Mac ms, old → new | Worker ms, old → new |
 | --- | ---: | ---: | ---: |
-| `def ` in scripts/megai_context.py | 5 | 8.808 → 4.892 | 3.908 → 2.681 |
-| `import ` in scripts | 72 | 12.513 → 8.973 | 7.305 → 6.091 |
-| `*.py` file glob in scripts | 12 | 10.862 → 7.582 | 6.932 → 5.557 |
+| `def ` in scripts/megai_context.py | 5 | 9.143 → 5.200 | 3.835 → 2.706 |
+| `import ` in scripts | 72 | 11.076 → 8.340 | 6.091 → 5.169 |
+| `*.py` file glob in scripts | 12 | 10.831 → 7.778 | 5.908 → 4.787 |
 
 Mac import query: 6,111 → 4,167 bytes in line mode, 571 when only paths
 were requested. Savings depend on working directory length and hit density.
@@ -47,5 +47,7 @@ startup and checking the full tree byte-for-byte, not compiling the languages.
 All 12 completed trees exact; all searches showed 37 matching paths. Same
 four turns in both arms. Input excluding cache 20,839 → 14,004; total including
 cache −28.2%. Only 3/6 new runs faster: **no reliable end-to-end speed claim**.
-Not additive with other trials or representative of all work. Later timeout
-and readiness hardening did not change the successful non-indexed path format.
+Not additive with other trials or representative of all work. Subsequent timeout,
+readiness, diagnostic and NUL-framing fixes preserve the displayed paths for
+these ordinary names. The tool medians above include those fixes; the paired
+model trial predates them.
