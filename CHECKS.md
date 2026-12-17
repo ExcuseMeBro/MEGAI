@@ -1,4 +1,4 @@
-# Checks
+# Checks · [Pi config, MCP and Oppi checks](pi-config/CHECKS.md)
 - `node --test tests/pi-tgrep-extension.test.mjs` passes: warning floods retain hits, clipping is visible, filenames stay whole and cancellation stops descendants (source: megai#2280)
 - `/usr/bin/python3 -B -m unittest tests.megai_context` passes: `--around` rejects aliases of a single file with empty stdout and all five window positions match fixed bytes (source: megai#2280)
 - `/usr/bin/python3 -B -m unittest tests.megai_context` rejects changed files in either scan order and malformed skipped prefixes without emitting an excerpt (source: megai#2280)
