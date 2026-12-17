@@ -17,7 +17,7 @@
 - router cooldown recorded in one Pi session is skipped by a new session (router-core.test.mjs store cases) (source: megai#1792)
 - `python3 -m unittest tests.megai_deliver` passes (source: megai#1792)
 - test-sleep.sh finishes in under 60 s (source: megai#1792)
-- `node --test tests/pi-rpc-hold.test.mjs` passes: in an rpc session acp_delegate calls run blocking, so no acp_delegate_wait loops (source: megai#1792)
+- `node --test tests/pi-rpc-hold.test.mjs` passes: in an rpc session acp_delegate runs in the background (Stop does not kill it) and each acp_delegate_wait returns within 180 s, so no single call holds the parent or the user's messages for the whole delegate run (source: megai#1819, supersedes megai#1792 at the user's request)
 - `python3 -m unittest tests.megai_task_metrics` passes (source: megai#1792)
 - `node --test tests/pi-delegate-lane.test.mjs` passes: an acp_delegate child (PI_ACP_DELEGATE_DEPTH ≥ 1) cannot start delegates, sleep-poll, rerun one full heavy suite a 4th time or poll one worker job a 4th time; a top-level session is unchanged (source: megai#1818)
 - `megai-agent-sync --check` reports 0 changes with every Claude home (`~/.claude`, `~/.claude-<N>`) holding the test-guard and action-boundary hooks and `BASH_MAX_TIMEOUT_MS` (source: megai#1796)

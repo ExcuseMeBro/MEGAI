@@ -30,7 +30,7 @@ test('prompt: rpc and MEGAI_RPC_HOLD=1 add the rule; tui, print and =0 do not', 
     const opts = { sections: {} };
     await s.h.before_agent_start({ systemPromptOptions: opts, systemPrompt: '' }, s.ctx);
     assert.equal(Boolean(opts.sections.rpc_host), held, `${mode} env=${env}`);
-    if (held) assert.match(opts.sections.rpc_host, /async:false is forced[\s\S]*ONE message/);
+    if (held) assert.match(opts.sections.rpc_host, /async is forced[\s\S]*ONE message[\s\S]*acp_delegate_wait again[\s\S]*Stop no longer kills/);
   }
   const s = await load('rpc');
   const bare = {};
@@ -129,12 +129,17 @@ test('rpc: a forced prompt gets the rule appended (sections are not rendered the
   assert.match(r.systemPrompt, /megai-task-resources slot -t <seconds> -- CMD/);
 });
 
-test('rpc: an earlier request\'s run, errors and unknown ids neither hold nor count as progress', async () => {
+test('rpc: a wait adopts a still-running run of an earlier request; errors and unknown ids neither hold nor count as progress', async () => {
   const s = await load('rpc');
   await delegate(s, 'del_old_1', 'running');
   await s.h.agent_settled({}, s.ctx);
+  assert.equal(await settle(s), undefined, 'a new request does not hold for an old run by itself');
   await delegate(s, 'del_old_1', 'running', { runId: 'del_old_1' }, 'acp_delegate_wait');
-  assert.equal(await settle(s), undefined, 'a wait on an earlier request\'s run does not hold the new one');
+  assert.match((await settle(s)).entries[0].content, /del_old_1/, 'waiting on a run that survived Stop holds the turn (megai#1819)');
+  await delegate(s, 'del_old_1', 'completed', { runId: 'del_old_1' }, 'acp_delegate_wait');
+  assert.equal(await settle(s), undefined);
+  await delegate(s, 'del_old_2', 'running', { runId: 'del_old_2' }, 'acp_delegate_cancel');
+  assert.equal(await settle(s), undefined, 'a cancel never joins the hold');
 
   const b = await load('rpc');
   await delegate(b, 'del_p_1', 'running');
@@ -154,19 +159,49 @@ test('rpc: a recovery notice with the result header releases the run', async () 
   assert.equal(await settle(s), undefined);
 });
 
-test('rpc: acp_delegate calls are made blocking (no wait loops); tui and other tools unchanged (megai#1792)', async () => {
+// megai#1819: a blocking delegate kept the parent in one tool call for up to 80 min (user messages unread,
+// Stop killed the child with exit 143), so a held session runs delegates async and waits in bounded slices.
+test('rpc: acp_delegate runs in the background and waits are bounded slices; tui and other tools unchanged (megai#1819)', async () => {
   const s = await load('rpc');
   const call = { toolName: 'acp_delegate', input: { agent: 'oracle', task: 't' } };
   await s.h.tool_call(call, s.ctx);
-  assert.equal(call.input.async, false, 'default async becomes sync');
-  const explicit = { toolName: 'acp_delegate', input: { agent: 'oracle', task: 't', async: true } };
+  assert.equal(call.input.async, true, 'default becomes async');
+  const explicit = { toolName: 'acp_delegate', input: { agent: 'oracle', task: 't', async: false } };
   await s.h.tool_call(explicit, s.ctx);
-  assert.equal(explicit.input.async, false, 'explicit async becomes sync');
+  assert.equal(explicit.input.async, true, 'explicit sync becomes async');
+  const timeouts = [[undefined, s.mod.WAIT_MS], [10000, s.mod.WAIT_MS], [30, s.mod.WAIT_MS], [120, 120], [90000, 90000], [300000, s.mod.WAIT_MS]];
+  for (const [given, want] of timeouts) {
+    const w = { toolName: 'acp_delegate_wait', input: { runId: 'del_w_1', ...(given === undefined ? {} : { timeout: given }) } };
+    await s.h.tool_call(w, s.ctx);
+    assert.equal(w.input.timeout, want, `timeout ${given}`);
+  }
+  assert.equal(s.mod.WAIT_MS, 180000);
   const other = { toolName: 'bash', input: { command: 'ls' } };
   await s.h.tool_call(other, s.ctx);
   assert.deepEqual(other.input, { command: 'ls' });
   const tui = await load('tui');
   const tc = { toolName: 'acp_delegate', input: { agent: 'oracle', task: 't' } };
   await tui.h.tool_call(tc, tui.ctx);
-  assert.equal(tc.input.async, undefined, 'tui keeps async');
+  assert.equal(tc.input.async, undefined, 'tui keeps its own default');
+  const tw = { toolName: 'acp_delegate_wait', input: { runId: 'x' } };
+  await tui.h.tool_call(tw, tui.ctx);
+  assert.equal(tw.input.timeout, undefined, 'tui wait unchanged');
+});
+
+// Text of billion-context 0.1.217's acp_delegate_wait timeout result.
+const REAL_WAIT_TIMEOUT = 'Wait timed out after 180s \u2014 delegate `del_w_2` is still running in the background. Do NOT keep waiting or retry; go do other work now. A completion notification (with the result file path) will be injected into the chat when it finishes.';
+
+test('rpc: a wait slice that ends early tells the model to wait again; finished results and tui are untouched', async () => {
+  const s = await load('rpc');
+  await delegate(s, 'del_w_2', 'running');
+  const ev = (status, text, extra = {}) => ({ toolName: 'acp_delegate_wait', input: { runId: 'del_w_2' }, content: [{ type: 'text', text }], details: { kind: 'delegate', agent: 'worker', runId: 'del_w_2', task: 't', status }, ...extra });
+  const r = await s.h.tool_result(ev('running', REAL_WAIT_TIMEOUT), s.ctx);
+  assert.doesNotMatch(r.content[0].text, /Do NOT keep waiting/);
+  assert.match(r.content[0].text, /del_w_2[\s\S]*acp_delegate_wait\(\{ runId: "del_w_2" \}\) again[\s\S]*Do not end the turn/);
+  assert.equal((await settle(s))?.continue, true, 'still held');
+  assert.equal(await s.h.tool_result(ev('completed', 'Delegate **worker** (runId `del_w_2`) completed (exit 0)'), s.ctx), undefined, 'a result passes through');
+  assert.equal(await s.h.tool_result(ev('running', REAL_WAIT_TIMEOUT, { isError: true }), s.ctx), undefined);
+  assert.equal(await settle(s), undefined);
+  const tui = await load('tui');
+  assert.equal(await tui.h.tool_result(ev('running', REAL_WAIT_TIMEOUT), tui.ctx), undefined);
 });

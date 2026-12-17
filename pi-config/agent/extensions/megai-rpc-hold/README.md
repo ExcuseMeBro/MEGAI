@@ -19,8 +19,17 @@ prompt never holds for runs started earlier. TUI and print modes are unchanged.
 
 Test: `node --test tests/pi-rpc-hold.test.mjs`.
 
-## Blocking delegates (megai#1792)
+## Background delegates in bounded wait slices (megai#1819, replaces megai#1792)
 
-In a held session every `acp_delegate` call is made blocking (`async:false`, set in `tool_call`): the call returns the delegate's result when it finishes, and several calls in one message run concurrently. The model no longer loops on `acp_delegate_wait` (300 s per call). The delegates' own hard limits are off in `~/.config/billion-context/billion-context.json` (`pi.subagents`: sync and async timeout 0; a delegate with no output for 120 min is still stopped).
+megai#1792 made every `acp_delegate` call blocking (`async:false`). One call then held the parent for 10–80 min: Pi delivers the user's steering messages only after the current tool calls finish, so they went unread, the run showed no progress, and Stop killed the sync child (SIGTERM, exit 143) with its uncommitted work (thread fe1daeb1, 2026-12-07: two lanes lost this way).
 
-The rule also says the batch returns when its slowest delegate ends: a quick delegate whose result unblocks other work gets its own earlier call, and each task names its focused test scope. The delegates themselves follow `megai-delegate-lane` (no nested delegates, no sleep polling; megai#1818).
+Now, in a held session:
+
+- `acp_delegate` is forced to `async:true` in `tool_call`: it returns the runId at once, and the background child survives Stop;
+- `acp_delegate_wait` gets `timeout: 180000` when its timeout is missing or outside 60–180 s, so each wait returns within 3 min and queued user messages are read between slices;
+- a wait that ends with the run still going has its "Do NOT keep waiting" text replaced with "handle new messages, then wait again; do not end the turn";
+- a wait on a still-running run from an earlier request (one that survived Stop) joins the hold.
+
+The delegates' own hard limits stay off in `~/.config/billion-context/billion-context.json` (`pi.subagents`: sync and async timeout 0; a delegate with no output for 120 min is still stopped).
+
+The delegates themselves follow `megai-delegate-lane` (no nested delegates, no sleep polling; megai#1818).

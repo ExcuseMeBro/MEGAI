@@ -1,7 +1,8 @@
 # megai-delegate-lane
 
-An `acp_delegate` child is one lane of its parent's batch. In rpc hosts the parent's
-delegate calls block (megai-rpc-hold), so a batch returns only when its slowest lane ends.
+An `acp_delegate` child is one lane of its parent's batch. In rpc hosts the parent runs
+lanes in the background and waits for them in bounded slices (megai-rpc-hold), so its turn
+ends only when its slowest lane ends.
 Measured on 79 lanes (2026-12-05..07): spawn overhead 0.55 s, lane time median 17 min,
 p90 58 min. The time went to nested reviewer delegates (5–7.6 min each, some resumed after
 a failure), sleep polling (760 s in one lane) and the full E2E suite rerun 5–6 times after
