@@ -1,7 +1,8 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import install from './index.ts';
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdtempSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { execFileSync } from 'node:child_process';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { delegateProgress } from '../megai-rpc-hold/index.ts';
@@ -104,19 +105,27 @@ test('write counts UTF-8 bytes and logical lines, including empty files', () => 
   }
 });
 
-function transform(name, args) {
+function transform(name, args, stopReason = 'toolUse') {
   const call = { type: 'toolCall', id: 'a', name, arguments: args };
-  const message = { role: 'assistant', stopReason: 'toolUse', content: [call] };
+  const message = { role: 'assistant', stopReason, content: [call] };
   return message_end({ message })?.message ?? message;
 }
 
 test('the session exposes the 10 minute default to the delegate stall guard', t => {
   const dir = mkdtempSync(join(tmpdir(), 'oppi-rpc-'));
   t.after(() => rmSync(dir, { recursive: true, force: true }));
-  const message = transform('bash', { command: 'pwd' });
   const file = join(dir, 'del_test.session.jsonl');
-  writeFileSync(file, JSON.stringify({ type: 'message', message }) + '\n');
-  assert.equal(delegateProgress('del_test', Date.now(), dir).budgetMs, 720000);
+  for (const reason of ['toolUse', 'stop']) {
+    for (const args of [{ command: 'pwd' }, { command: 'pwd', timeout: null }]) {
+      const message = transform('bash', args, reason);
+      writeFileSync(file, JSON.stringify({ type: 'message', message }) + '\n');
+      const last = statSync(file).mtimeMs;
+      assert.equal(delegateProgress('del_test', last, dir).budgetMs, 720000);
+      assert.equal(delegateProgress('del_test', last + 720001, dir).stuck, true);
+    }
+  }
+  for (const reason of ['length', 'error', 'aborted'])
+    assert.deepEqual(transform('bash', { cmd: 'pwd' }, reason).content[0].arguments, { cmd: 'pwd' });
 });
 
 test('a conflict prevents all alias translations, including nested edits', () => {
@@ -124,7 +133,35 @@ test('a conflict prevents all alias translations, including nested edits', () =>
     ['write', { path: 'existing', filename: 'new', text: 'replacement' }],
     ['edit', { file: 'f', edits: [{ old: 'x', old_str: 'y', new: 'z' }] }],
     ['bash', { cmd: 'pwd', timeoutSeconds: 3, timeout_sec: 5 }],
+    ['edit', { file: 'f', edits: { oldText: 'a', old_string: 'b', newText: 'c' } }],
+    ['edit', { file: 'f', edits: '[{"oldText":"a","newText":"b"}]' }],
+    ['edit', { file: 'f', old: 'q', new: 'r', edits: [{ oldText: 'a', newText: 'b' }] }],
+    ['edit', { file: 'f', newText: 'q', edits: [{ old: 'a', new: 'b' }] }],
   ]) assert.deepEqual(transform(name, args).content[0].arguments, args);
+});
+
+test('malformed values cannot activate mutations or commands through aliases', () => {
+  for (const [name, args] of [
+    ['write', { file_path: 'f', data: null }],
+    ['write', { file_path: 'f', content: null }],
+    ['write', { filename: 42, contents: 'bad' }],
+    ['edit', { file: 'f', old: 'a', new: null }],
+    ['edit', { file: 'f', edits: [{ old: 'a', newText: null }] }],
+    ['edit', { file: 'f', edits: [{ old: 'a' }] }],
+    ['bash', { cmd: false }],
+  ]) assert.deepEqual(transform(name, args).content[0].arguments, args);
+});
+
+test('fresh worker restore loads hooks from the Pi extensions directory', async t => {
+  const home = mkdtempSync(join(tmpdir(), 'oppi-home-'));
+  t.after(() => rmSync(home, { recursive: true, force: true }));
+  execFileSync('sh', ['./restore.sh'], { cwd: import.meta.dirname, env: { ...process.env, HOME: home } });
+  const installed = await import(join(home, '.pi/agent/extensions/megai-oppi/index.ts'));
+  const events = {};
+  installed.default({ on: (key, fn) => { events[key] = fn; } });
+  const content = [{ type: 'toolCall', name: 'bash', arguments: { cmd: 'pwd' } }];
+  const result = events.message_end({ message: { role: 'assistant', stopReason: 'stop', content } });
+  assert.deepEqual(result.message.content[0].arguments, { command: 'pwd', timeout: 600 });
 });
 
 test('feedback fits the budget guard even when the native tail was small', () => {
@@ -144,8 +181,8 @@ test('feedback fits the budget guard even when the native tail was small', () =>
 });
 
 test('ambiguous measurements and oversized progress frames are not condensed', () => {
-  const huge = '1% ' + '2'.repeat(5000);
-  for (const output of ['CPU 10%\rCPU 99%\rCPU 80%\rCPU 10%', Array(4).fill(huge).join('\r')]) {
+  const huge = '[' + '#'.repeat(257) + '] 1%';
+  for (const output of ['CPU 10%\rCPU 99%\rCPU 80%\rCPU 10%', '10%\r99%\r80%\r100%', Array(4).fill(huge).join('\r')]) {
     const event = { toolName: 'bash', content: [text(output)], structuredContent: { output, exit_code: 0 } };
     assert.ok(!tool_result(event));
   }

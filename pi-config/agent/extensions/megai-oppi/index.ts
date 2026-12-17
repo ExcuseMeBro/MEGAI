@@ -24,11 +24,19 @@ function rename(args: Args, fields: Names) {
     const present = aliases.filter(name => Object.hasOwn(args, name));
     if (!present.length) continue;
     if (present.length > 1 || Object.hasOwn(args, key)) return undefined;
+    const value = args[present[0]];
+    if (['timeout', 'offset', 'limit'].includes(key) ? !Number.isFinite(value) : typeof value !== 'string')
+      return undefined;
     if (out === args) out = { ...args };
-    out[key] = args[present[0]];
+    out[key] = value;
     delete out[present[0]];
   }
   return out;
+}
+
+function normalizeEdit(value: unknown) {
+  const edit = record(value) && rename(value, replacement);
+  if (edit && typeof edit.oldText === 'string' && typeof edit.newText === 'string') return edit;
 }
 
 function normalize(name: string, args: Args) {
@@ -36,14 +44,20 @@ function normalize(name: string, args: Args) {
   if (!fields || !record(args)) return args;
   const out = rename(args, fields);
   if (!out) return args;
-  // rpc-hold reads the persisted call, not the later validated execution copy.
-  if (name === 'bash' && typeof out.command === 'string' && out.timeout === undefined)
-    return { ...out, timeout: 600 };
+  if (name === 'bash') {
+    if (typeof out.command !== 'string' || (out.timeout != null && !Number.isFinite(out.timeout))) return args;
+    // Pi drops optional nulls during validation. Persist the actual deadline for rpc-hold.
+    return out.timeout == null ? { ...out, timeout: 600 } : out;
+  }
+  if (typeof out.path !== 'string' || (name === 'write' && typeof out.content !== 'string')) return args;
   if (name !== 'edit') return out;
-  if (!Object.hasOwn(out, 'edits')) return rename(out, replacement) ?? args;
-  if (!Array.isArray(out.edits)) return out;
+  if (!Object.hasOwn(out, 'edits')) return normalizeEdit(out) ?? args;
+  // Never activate Pi's permissive single-object or encoded edit fallback by translating a path.
+  if (!Array.isArray(out.edits) || !out.edits.length ||
+      Object.entries(replacement).some(([key, aliases]) => [key, ...aliases].some(k => Object.hasOwn(out, k))))
+    return args;
   const original = out.edits;
-  const edits = original.map(edit => record(edit) ? rename(edit, replacement) : undefined);
+  const edits = original.map(normalizeEdit);
   if (edits.includes(undefined)) return args;
   return edits.some((edit, i) => edit !== original[i]) ? { ...out, edits } : out;
 }
@@ -122,7 +136,7 @@ export default function oppi(pi: ExtensionAPI) {
   if (process.env.MEGAI_OPPI === '0') return;
 
   pi.on('message_end', ({ message }) => {
-    if (message.role !== 'assistant' || message.stopReason !== 'toolUse') return;
+    if (message.role !== 'assistant' || (message.stopReason !== 'toolUse' && message.stopReason !== 'stop')) return;
     const content = message.content.map(block => {
       if (block.type !== 'toolCall') return block;
       const args = normalize(block.name, block.arguments);
@@ -132,7 +146,7 @@ export default function oppi(pi: ExtensionAPI) {
   });
 
   pi.on('tool_call', event => {
-    if (event.toolName === 'bash' && event.input.timeout === undefined) event.input.timeout = 600;
+    if (event.toolName === 'bash' && event.input.timeout == null) event.input.timeout = 600;
   });
 
   pi.on('tool_result', event => {
