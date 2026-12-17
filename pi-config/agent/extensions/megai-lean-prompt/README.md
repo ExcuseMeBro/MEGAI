@@ -48,4 +48,5 @@ In a new extension, add prompt text with `event.systemPromptOptions.sections`.
 - `--require mcp_servers` checks MCP visibility: either a legacy `<mcp_servers>`
   list or an active `codemode` tool with an `mcp__…` namespace listed in
   `<codemode>` (Pi 1.10). Connecting counts as advertised, not a health check.
-  Adding `-- --no-mcp` must fail on the installed configuration.
+  Run `node probe-installed.mjs` on a configured host: normal must pass, then
+  `-- --no-mcp` must capture a prompt and exit 1 for missing MCP alone.

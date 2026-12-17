@@ -52,9 +52,16 @@ function advertisesMcp(text) {
   let active = false;
   let listed = false;
   for (const [, name, body] of text.matchAll(/^<([a-z][a-z0-9_-]*)>\n([\s\S]*?)^<\/\1>$/gm)) {
-    if (name === 'mcp_servers' && /^- \S/m.test(body)) return true;
+    if (name === 'mcp_servers' && /^- [\w.-]+(?: \((?:codemode|tool_search)\)(?=:|$)|$)/m.test(body)) return true;
     if (name === 'tools' && /^- codemode:/m.test(body)) active = true;
-    if (name === 'codemode' && /^- mcp__[\w.-]+(?=$|:| \(connecting:)/m.test(body)) listed = true;
+    if (name !== 'codemode') continue;
+    const lines = body.split('\n');
+    const header = lines.findIndex(line => line.startsWith('Namespaces of tools scripts can call;'));
+    if (header < 0) continue;
+    for (const line of lines.slice(header + 1)) {
+      if (!line.startsWith('- ')) break;
+      if (/^- mcp__[\w.-]+(?: \(connecting: .+?\))?(?=$|:)/.test(line)) listed = true;
+    }
   }
   return active && listed;
 }
