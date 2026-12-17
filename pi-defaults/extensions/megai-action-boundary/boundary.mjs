@@ -82,47 +82,58 @@ const STANDING_APPROVED = [
 ];
 const SEVERITY = { normal: 0, approval: 1, block: 2 };
 
-// megai#2491: a plain push to a protected branch (main, master, prod, release*)
-// or `megai-deliver --main` is the user's to approve. When the user's latest message itself
-// asks for it (it names the target branch, or says release/reliz/deploy/promote/prod), that
-// message is the approval and the call runs without a second prompt. Force, --tags, --all,
-// --mirror, tag creation and deleting a protected branch never qualify (pushTargets() and
-// the delete rules reject them), and a negated request ("don't push main", "mainga push
-// qilma", "kerak emas") keeps the prompt. Pasted text and system reminders are not the user.
-const REQUEST_WORD = /^(?:release|reliz|relis|deploy|promote|prod|production)/;
-const PUSH_VERB = /^(?:push|merge|merj|ship|chiqar|yubor|deliver|yetkaz|land)/;
-const UZ_SUFFIX = /^(?:ga|ni|da|dan|gacha|ning|ka|qa|ni?ki|day|lash\w*|la\w*)?$/;
-// English negators, and Uzbek negative verbs (qilma, pushlamang, chiqarmasin, yubormasdan…).
-const NEGATED = /\b(?:don'?t|do\s+not|never|not\s+yet|no\s+push|hold\s+off)\b|(?:qil|pushla|push|chiqar|yubor|teg|birlashtir|merge|merj|jo['’ʻ]?nat|yukla|deploy|reliz|release|et|ot)(?:ma|mang|mangiz|masin|masdan|may|maylik|mayin)(?![\p{L}])|(?:^|[^\p{L}])(?:emas|kerakmas|shartmas)(?![\p{L}])/iu;
+// megai#2491: a plain push to main/master/prod/release* or `megai-deliver --main` is the
+// user's to approve. When the user's latest own message itself asks for it, that message is
+// the approval and the call runs without a second prompt. A request needs an action word
+// (push, merge, chiqar, yubor, deploy, "release qil", …) and either the target branch or a
+// release word (release/reliz/deploy/promote). Only a bare `git push <remote> <refspec>…`
+// or `megai-deliver … --main …` qualifies: no quotes, variables, substitutions, pipes,
+// redirections or wrappers (sudo), no force/--tags/--all/--mirror, no gh-pages or version
+// target, no tag creation or protected delete. A negated request ("don't push main", "dev,
+// not main", "mainga push qilma", "kerak emas"), code blocks, pasted or attached text and
+// system reminders keep the prompt. A wording heuristic: when in doubt it asks.
+const REQUEST_TARGET = /^(?:main|master|prod|production|release(?:[\/-][\w.\/-]+)?)$/;
+const RELEASE_WORD = /^(?:release|reliz|relis|deploy|promote)/;
+// Strong verbs ask on their own; a light verb (qil, et) only right after a release word or
+// the target ("release qil", "mainga merge qil"), so "prodda bug bor, fix qil" is no request.
+const STRONG_VERB = /^(?:push|pushla|pushlab|pushlang|pushed|pushing|merge|merged|merj|merjla|ship|chiqar|chiqaring|chiqarib|chiqaramiz|yubor|yuboring|yuborib|deliver|yetkaz|yetkazing|deploy|deployla|promote)$/;
+const LIGHT_VERB = /^(?:qil|qiling|qilib|qilamiz|qilaylik|qilgin|et|eting)$/;
+const UZ_SUFFIX = /^(?:|ga|ni|da|dan|gacha|ning|ka|qa|dagi)$/;
+const NEGATED = /\b(?:don't|dont|do\s+not|doesn't|never|not|no|without|except|instead|skip|hold\s+off)\b|(?:qil|pushla|push|chiqar|yubor|teg|birlashtir|merge|merj|jo'?nat|yukla|deploy|reliz|release|et|ot)(?:ma|mang|mangiz|masin|masdan|may|maylik|mayin)(?![\p{L}])|(?:^|[^\p{L}])(?:emas|kerakmas|shartmas|yo'q)(?![\p{L}])/iu;
+const MAX_REQUEST = 20000;
+const BLOCK_TAGS = 'system-reminder|pasted_content|file|attachment|document|local-command-stdout|command-message|command-args';
 export function requestText(text) {
-  if (typeof text !== 'string') return '';
+  if (typeof text !== 'string' || text.length > MAX_REQUEST) return '';
   return text
-    .replace(/<system-reminder>[\s\S]*?<\/system-reminder>/g, ' ')
-    .replace(/<pasted_content\b[^>]*>[\s\S]*?<\/pasted_content\b[^>]*>/g, ' ')
-    .replace(/<(?:local-command-stdout|command-message|command-args)>[\s\S]*?<\/(?:local-command-stdout|command-message|command-args)>/g, ' ')
-    .slice(0, 20000);
+    .replace(/[’ʼʻ`´]/g, (c) => c === '`' ? c : "'")
+    .replace(new RegExp(`<(${BLOCK_TAGS})\\b[^>]*>[\\s\\S]*?(?:<\\/\\1\\s*>|$)`, 'g'), ' ')
+    .replace(/```[\s\S]*?(?:```|$)/g, ' ')
+    .replace(/`[^`\n]*`/g, ' ');
 }
+const stem = (token, base) => token.startsWith(base) && UZ_SUFFIX.test(token.slice(base.length));
 export function userAsked(userText, targets) {
   const text = requestText(userText);
   if (!text.trim() || !targets.length || NEGATED.test(text)) return false;
-  const tokens = text.toLowerCase().split(/[^\p{L}\p{N}._\/-]+/u).map(t => t.replace(/^[._\/-]+|[._\/-]+$/g, '')).filter(Boolean);
-  if (tokens.some(t => REQUEST_WORD.test(t))) return true;
-  // Naming the branch alone ("fix the main page") is not a request; it needs a push verb too.
-  if (!tokens.some(t => PUSH_VERB.test(t))) return false;
-  return targets.every(target => {
-    const want = target.toLowerCase().replace(/^refs\/heads\//, '');
-    return tokens.some(t => t === want || (t.startsWith(want) && UZ_SUFFIX.test(t.slice(want.length))));
-  });
+  const tokens = text.toLowerCase().split(/[^\p{L}\p{N}.\/'-]+/u).map(t => t.replace(/^[.\/'-]+|[.\/'-]+$/g, '').replace(/'.*$/, '')).filter(Boolean);
+  const wants = targets.map(target => target.toLowerCase());
+  const releaseAt = (t) => RELEASE_WORD.test(t) && UZ_SUFFIX.test(t.replace(RELEASE_WORD, '').replace(/^s$/, ''));
+  const targetAt = (t) => wants.some(want => stem(t, want));
+  const acting = tokens.some((t, i) => STRONG_VERB.test(t) || (LIGHT_VERB.test(t) && i > 0 && (releaseAt(tokens[i - 1]) || targetAt(tokens[i - 1])))
+    || (i === 0 && t === 'release'));
+  if (!acting) return false;
+  return tokens.some(releaseAt) || wants.every(want => tokens.some(t => stem(t, want)));
 }
-const VERSION_LIKE = /^v?\d+(?:\.\d+)+/;
+const PLAIN_SEGMENT = /^[\w.\/:@~^{}=, -]+$/;
 function requestedProtected(raw, decision, userText) {
-  if (!userText) return false;
-  if (decision.category === 'protected-push') return userAsked(userText, ['main']);
+  if (!userText || !PLAIN_SEGMENT.test(raw)) return false;
+  if (decision.category === 'protected-push') {
+    return /^(?:(?:~|\.)?[\w.\/-]*\/)?megai-deliver(?: (?:--[\w-]+|[\w.\/-]+))*$/.test(raw) && userAsked(userText, ['main']);
+  }
   if (decision.category !== 'publish') return false;
   const targets = pushTargets(raw);
-  // A version-like target may be a tag: tags always keep the prompt.
-  if (!targets || !targets.length || targets.some(dst => VERSION_LIKE.test(dst))) return false;
-  return targets.some(dst => PUSH_PROTECTED.test(dst)) && userAsked(userText, targets.filter(dst => PUSH_PROTECTED.test(dst)));
+  if (!targets || !targets.length || !/^git (?:-C [\w.\/~-]+ )?push /.test(raw)) return false;
+  const protectedTargets = targets.filter(dst => PUSH_PROTECTED.test(dst));
+  return protectedTargets.length > 0 && protectedTargets.every(dst => REQUEST_TARGET.test(dst)) && userAsked(userText, protectedTargets);
 }
 
 // `rm -rf` is routine for temp dirs, build output and task cleanup. Prompt only when a

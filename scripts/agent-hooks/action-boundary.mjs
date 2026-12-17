@@ -45,11 +45,13 @@ function eventOf(input) {
 
 // The user's latest own prompt in a Claude transcript (megai#2491): a protected push the
 // user asked for there runs without a second prompt. Tool results, meta/compact entries,
-// sidechains and subagent calls (their "user" is the parent agent) never count. Reads at
+// sidechains and subagent calls (their "user" is the parent agent) never count; the latest
+// genuine user turn decides. Reads at
 // most the last 8 MiB; an unreadable transcript just means no request (the prompt stays).
 const TAIL_BYTES = 8 * 1024 * 1024;
 function latestUserText(input) {
-  if (input?.agent_id || typeof input?.transcript_path !== 'string') return '';
+  // Codex transcripts are a different format with injected context: no request is read there.
+  if (agent !== 'claude' || input?.agent_id || typeof input?.transcript_path !== 'string') return '';
   let fd;
   try {
     fd = openSync(input.transcript_path, 'r');
@@ -65,9 +67,9 @@ function latestUserText(input) {
       if (entry?.type !== 'user' || entry.isMeta || entry.isSidechain || entry.isCompactSummary) continue;
       const content = entry.message?.content;
       if (typeof content === 'string') return content;
-      if (!Array.isArray(content) || content.some((b) => b?.type === 'tool_result')) continue;
-      const text = content.filter((b) => b?.type === 'text' && typeof b.text === 'string').map((b) => b.text).join('\n');
-      if (text) return text;
+      if (Array.isArray(content) && content.some((b) => b?.type === 'tool_result')) continue;
+      // The latest genuine turn decides, even with no text (an image): never an older one.
+      return Array.isArray(content) ? content.filter((b) => b?.type === 'text' && typeof b.text === 'string').map((b) => b.text).join('\n') : '';
     }
   } catch { /* no transcript: no request */ } finally { if (fd !== undefined) closeSync(fd); }
   return '';
