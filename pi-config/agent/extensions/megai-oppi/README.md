@@ -1,0 +1,22 @@
+# MEGAI Oppi
+
+Adaptation of [Hugging Face Oppi](https://github.com/huggingface/oppi) for Pi 1.10.
+Auto-loaded from `~/.pi/agent/extensions/megai-oppi/` on Mac and worker.
+No package install, new tool, forced prompt, provider change or separate shell.
+Keep MEGAI lean prompt, native schemas, permissions, guards, cancellation and process cleanup.
+
+- For direct assistant calls translate common aliases (e.g. `cmd`, `file_path`,
+  `old_string`) before native validation. Never infer a target from competing aliases.
+  Codemode scripts should use canonical parameters.
+- Bash defaults to the MEGAI 600 s deadline. Explicit timeouts remain Pi's to validate.
+  Native Pi owns the process group and any full log. For saved, truncated logs show
+  ~12k characters split between the start and end, with path and nonzero exit.
+  Collapse repeated percentage redraws, show elapsed time from 30 s.
+- Label image reads with a quoted basename, including the structured image note.
+  Show bounded replacement excerpts on successful edits and UTF-8 byte and line
+  counts on writes. Nested scripts keep native text/structured results except the label.
+
+Test: `node --test index.test.mjs`. Reload extensions or start a fresh Pi session
+after installing. Set `MEGAI_OPPI=0` before launching Pi to disable all hooks,
+or `MEGAI_IMAGE_LABEL=0` to disable only labels. Replaces the Mac-only
+`megai-image-label` extension; do not install both.

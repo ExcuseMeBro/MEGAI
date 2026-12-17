@@ -1,0 +1,111 @@
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import install from './index.ts';
+
+function hooks() {
+  const handlers = {};
+  install({ on: (event, fn) => { handlers[event] = fn; } });
+  return handlers;
+}
+const { message_end, tool_call, tool_result } = hooks();
+const text = text => ({ type: 'text', text });
+
+test('only canonical tool calls reach Pi validation; preserve ids and original message', () => {
+  const call = (name, args) => ({ type: 'toolCall', id: name, name, arguments: args });
+  const content = [
+    text('intro'),
+    call('write', { file_path: 'f', text: '' }),
+    call('edit', { file: 'f', edits: [{ old_str: 'a', new_string: 'b' }] }),
+    call('bash', { cmd: 'echo hi', timeoutSeconds: 7 }),
+    call('read', { filename: 'f', start_line: 5, lines: 6 }),
+    call('edit', { path: 'f', old: 'a', new: '' }),
+    call('other', { cmd: 'foo' }),
+    call('bash', { cmd: 'x', script: 'y' }),
+    call('write', { path: 'file', filename: 'other', content: 'ok' }),
+  ];
+  const message = { role: 'assistant', stopReason: 'toolUse', content };
+  const result = message_end({ message }).message.content;
+  assert.deepEqual(result.slice(1, 6), [
+    call('write', { path: 'f', content: '' }),
+    call('edit', { path: 'f', edits: [{ oldText: 'a', newText: 'b' }] }),
+    call('bash', { command: 'echo hi', timeout: 7 }),
+    call('read', { path: 'f', offset: 5, limit: 6 }),
+    call('edit', { path: 'f', oldText: 'a', newText: '' }),
+  ]);
+  for (const i of [0, 6, 7, 8]) assert.equal(result[i], content[i]);
+  assert.equal(content[2].arguments.edits[0].old_str, 'a');
+  assert.equal(message_end({ message: { ...message, stopReason: 'aborted' } }), undefined);
+});
+
+test('default timeout respects explicit values and does not affect other tools', () => {
+  for (const [toolName, timeout, expected] of [['bash', undefined, 600], ['bash', 7200, 7200],
+    ['bash', 0, 0], ['other', undefined, undefined]]) {
+    const input = { timeout };
+    tool_call({ toolName, input });
+    assert.equal(input.timeout, expected);
+  }
+});
+
+test('long logs retain recovery path, first and last lines, error and raw output', () => {
+  const raw = { output: 'start\n' + 'line\n'.repeat(5000) + 'end', exit_code: 7, wall_time_seconds: 31 };
+  const event = { toolName: 'bash', structuredContent: raw, isError: true,
+    details: { fullOutputPath: '/tmp/log', truncation: { truncated: true } },
+    content: [text('tail\n[Full output: /tmp/log]\nCommand exited with code 7')] };
+  const result = tool_result(event);
+  assert.equal(result.structuredContent, raw);
+  assert.match(result.content[0].text, /^start\n.*middle omitted.*end\n\[Full output: \/tmp\/log\]\nCommand exited with code 7\n\[elapsed: 31s\]$/s);
+  assert.ok(result.content[0].text.length < 12200);
+  assert.equal(tool_result({ ...event, parentToolCallId: 'script' }), undefined);
+  for (const details of [undefined, event.details]) {
+    const failed = { ...raw, wall_time_seconds: 1, full_output_error: 'disk full' };
+    assert.equal(tool_result({ ...event, details, structuredContent: failed }), undefined);
+  }
+  assert.equal(tool_result({ ...event, structuredContent: undefined }), undefined);
+});
+
+test('collapse only repeated percentage redraws, leave differing lines and CRLF intact', () => {
+  const shell = output => tool_result({ toolName: 'bash', content: [text(output)],
+    structuredContent: { output, exit_code: 0 } });
+  assert.equal(shell('1%\r2%\r5%\r100%').content[0].text, '1% [… progress …] 100%');
+  assert.equal(shell('1%\r2% warning\r5%\r100%'), undefined);
+  assert.equal(shell('1%\r\n2%\r\n5%\r\n100%'), undefined);
+});
+
+test('labels escape controls, do not include directories or change image bytes, also in codemode', () => {
+  const note = 'Read image file [image/png]';
+  const image = { type: 'image', data: 'unchanged', mimeType: 'image/png' };
+  const event = { toolName: 'read', input: { path: '/dir/a\n\u202eb.png' }, parentToolCallId: 'script',
+    content: [text(note), image], structuredContent: { ...image, note } };
+  const result = tool_result(event);
+  assert.equal(result.content[0].text, note + '\nFilename: "a\\n�b.png"');
+  assert.equal(result.content[1], image);
+  assert.deepEqual(result.structuredContent, { ...image, note: result.content[0].text });
+  assert.equal(tool_result({ ...event, ...result }), undefined);
+  assert.equal(tool_result({ ...event, isError: true }), undefined);
+});
+
+test('edit summaries exclude file context and never replace failure output', () => {
+  const event = { toolName: 'edit', details: { diff: 'other line' }, content: [text('Successfully replaced 1 block.')],
+    input: { edits: [{ oldText: 'x', newText: 'y' }] } };
+  assert.equal(tool_result(event).content[0].text, 'Successfully replaced 1 block.\n- x\n+ y');
+  assert.equal(tool_result({ ...event, isError: true }), undefined);
+  assert.equal(tool_result({ ...event, parentToolCallId: 'script' }), undefined);
+});
+
+test('write counts UTF-8 bytes and logical lines, including empty files', () => {
+  for (const [content, lines, bytes] of [['', 0, 0], ['a\n', 1, 2], ['é\r\nb', 2, 5]]) {
+    const event = { toolName: 'write', input: { content }, content: [text('Successfully wrote to file')] };
+    assert.equal(tool_result(event).content[0].text, 'Successfully wrote to file (' + lines + ' lines, ' + bytes + ' bytes)');
+  }
+});
+
+test('off switch installs no hooks', () => {
+  const old = process.env.MEGAI_OPPI;
+  try {
+    process.env.MEGAI_OPPI = '0';
+    assert.deepEqual(hooks(), {});
+  } finally {
+    if (old === undefined) delete process.env.MEGAI_OPPI;
+    else process.env.MEGAI_OPPI = old;
+  }
+});
