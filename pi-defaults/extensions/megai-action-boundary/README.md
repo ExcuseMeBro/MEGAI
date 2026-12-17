@@ -24,6 +24,14 @@ prompt, also inside multi-line scripts, loops and `cd X && … 2>&1 | tail` chai
 - `sudo` and process stops inside a remote `ssh host '…'` command or an
   `ssh host 'bash -s' <<SH` script (server work); remote steps are still checked one by
   one, so `ssh host 'rm -rf /'` or a remote main push still prompts.
+- a plain push to main/master/prod/release* (and `megai-deliver --main`) that the user's
+  latest own message asks for (megai#2491): it names the branch with a push verb ("mainga
+  push qil", "merge to main and push") or says release/reliz/deploy/promote/prod. Claude
+  reads that message from the hook's `transcript_path` (tool results, meta, sidechain and
+  subagent calls never count), Pi from its session branch (never in an acp delegate child).
+  A negated request ("don't push main", "qilma", "emas"), pasted text, system reminders,
+  force, `--tags`/`--all`/`--mirror`, a version-like target, tag creation and deleting a
+  protected branch keep the prompt. It is a wording heuristic: approval stays with the user.
 Quoted text is data: `rg 'git push|kill'`, commit messages and `echo "…"` never prompt.
 Code passed as a string (`bash -c '…'`, `sh -c`, `eval`, `trap`, `$(…)`, backticks) is
 extracted and checked. Heredoc bodies fed to python/node/psql/cat/… are not parsed as

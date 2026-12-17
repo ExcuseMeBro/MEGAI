@@ -82,6 +82,49 @@ const STANDING_APPROVED = [
 ];
 const SEVERITY = { normal: 0, approval: 1, block: 2 };
 
+// megai#2491: a plain push to a protected branch (main, master, prod, release*)
+// or `megai-deliver --main` is the user's to approve. When the user's latest message itself
+// asks for it (it names the target branch, or says release/reliz/deploy/promote/prod), that
+// message is the approval and the call runs without a second prompt. Force, --tags, --all,
+// --mirror, tag creation and deleting a protected branch never qualify (pushTargets() and
+// the delete rules reject them), and a negated request ("don't push main", "mainga push
+// qilma", "kerak emas") keeps the prompt. Pasted text and system reminders are not the user.
+const REQUEST_WORD = /^(?:release|reliz|relis|deploy|promote|prod|production)/;
+const PUSH_VERB = /^(?:push|merge|merj|ship|chiqar|yubor|deliver|yetkaz|land)/;
+const UZ_SUFFIX = /^(?:ga|ni|da|dan|gacha|ning|ka|qa|ni?ki|day|lash\w*|la\w*)?$/;
+// English negators, and Uzbek negative verbs (qilma, pushlamang, chiqarmasin, yubormasdan…).
+const NEGATED = /\b(?:don'?t|do\s+not|never|not\s+yet|no\s+push|hold\s+off)\b|(?:qil|pushla|push|chiqar|yubor|teg|birlashtir|merge|merj|jo['’ʻ]?nat|yukla|deploy|reliz|release|et|ot)(?:ma|mang|mangiz|masin|masdan|may|maylik|mayin)(?![\p{L}])|(?:^|[^\p{L}])(?:emas|kerakmas|shartmas)(?![\p{L}])/iu;
+export function requestText(text) {
+  if (typeof text !== 'string') return '';
+  return text
+    .replace(/<system-reminder>[\s\S]*?<\/system-reminder>/g, ' ')
+    .replace(/<pasted_content\b[^>]*>[\s\S]*?<\/pasted_content\b[^>]*>/g, ' ')
+    .replace(/<(?:local-command-stdout|command-message|command-args)>[\s\S]*?<\/(?:local-command-stdout|command-message|command-args)>/g, ' ')
+    .slice(0, 20000);
+}
+export function userAsked(userText, targets) {
+  const text = requestText(userText);
+  if (!text.trim() || !targets.length || NEGATED.test(text)) return false;
+  const tokens = text.toLowerCase().split(/[^\p{L}\p{N}._\/-]+/u).map(t => t.replace(/^[._\/-]+|[._\/-]+$/g, '')).filter(Boolean);
+  if (tokens.some(t => REQUEST_WORD.test(t))) return true;
+  // Naming the branch alone ("fix the main page") is not a request; it needs a push verb too.
+  if (!tokens.some(t => PUSH_VERB.test(t))) return false;
+  return targets.every(target => {
+    const want = target.toLowerCase().replace(/^refs\/heads\//, '');
+    return tokens.some(t => t === want || (t.startsWith(want) && UZ_SUFFIX.test(t.slice(want.length))));
+  });
+}
+const VERSION_LIKE = /^v?\d+(?:\.\d+)+/;
+function requestedProtected(raw, decision, userText) {
+  if (!userText) return false;
+  if (decision.category === 'protected-push') return userAsked(userText, ['main']);
+  if (decision.category !== 'publish') return false;
+  const targets = pushTargets(raw);
+  // A version-like target may be a tag: tags always keep the prompt.
+  if (!targets || !targets.length || targets.some(dst => VERSION_LIKE.test(dst))) return false;
+  return targets.some(dst => PUSH_PROTECTED.test(dst)) && userAsked(userText, targets.filter(dst => PUSH_PROTECTED.test(dst)));
+}
+
 // `rm -rf` is routine for temp dirs, build output and task cleanup. Prompt only when a
 // target could wipe a root, home, a repository's .git or an unknown expansion.
 const TEMP_ROOT = /^(?:\/tmp|\/private\/tmp|\/var\/folders|\/private\/var\/folders)\/[^/]+/;
@@ -156,7 +199,7 @@ function heavyLock(masked, unmask) {
 }
 const BLOCKED = new Set(['session-stop', 'heavy-lock']);
 const BLOCK_REASONS = {
-  'heavy-lock': 'Direct lockf on a heavy-job slot lock blocked: it takes slot 1 outside the slot helper and fails while another session holds it. Run the job as `~/.local/bin/megai-task-resources slot -t 3600 -- CMD [ARGS...]` (it waits for a free slot and rechecks memory); see ~/.pi/agent/rules/local-heavy-jobs.md.',
+  'heavy-lock': 'Direct lockf on a heavy-job slot lock blocked: it takes slot 1 outside the slot helper and fails while another session holds it. Run the job as `~/.local/bin/megai-task-resources slot -t 3600 -- CMD [ARGS...]` (it waits for a free slot and rechecks memory); see ~/.pi/agent/rules/fleet.md.',
   'session-stop': 'Broad process stop blocked: pkill/killall/launchctl/systemctl can stop every session, including this one. Stop only the exact blocking process with `kill <PID>`; do not retry this tool call.',
 };
 export function blockReason(category) { return BLOCK_REASONS[category] ?? BLOCK_REASONS['session-stop']; }
@@ -278,7 +321,7 @@ const REMOTE_ROUTINE = new Set(['privilege', 'session-stop']);
 function worse(a, b) {
   return SEVERITY[b.risk] > SEVERITY[a.risk] || (a.category === 'unclassified' && b.category !== 'unclassified' && b.risk === a.risk) ? b : a;
 }
-function classifyShell(command, remote, depth) {
+function classifyShell(command, remote, depth, userText) {
   if (depth > 4) return { risk: 'approval', category: 'uninspectable-shell' };
   let text = command.replace(DATA_HEREDOC, '$1');
   const remoteScripts = [];
@@ -292,24 +335,27 @@ function classifyShell(command, remote, depth) {
     const raw = unmask(part);
     const approved = STANDING_APPROVED.find(([, ok]) => ok(raw));
     let decision = approved ? { risk: 'normal', category: approved[0] } : dangerous(part, unmask);
+    if (decision.risk === 'approval' && requestedProtected(raw, decision, userText)) decision = { risk: 'normal', category: 'requested-protected-push' };
     if (remote && REMOTE_ROUTINE.has(decision.category)) decision = { risk: 'normal', category: `remote-${decision.category === 'privilege' ? 'sudo' : 'process-stop'}` };
     worst = worse(worst, decision);
   }
-  for (const code of inner) worst = worse(worst, classifyShell(code, remote, depth + 1));
-  for (const code of remotes) worst = worse(worst, classifyShell(code, true, depth + 1));
+  for (const code of inner) worst = worse(worst, classifyShell(code, remote, depth + 1, userText));
+  for (const code of remotes) worst = worse(worst, classifyShell(code, true, depth + 1, userText));
   // A remote host's own slot locks are its business (worker.md), not this Mac's. A session stop
   // found in the same command keeps its own (block) verdict and reason.
   if (!remote && worst.risk !== 'block' && heavyLock(masked, unmask)) worst = { risk: 'block', category: 'heavy-lock' };
   return worst;
 }
 
-export function classify(event) {
+// `options.userText`: the user's latest own message (Claude transcript, Pi session), used
+// only to let a protected push the user asked for run without a second prompt (megai#2491).
+export function classify(event, options = {}) {
   const name = event?.toolName;
   if (BROKAN_DESTRUCTIVE.test(name)) return { risk: 'approval', category: 'brokan-destructive' };
   if (name !== 'bash') return { risk: 'normal', category: 'unclassified' };
   const command = event?.input?.command;
   if (typeof command !== 'string' || !command.trim()) return { risk: 'approval', category: 'uninspectable-shell' };
-  return classifyShell(command, false, 0);
+  return classifyShell(command, false, 0, typeof options?.userText === 'string' ? options.userText : '');
 }
 
 // Never log arbitrary tool names: a provider or malicious extension can supply a
@@ -331,6 +377,24 @@ function subjectFor(event) {
   return value;
 }
 
+// The user's latest own message in a Pi session (megai#2491). A delegate child's "user"
+// message is written by its parent agent, not the user, so it never counts.
+function textOf(content) {
+  if (typeof content === 'string') return content;
+  return Array.isArray(content) ? content.filter(b => b?.type === 'text' && typeof b.text === 'string').map(b => b.text).join('\n') : '';
+}
+export function latestUserText(ctx, env = process.env) {
+  if (Number(env.PI_ACP_DELEGATE_DEPTH || 0) >= 1) return '';
+  let entries = [];
+  try { entries = ctx?.sessionManager?.getBranch?.() ?? ctx?.sessionManager?.getEntries?.() ?? []; } catch { return ''; }
+  if (!Array.isArray(entries)) return '';
+  for (let i = entries.length - 1; i >= 0; i -= 1) {
+    const m = entries[i]?.type === 'message' ? entries[i].message : null;
+    if (m?.role === 'user') return textOf(m.content);
+  }
+  return '';
+}
+
 export function createBoundary({ traceDir } = {}) {
   let fd;
   let file;
@@ -349,7 +413,7 @@ export function createBoundary({ traceDir } = {}) {
     writeSync(fd, JSON.stringify(row) + '\n');
   }
   async function onToolCall(event, ctx) {
-    const decision = classify(event);
+    const decision = classify(event, { userText: latestUserText(ctx) });
     if (decision.risk === 'normal') {
       try { record('allow', decision.category, event.toolName); } catch { /* normal tools must not fail for optional telemetry */ }
       return;
