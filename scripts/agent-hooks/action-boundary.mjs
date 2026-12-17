@@ -63,7 +63,8 @@ function latestUserText(input) {
     for (let i = lines.length - 1; i >= 0; i -= 1) {
       if (!lines[i].includes('"user"')) continue;
       let entry;
-      try { entry = JSON.parse(lines[i]); } catch { continue; }
+      // A corrupt record may be the latest turn: never fall back to an older request.
+      try { entry = JSON.parse(lines[i]); } catch { return ''; }
       if (entry?.type !== 'user' || entry.isMeta || entry.isSidechain || entry.isCompactSummary) continue;
       const content = entry.message?.content;
       if (typeof content === 'string') return content;

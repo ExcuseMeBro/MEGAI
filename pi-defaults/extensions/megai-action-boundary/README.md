@@ -27,13 +27,14 @@ prompt, also inside multi-line scripts, loops and `cd X && … 2>&1 | tail` chai
 - a plain push to main/master/prod/release* (and `megai-deliver --main`) that the user's
   latest own message asks for (megai#2491): an action word (push, merge, chiqar, yubor,
   deploy, "release qil", "mainga merge qil") plus the branch or a release word
-  (release/reliz/deploy/promote). Claude reads the latest genuine user turn from the hook's
+  (release/reliz/deploy/promote, prod/prodga). Claude reads the latest genuine user turn from the hook's
   `transcript_path` (tool results, meta, sidechain and subagent calls never count; an
   image-only turn means no request); Pi reads its session branch (never in an acp delegate
   child); Codex reads nothing and still denies. Only a bare `git push <remote> <refspec>…`
   or `megai-deliver … --main` qualifies (no quotes, variables, pipes, sudo). A negated
-  request ("don't", "not main", "qilma", "emas"), code blocks, pasted/attached text, system
-  reminders, a message over 20k chars, force, `--tags`/`--all`/`--mirror`, gh-pages or a
+  request ("don't", "avoid", "not main", "qilma", "emas"), a question, another branch named
+  (dev, staging), anything from a code fence or pasted/attached block on, system reminders,
+  a message over 20k chars, a brace anywhere in the command, `tag <name>`, force, `--tags`/`--all`/`--mirror`, gh-pages or a
   version target, tag creation and protected deletes keep the prompt. It is a wording
   heuristic that fails toward asking.
 Quoted text is data: `rg 'git push|kill'`, commit messages and `echo "…"` never prompt.

@@ -47,7 +47,7 @@ function pushTargets(raw) {
   if (!remote || remote.startsWith('-') || i >= w.length) return null;
   const targets = [];
   for (const spec of w.slice(i).map(unquote)) {
-    if (spec.startsWith('-') || spec.startsWith('+')) return null;
+    if (spec.startsWith('-') || spec.startsWith('+') || spec === 'tag') return null;
     const colon = spec.indexOf(':');
     const src = colon < 0 ? spec : spec.slice(0, colon);
     const dst = (colon < 0 ? spec : spec.slice(colon + 1)).replace(/^refs\/heads\//, '');
@@ -96,30 +96,34 @@ const REQUEST_TARGET = /^(?:main|master|prod|production|release(?:[\/-][\w.\/-]+
 const RELEASE_WORD = /^(?:release|reliz|relis|deploy|promote)/;
 // Strong verbs ask on their own; a light verb (qil, et) only right after a release word or
 // the target ("release qil", "mainga merge qil"), so "prodda bug bor, fix qil" is no request.
-const STRONG_VERB = /^(?:push|pushla|pushlab|pushlang|pushed|pushing|merge|merged|merj|merjla|ship|chiqar|chiqaring|chiqarib|chiqaramiz|yubor|yuboring|yuborib|deliver|yetkaz|yetkazing|deploy|deployla|promote)$/;
+const STRONG_VERB = /^(?:push|pushla|pushlab|pushlang|merge|merj|merjla|ship|chiqar|chiqaring|chiqarib|chiqaramiz|yubor|yuboring|yuborib|deliver|yetkaz|yetkazing|deploy|deployla|promote)$/;
 const LIGHT_VERB = /^(?:qil|qiling|qilib|qilamiz|qilaylik|qilgin|et|eting)$/;
 const UZ_SUFFIX = /^(?:|ga|ni|da|dan|gacha|ning|ka|qa|dagi)$/;
-const NEGATED = /\b(?:don't|dont|do\s+not|doesn't|never|not|no|without|except|instead|skip|hold\s+off)\b|(?:qil|pushla|push|chiqar|yubor|teg|birlashtir|merge|merj|jo'?nat|yukla|deploy|reliz|release|et|ot)(?:ma|mang|mangiz|masin|masdan|may|maylik|mayin)(?![\p{L}])|(?:^|[^\p{L}])(?:emas|kerakmas|shartmas|yo'q)(?![\p{L}])/iu;
+const NEGATED = /n't\b|\b(?:dont|do\s+not|never|not|no|without|except|instead|skip|avoid|stop|wait|hold\s+off|refrain|cannot)\b|(?:qil|pushla|push|chiqar|yubor|teg|birlashtir|merge|merj|jo'?nat|yukla|deploy|reliz|release|et|ot)(?:ma|mang|mangiz|masin|masdan|may|maylik|mayin)(?![\p{L}])|(?:^|[^\p{L}])(?:emas|kerakmas|shartmas|yo'q)(?![\p{L}])/iu;
 const MAX_REQUEST = 20000;
+// A question ("why did you push main?") or another branch named ("deploy to staging only",
+// "dev, then main") is no request for this push: ask.
+const OTHER_BRANCH = /^(?:dev|develop|development|staging|stage|test|testing|qa|preview|beta|canary)(?:|ga|ni|da|dan|gacha|ning|ka|qa|dagi)$/;
 const BLOCK_TAGS = 'system-reminder|pasted_content|file|attachment|document|local-command-stdout|command-message|command-args';
 export function requestText(text) {
   if (typeof text !== 'string' || text.length > MAX_REQUEST) return '';
   return text
     .replace(/[’ʼʻ`´]/g, (c) => c === '`' ? c : "'")
-    .replace(new RegExp(`<(${BLOCK_TAGS})\\b[^>]*>[\\s\\S]*?(?:<\\/\\1\\s*>|$)`, 'g'), ' ')
-    .replace(/```[\s\S]*?(?:```|$)/g, ' ')
+    // Everything from the first pasted/attached block or code fence on is data (nesting too).
+    .replace(new RegExp(`<(?:${BLOCK_TAGS})\\b[\\s\\S]*$`), ' ')
+    .replace(/```[\s\S]*$/, ' ')
     .replace(/`[^`\n]*`/g, ' ');
 }
 const stem = (token, base) => token.startsWith(base) && UZ_SUFFIX.test(token.slice(base.length));
 export function userAsked(userText, targets) {
   const text = requestText(userText);
-  if (!text.trim() || !targets.length || NEGATED.test(text)) return false;
+  if (!text.trim() || !targets.length || NEGATED.test(text) || text.includes('?')) return false;
   const tokens = text.toLowerCase().split(/[^\p{L}\p{N}.\/'-]+/u).map(t => t.replace(/^[.\/'-]+|[.\/'-]+$/g, '').replace(/'.*$/, '')).filter(Boolean);
   const wants = targets.map(target => target.toLowerCase());
-  const releaseAt = (t) => RELEASE_WORD.test(t) && UZ_SUFFIX.test(t.replace(RELEASE_WORD, '').replace(/^s$/, ''));
+  const releaseAt = (t) => (RELEASE_WORD.test(t) && UZ_SUFFIX.test(t.replace(RELEASE_WORD, '').replace(/^s$/, ''))) || /^prod(?:uction)?(?:ga)?$/.test(t);
   const targetAt = (t) => wants.some(want => stem(t, want));
-  const acting = tokens.some((t, i) => STRONG_VERB.test(t) || (LIGHT_VERB.test(t) && i > 0 && (releaseAt(tokens[i - 1]) || targetAt(tokens[i - 1])))
-    || (i === 0 && t === 'release'));
+  if (tokens.some(t => OTHER_BRANCH.test(t))) return false;
+  const acting = tokens.some((t, i) => STRONG_VERB.test(t) || (LIGHT_VERB.test(t) && i > 0 && (releaseAt(tokens[i - 1]) || targetAt(tokens[i - 1]))));
   if (!acting) return false;
   return tokens.some(releaseAt) || wants.every(want => tokens.some(t => stem(t, want)));
 }
@@ -366,7 +370,10 @@ export function classify(event, options = {}) {
   if (name !== 'bash') return { risk: 'normal', category: 'unclassified' };
   const command = event?.input?.command;
   if (typeof command !== 'string' || !command.trim()) return { risk: 'approval', category: 'uninspectable-shell' };
-  return classifyShell(command, false, 0, typeof options?.userText === 'string' ? options.userText : '');
+  // A brace (`{--force,-v}` expansion, a `{ …; }` group) can hide a flag from the segment the
+  // request is matched against: such commands never take the requested-push exception.
+  const userText = typeof options?.userText === 'string' && !/[{}]/.test(command) ? options.userText : '';
+  return classifyShell(command, false, 0, userText);
 }
 
 // Never log arbitrary tool names: a provider or malicious extension can supply a
