@@ -141,6 +141,31 @@ test('probe: section sizes and limits', () => {
   assert.deepEqual(check(good.replace('<unharnessed>', '# Unharnessed').replace('- ipython:', '- read:'), limits), []);
 });
 
+test('probe: MCP needs a legacy list or an active codemode with listed MCP namespaces', () => {
+  const catalog = '<skill_catalog>\n- example: skill\n</skill_catalog>';
+  const tools = '<tools>\n- codemode: Run JavaScript\n</tools>';
+  const namespace = '- mcp__test-one (connecting: waiting): Example';
+  const modern = [tools, catalog, '<codemode>', 'Namespaces:', namespace, '</codemode>'].join('\n');
+  const limits = { maxChars: 1000, maxFull: 1, require: ['mcp_servers'] };
+  assert.deepEqual(check(modern, limits), []);
+  assert.deepEqual(check(modern.replace(namespace, '- mcp__example: Ready'), limits), []);
+  assert.deepEqual(check(modern.replace(namespace, '- mcp__example'), limits), []);
+  assert.deepEqual(check('<mcp_servers>\n- example\n</mcp_servers>\n' + catalog, limits), []);
+  for (const invalid of [
+    modern.replace(tools, '- codemode: mention outside tools'),
+    modern.replace(namespace, '- other: No MCP'),
+    '<project_context>\n' + modern + '\n</project_context>\n' + catalog,
+    modern.replace(namespace, 'Mention - mcp__example: not a namespace'),
+    modern.replace(namespace, '- mcp__: empty server name'),
+    modern.replace('</codemode>', ''),
+    modern.replace('<codemode>', '<other>'),
+    modern.replace(namespace, '') + '\n' + namespace,
+    catalog + '\n<mcp_servers>\n\n</mcp_servers>',
+    catalog + '\n<mcp_servers>\n- example',
+  ]) assert.deepEqual(check(invalid, limits), ['no <mcp_servers> section']);
+  assert.deepEqual(check(modern, { ...limits, require: ['mcp_servers', 'other'] }), ['no <other> section']);
+});
+
 test('named skills: full entries, catalog lines and name-only lists all count', () => {
   const catalog = buildCatalog(SKILLS, CONFIG);
   const out = rewriteRendered(RENDERED, catalog);

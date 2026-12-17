@@ -46,6 +46,19 @@ export function sections(text) {
   return out;
 }
 
+// Pi 1.10 lists MCP servers as codemode namespaces. A codemode section
+// alone can also describe non-MCP tools, so check the actual advertisement.
+function advertisesMcp(text) {
+  let active = false;
+  let listed = false;
+  for (const [, name, body] of text.matchAll(/^<([a-z][a-z0-9_-]*)>\n([\s\S]*?)^<\/\1>$/gm)) {
+    if (name === 'mcp_servers' && /^- \S/m.test(body)) return true;
+    if (name === 'tools' && /^- codemode:/m.test(body)) active = true;
+    if (name === 'codemode' && /^- mcp__[\w.-]+(?=$|:| \(connecting:)/m.test(body)) listed = true;
+  }
+  return active && listed;
+}
+
 /**
  * @param {string} text the system prompt
  * @param {{ maxChars: number, maxFull: number, require?: string[], skills?: string[] }} limits
@@ -63,7 +76,8 @@ export function check(text, { maxChars, maxFull, require = [], skills = [] }) {
     failures.push('ipython is active but its instructions are not a prompt section (an extension forced the prompt)');
   }
   for (const name of require) {
-    if (!text.includes(`\n<${name}>\n`)) failures.push(`no <${name}> section`);
+    const present = name === 'mcp_servers' ? advertisesMcp(text) : text.includes(`\n<${name}>\n`);
+    if (!present) failures.push(`no <${name}> section`);
   }
   const named = namedSkills(text);
   const missing = skills.filter((name) => !named.has(name));

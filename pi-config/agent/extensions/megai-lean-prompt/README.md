@@ -30,7 +30,7 @@ instead. When some other extension still returns a prompt first (`pi-autoresearc
 its mode), this extension compacts the rendered `<available_skills>` text, only when
 every compacted skill is found in the shape Pi renders; otherwise the prompt is left
 alone. It cannot bring back sections that extensions loading after the freeze add
-(`mcp_servers`): the probe reports that case.
+(such as MCP discovery): the probe reports that case.
 
 In a new extension, add prompt text with `event.systemPromptOptions.sections`.
 
@@ -45,3 +45,7 @@ In a new extension, add prompt text with `event.systemPromptOptions.sections`.
   the prompt is over `--max-chars`, a model-visible skill is no longer named anywhere in
   the prompt, a `--require` section is absent, or `ipython` is active without its
   `<unharnessed>` section.
+- `--require mcp_servers` checks MCP visibility: either a legacy `<mcp_servers>`
+  list or an active `codemode` tool with an `mcp__…` namespace listed in
+  `<codemode>` (Pi 1.10). Connecting counts as advertised, not a health check.
+  Adding `-- --no-mcp` must fail on the installed configuration.
