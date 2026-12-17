@@ -21,9 +21,9 @@ function record(value: unknown): value is Args {
 function rename(args: Args, fields: Names) {
   let out = args;
   for (const [key, aliases] of Object.entries(fields)) {
-    if (Object.hasOwn(args, key)) continue;
     const present = aliases.filter(name => Object.hasOwn(args, name));
-    if (present.length !== 1) continue;
+    if (!present.length) continue;
+    if (present.length > 1 || Object.hasOwn(args, key)) return undefined;
     if (out === args) out = { ...args };
     out[key] = args[present[0]];
     delete out[present[0]];
@@ -35,11 +35,16 @@ function normalize(name: string, args: Args) {
   const fields = names.get(name);
   if (!fields || !record(args)) return args;
   const out = rename(args, fields);
+  if (!out) return args;
+  // rpc-hold reads the persisted call, not the later validated execution copy.
+  if (name === 'bash' && typeof out.command === 'string' && out.timeout === undefined)
+    return { ...out, timeout: 600 };
   if (name !== 'edit') return out;
-  if (!Object.hasOwn(out, 'edits')) return rename(out, replacement);
+  if (!Object.hasOwn(out, 'edits')) return rename(out, replacement) ?? args;
   if (!Array.isArray(out.edits)) return out;
-  const edits = out.edits.map(edit => record(edit) ? rename(edit, replacement) : edit);
   const original = out.edits;
+  const edits = original.map(edit => record(edit) ? rename(edit, replacement) : undefined);
+  if (edits.includes(undefined)) return args;
   return edits.some((edit, i) => edit !== original[i]) ? { ...out, edits } : out;
 }
 
@@ -58,16 +63,23 @@ function progress(text: string) {
   if (!text.includes('\r')) return text;
   return text.replace(/(?:^|(?<=\n))[^\r\n]*\r(?!\n)[^\n]*/g, line => {
     const frames = line.split(/\r(?!\n)/);
-    if (frames.length < 4 || !/\d%/.test(frames[0])) return line;
-    const shape = (s: string) => s.replace(/\d+(?:\.\d+)?%/g, '%').replace(/\[[#=.> -]+\]/g, '[]');
-    const first = shape(frames[0]);
-    if (!frames.every(frame => shape(frame) === first)) return line;
+    if (frames.length < 4) return line;
+    let previous = -1;
+    for (const frame of frames) {
+      if (frame.length > 256) return line;
+      const match = /^\s*(?:\[[#=.> -]+\]\s*)?(\d{1,3}(?:\.\d{1,2})?)%\s*$/.exec(frame);
+      if (!match || Number(match[1]) < previous || Number(match[1]) > 100) return line;
+      previous = Number(match[1]);
+    }
     return frames[0] + ' [… progress …] ' + frames.at(-1);
   });
 }
 
 function shellText(text: string, raw: Args, details: unknown) {
   if (typeof raw.output !== 'string' || typeof raw.exit_code !== 'number') return;
+  // A prior budget guard may have already accepted this short native tail.
+  // Never grow past the smallest allowed guard cap or the original length.
+  const limit = Math.max(2000, text.length);
   let body = text;
   // Use Pi's in-memory head/tail and existing spool only. Never open a path
   // supplied by command output, or discard the middle without a recovery file.
@@ -75,14 +87,19 @@ function shellText(text: string, raw: Args, details: unknown) {
       record(details.truncation) && details.truncation.truncated === true &&
       details.fullOutputPath && text.includes('Full output: ' + details.fullOutputPath + ']') &&
       !raw.full_output_error && (!raw.truncated || raw.full_output_path === details.fullOutputPath)) {
-    body = excerpt(progress(raw.output), 12000) + '\n[Full output: ' + details.fullOutputPath + ']';
-    if (raw.exit_code !== 0) body += '\nCommand exited with code ' + raw.exit_code;
+    let suffix = '\n[Full output: ' + details.fullOutputPath + ']';
+    if (raw.exit_code !== 0) suffix += '\nCommand exited with code ' + raw.exit_code;
+    const cap = Math.min(12000, limit - suffix.length - 64);
+    if (cap < 100) return;
+    body = excerpt(progress(raw.output), cap) + suffix;
   } else if (raw.exit_code === 0 && text === raw.output) {
     body = progress(text) || '(no output)';
   }
-  if (typeof raw.wall_time_seconds === 'number' && raw.wall_time_seconds >= 30)
-    body += '\n[elapsed: ' + raw.wall_time_seconds + 's]';
-  return body === text ? undefined : body;
+  if (typeof raw.wall_time_seconds === 'number' && raw.wall_time_seconds >= 30) {
+    const timed = body + '\n[elapsed: ' + raw.wall_time_seconds + 's]';
+    if (timed.length <= limit) body = timed;
+  }
+  return body === text || body.length > limit ? undefined : body;
 }
 
 // Only echo the supplied replacements. Native diff context can include unrelated
@@ -93,7 +110,7 @@ function changes(input: Args, details: unknown) {
   let size = 0;
   for (const edit of input.edits) {
     if (!record(edit) || typeof edit.oldText !== 'string' || typeof edit.newText !== 'string') return;
-    if (size >= 1600) { lines.push('[… more edits …]'); break; }
+    if (size >= 900) { lines.push('[… more edits …]'); break; }
     const pair = '- ' + excerpt(edit.oldText, 400) + '\n+ ' + excerpt(edit.newText, 400);
     size += pair.length;
     lines.push(pair);
@@ -144,6 +161,7 @@ export default function oppi(pi: ExtensionAPI) {
       for (let i = 0; i < data.length; i++) if (data[i] === '\n') lines++;
       text = first.text + ' (' + lines + ' lines, ' + Buffer.byteLength(data) + ' bytes)';
     }
-    if (text !== undefined) return { content: [{ ...first, text }], structuredContent: raw };
+    if (text !== undefined && text.length <= Math.max(2000, first.text.length))
+      return { content: [{ ...first, text }], structuredContent: raw };
   });
 }

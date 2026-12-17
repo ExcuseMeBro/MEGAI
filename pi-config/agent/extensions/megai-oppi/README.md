@@ -10,8 +10,8 @@ Keep MEGAI lean prompt, native schemas, permissions, guards, cancellation and pr
   Codemode scripts should use canonical parameters.
 - Bash defaults to the MEGAI 600 s deadline. Explicit timeouts remain Pi's to validate.
   Native Pi owns the process group and any full log. For saved, truncated logs show
-  ~12k characters split between the start and end, with path and nonzero exit.
-  Collapse repeated percentage redraws, show elapsed time from 30 s.
+  up to ~12k characters split between the start and end, with path and nonzero exit.
+  Collapse monotonic progress redraws and show elapsed time from 30 s when space permits.
 - Label image reads with a quoted basename, including the structured image note.
   Show bounded replacement excerpts on successful edits and UTF-8 byte and line
   counts on writes. Nested scripts keep native text/structured results except the label.

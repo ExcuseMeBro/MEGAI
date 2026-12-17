@@ -1,6 +1,11 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import install from './index.ts';
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { delegateProgress } from '../megai-rpc-hold/index.ts';
+import { capPlan, resolveConfig } from '../megai-budget-guard/core.mjs';
 
 function hooks() {
   const handlers = {};
@@ -96,6 +101,53 @@ test('write counts UTF-8 bytes and logical lines, including empty files', () => 
   for (const [content, lines, bytes] of [['', 0, 0], ['a\n', 1, 2], ['é\r\nb', 2, 5]]) {
     const event = { toolName: 'write', input: { content }, content: [text('Successfully wrote to file')] };
     assert.equal(tool_result(event).content[0].text, 'Successfully wrote to file (' + lines + ' lines, ' + bytes + ' bytes)');
+  }
+});
+
+function transform(name, args) {
+  const call = { type: 'toolCall', id: 'a', name, arguments: args };
+  const message = { role: 'assistant', stopReason: 'toolUse', content: [call] };
+  return message_end({ message })?.message ?? message;
+}
+
+test('the session exposes the 10 minute default to the delegate stall guard', t => {
+  const dir = mkdtempSync(join(tmpdir(), 'oppi-rpc-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const message = transform('bash', { command: 'pwd' });
+  const file = join(dir, 'del_test.session.jsonl');
+  writeFileSync(file, JSON.stringify({ type: 'message', message }) + '\n');
+  assert.equal(delegateProgress('del_test', Date.now(), dir).budgetMs, 720000);
+});
+
+test('a conflict prevents all alias translations, including nested edits', () => {
+  for (const [name, args] of [
+    ['write', { path: 'existing', filename: 'new', text: 'replacement' }],
+    ['edit', { file: 'f', edits: [{ old: 'x', old_str: 'y', new: 'z' }] }],
+    ['bash', { cmd: 'pwd', timeoutSeconds: 3, timeout_sec: 5 }],
+  ]) assert.deepEqual(transform(name, args).content[0].arguments, args);
+});
+
+test('feedback fits the budget guard even when the native tail was small', () => {
+  const config = resolveConfig({}, { MEGAI_BUDGET_GUARD: 'enforce' });
+  const tail = 'x\n'.repeat(2000);
+  const details = { fullOutputPath: '/tmp/log', truncation: { truncated: true } };
+  for (const saved of [true, false]) {
+    const output = saved ? 'a'.repeat(15000) + tail : 'b'.repeat(7999);
+    const event = { toolName: 'bash', details: saved ? details : undefined,
+      content: [text(saved ? tail + '[Full output: /tmp/log]' : output)],
+      structuredContent: { output, exit_code: 0, wall_time_seconds: 31 } };
+    assert.equal(capPlan(event, config), null);
+    const result = { ...event, ...tool_result(event) };
+    assert.ok(!capPlan(result, config), 'Oppi exceeded a previously satisfied 8000 character cap');
+    if (saved) assert.match(result.content[0].text, /^aaa.*Full output: \/tmp\/log/s);
+  }
+});
+
+test('ambiguous measurements and oversized progress frames are not condensed', () => {
+  const huge = '1% ' + '2'.repeat(5000);
+  for (const output of ['CPU 10%\rCPU 99%\rCPU 80%\rCPU 10%', Array(4).fill(huge).join('\r')]) {
+    const event = { toolName: 'bash', content: [text(output)], structuredContent: { output, exit_code: 0 } };
+    assert.ok(!tool_result(event));
   }
 });
 
