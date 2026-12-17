@@ -90,8 +90,28 @@ optional native context budget without writing.
 
 ## 🪙 Token economy
 
-Prompt size multiplied by turn count is the whole bill: `cacheRead` is about 96% of
-reported tokens in the observed local window. Four habits cover it.
+### Oppi benchmark: Bash output on Mac and Linux worker
+
+[MEGAI Oppi](pi-config/agent/extensions/megai-oppi/README.md) shows the start and
+end of a long Bash log and keeps Pi's link to the full output. With **55,648 bytes**
+of test output, the model used **36.9% fewer tokens** and the task took **19.1%
+less time** on average. The short summary saved no tokens.
+
+| Test output | Tokens off → on | Wall time off → on |
+| --- | ---: | ---: |
+| Full log (55,648 bytes) | 26,604 → 16,777 | 8.90 s → 7.20 s |
+| Summary (111 bytes) | 13,703 → 13,703 | 6.15 s → 6.82 s |
+
+Pi 1.10.0 · `openai-codex/gpt-6.3-astra` · four matched pairs per size.
+These are mean totals per task, including cached tokens, not billing estimates.
+The model reported the final test counts, not a diagnosis of a failure in the
+middle of the log. [Method and per-host results](pi-config/agent/extensions/megai-oppi/README.md#benchmark)
+· [All 20 runs](benchmark/oppi/records.csv)
+
+### Everyday usage
+
+In a separate local usage window, `cacheRead` accounted for about 96% of
+reported tokens. Four habits help control context size.
 
 **1. Inspect a command yourself with `!!`.** `!command` runs a shell command and sends
 its output to the model; `!!command` runs it without adding the output to context. Use

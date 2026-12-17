@@ -17,7 +17,15 @@
 | 🧩 Contents | 9 extensions · 25 enabled skills · 5 prompts (4 enabled) · 5 MCP servers · 1 local package |
 | 🌱 History | one commit per snapshot on `pi` |
 
-## 🆕 What changed (snapshot 2026-12-06, speed)
+## Oppi on Pi 1.10.0 · Mac and Linux worker
+
+[Oppi benchmark and restore instructions](agent/extensions/megai-oppi/README.md#benchmark):
+on a 55,648-byte test log, four matched pairs averaged 36.9% fewer tokens and
+19.1% less wall time. A 111-byte summary saved no tokens. The
+[MCP prompt check](agent/extensions/megai-lean-prompt/README.md#checks) recognizes
+both the older server list and Pi 1.10's codemode namespaces.
+
+## What changed (snapshot 2026-12-06, speed)
 
 megai#1790 (with megai#1731). Measured 1–6 Dec: long turns spent 17% of their wall time in the model; the rest went to
 review loops (megai-change-review ran 1,270 times in three days, half of them "High", a fifth with no report), calls
