@@ -184,7 +184,8 @@ def snapshot(host):
     if _stopped():
         return _zero(host, "emergency-stop")
     try:
-        ready = _provider_ready()
+        # Worker Pi is probed on its own host in admission(), Mac Pi at review.
+        ready = host == "worker" or _provider_ready()
     except Exception:
         ready = False
     if not ready:
@@ -307,9 +308,14 @@ project = home / "PROJECTS/MEGAI"
 if not project.is_dir() or project.resolve() != project:
     print("worker-checkout-missing")
     sys.exit(1)
-git = subprocess.run(["git", "rev-parse", "--show-toplevel", sys.argv[1] + "^{commit}"],
-                     cwd=project, capture_output=True, text=True)
-if git.returncode or git.stdout.splitlines() != [str(project), sys.argv[1]]:
+def git(*args):
+    env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
+    return subprocess.run(["git", "--no-lazy-fetch", *args], env=env, cwd=project,
+                          capture_output=True, text=True)
+base = git("rev-parse", "--show-toplevel", sys.argv[1] + "^{commit}")
+refs = git("for-each-ref", "--count=1", "--format=%(refname)", "refs/replace/")
+if (base.returncode or base.stdout.splitlines() != [str(project), sys.argv[1]]
+        or refs.returncode or refs.stdout):
     print("worker-base-unavailable")
     sys.exit(1)
 agent = Path(os.environ.get("PI_CODING_AGENT_DIR", home / ".pi/agent"))
@@ -319,16 +325,14 @@ settings = json.loads((agent / "settings.json").read_text())
 provider, model = settings["defaultProvider"], settings.get("defaultModel")
 if instance.get("driver") != "pi" or instance.get("enabled") is not True:
     sys.exit(1)
-if not isinstance(provider, str) or not provider.strip() or (model is not None and not isinstance(model, str)):
+if not all(isinstance(v, str) and v.strip() for v in (provider, model)):
     sys.exit(1)
-provider, model = provider.strip(), (model or "").strip()
+provider, model = provider.strip(), model.strip()
 enabled = settings.get("enabledModels")
-if enabled and model and (not isinstance(enabled, list) or
-                          (model not in enabled and f"{provider}/{model}" not in enabled)):
+if enabled and (not isinstance(enabled, list) or
+                (model not in enabled and f"{provider}/{model}" not in enabled)):
     sys.exit(1)
-cmd = ["pi", "auth", "check", "--no-refresh", "--json", "--provider", provider]
-if model:
-    cmd.extend(["--model", model])
+cmd = ["pi", "auth", "check", "--no-refresh", "--json", "--provider", provider, "--model", model]
 result = subprocess.run(cmd, timeout=8, capture_output=True, text=True)
 if result.returncode or json.loads(result.stdout).get("status") != "ready":
     sys.exit(1)

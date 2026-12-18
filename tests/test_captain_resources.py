@@ -106,8 +106,9 @@ class ResourcesTest(unittest.TestCase):
         home = self.stop.parent.resolve()
         project = home / "PROJECTS/MEGAI"
         project.mkdir(parents=True)
-        def git(*args):
-            return subprocess.check_output(["git", *args], cwd=project, text=True).strip()
+        isolated = dict(HOME=str(home), PATH=os.environ["PATH"], GIT_CONFIG_NOSYSTEM="1")
+        def git(*args, cwd=project):
+            return subprocess.check_output(["git", *args], cwd=cwd, env=isolated, text=True).strip()
         git("init", "-q")
         git("-c", "user.name=fixture", "-c", "user.email=test@example.invalid",
             "commit", "-qm", "base", "--allow-empty")
@@ -131,7 +132,7 @@ class ResourcesTest(unittest.TestCase):
 out=$("$@") || { code=$?; echo "$out"; exit "$code"; }
 if [ "$out" = "$HOME/PROJECTS/MEGAI" ]; then echo /home/bro/PROJECTS/MEGAI; fi""")
         executable("pi", """case " $* " in *" --provider fixture "*) ;; *) exit 2;; esac
-case " $* " in *" --model remote-model "*) ;; *) exit 2;; esac
+case " $* " in *" --model remote-model "*) ;; *" --model "*) exit 2;; esac
 printf '{"status":"%s"}' "$READY" """)
         env = dict(HOME=str(home), PATH=str(home) + ":" + os.environ["PATH"], READY="ready")
         with patch.dict(os.environ, env, clear=True), patch.object(res, "WORKER_BIN", home / "worker"), \
@@ -140,6 +141,29 @@ printf '{"status":"%s"}' "$READY" """)
             job = res.admission(home, "worker", base, 1)
             self.assertGreater(job["capacity"], 0, job)
             self.assertEqual((job["environment"], job["project"]), (link, "/home/bro/PROJECTS/MEGAI"))
+            with self.subTest("Mac Pi is checked independently for review"), \
+                    patch.object(res, "_provider_ready", return_value=False):
+                self.assertGreater(res.admission(home, "worker", base, 1)["capacity"], 0)
+            remote = home / "remote"
+            git("clone", "--quiet", str(project), str(remote))
+            (remote / "different").touch()
+            git("add", "different", cwd=remote)
+            git("-c", "user.name=fixture", "-c", "user.email=test@example.invalid",
+                "commit", "-qm", "second", cwd=remote)
+            other = git("rev-parse", "HEAD", cwd=remote)
+            git("remote", "add", "origin", str(remote))
+            git("config", "remote.origin.promisor", "true")
+            git("config", "remote.origin.uploadpack", "touch contacted; git upload-pack")
+            with self.subTest("no lazy fetch"):
+                self.assertEqual(res.admission(home, "worker", other, 1)["capacity"], 0)
+                self.assertFalse((project / "contacted").exists())
+                self.assertNotIn(other, git("cat-file", "--batch-all-objects", "--batch-check"))
+            git("remote", "remove", "origin")
+            git("fetch", "--quiet", str(remote), other)
+            git("replace", base, other)
+            with self.subTest("no replacement"):
+                self.assertEqual(res.admission(home, "worker", base, 1)["capacity"], 0)
+            git("replace", "-d", base)
             wrong = res.admission(home, "worker", "f"*40, 1)
             self.assertEqual((wrong["capacity"], wrong["reason"]), (0, "worker-base-unavailable"))
             os.environ["READY"] = "unavailable"
@@ -148,6 +172,11 @@ printf '{"status":"%s"}' "$READY" """)
             (home / ".pi/agent/settings.json").write_text(json.dumps(dict(
                 defaultProvider="fixture", defaultModel="remote-model", enabledModels=["other"])))
             self.assertEqual(res.admission(home, "worker", base, 1)["capacity"], 0)
+            for config in [{}, {"defaultModel": None}, {"defaultModel": " "}]:
+                with self.subTest(config=config):
+                    (home / ".pi/agent/settings.json").write_text(json.dumps(
+                        dict(defaultProvider="fixture", **config)))
+                    self.assertEqual(res.admission(home, "worker", base, 1)["capacity"], 0)
             project.rename(home / "moved")
             missing = res.admission(home, "worker", base, 1)
             self.assertEqual((missing["capacity"], missing["reason"]), (0, "worker-checkout-missing"))

@@ -84,10 +84,12 @@ CLI uchun yuqoridagi `signal` namunasida joriy savol nomini ishlating.
    pastki chegara — taxmin, sun’iy kutish emas. Pi yoki resurs yo‘q bo‘lsa
    navbat 10–300 soniyada qayta tekshiriladi. Boshqa provider tanlanmaydi.
 3. Writer alohida worktree’da diff taklif qiladi. `worker` ixtiyoriy:
-   bog‘langan `bro`, Pi default va aynan shu commit bor
+   bog‘langan `bro`, Pi default provider va modeli, `--no-lazy-fetch`ni
+   qo‘llovchi Git va aynan shu commit bor
    `/home/bro/PROJECTS/MEGAI` avvaldan tayyor bo‘lishi kerak.
    `worker-checkout-missing` — checkout yo‘q yoki yo‘l symlink,
-   `worker-base-unavailable` — Git ildizi yoki baza SHA mos emas.
+   `worker-base-unavailable` — Git ildizi yoki baza SHA mos emas,
+   Git tekshiruvi ishlamadi yoki checkout’da almashtirish ref’lari bor.
    Bunday paytda karta olinmaydi, navbat kutadi.
    Workerga checkout ko‘chirilmaydi; u faqat taklif qaytaradi. Faqat Mac
    diffni qo‘llaydi. Hozir faqat bir qatlamli `lib/*.py`, `tests/*.py` va
