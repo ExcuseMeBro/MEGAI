@@ -15,10 +15,12 @@ eski versiyani ham qoldiring. T3 avtomatik yuklaydi.
 
 ## Pi chatidan boshqarish
 
-Mac’da `pi-config/agent/prompts/captain.md` faylini `~/.pi/agent/prompts/` ga
-o‘rnating. T3’da Pi tanlang. Eski sessiyada buyruq chiqmasa yangi Pi
-chatini oching (Pi terminalida `/reload`). Buyruq Pi shabloni orqali
-`~/PROJECTS/MEGAI/lib/captain_chat.py` ni chaqiradi. Chatga faqat o‘zingiz
+Mac’da `pi-config/agent/` ichidagi `prompts/captain.md` va
+`extensions/megai-captain/index.ts` ni `~/.pi/agent/` ichiga xuddi shu
+yo‘llarga o‘rnating. T3’da Pi tanlang. Eski sessiyada buyruq chiqmasa yangi Pi
+chatini oching (Pi terminalida `/reload`). Shablon faqat menyu uchun.
+Pi kengaytmasi alohida xabarni bevosita `~/PROJECTS/MEGAI/lib/captain_chat.py`
+ga uzatadi. Model faqat natijani tushuntiradi, bu xabarda vositalar bloklanadi. Chatga faqat o‘zingiz
 yozgan, maxfiy bo‘lmagan bir qator kiriting.
 
 ```text

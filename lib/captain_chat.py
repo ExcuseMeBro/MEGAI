@@ -75,8 +75,9 @@ def dispatch(args):
     rid, host, *pairs = args
     cards = {}
     for pair in pairs:
-        match = re.fullmatch(r"(T[1-9][0-9]?)=(megai#[1-9][0-9]{0,17})", pair)
-        if not match or match[1] in cards or match[2] in cards.values():
+        match = re.fullmatch(r"(T[1-9][0-9]?)=(megai#[1-9][0-9]{0,18})", pair)
+        if (not match or int(match[2][6:]) > 2**63 - 1
+                or match[1] in cards or match[2] in cards.values()):
             raise ValueError("Har bir vazifaga alohida karta kerak: T1=megai#123")
         cards[match[1]] = match[2]
     run = inspect(rid)
@@ -128,10 +129,22 @@ def command(line):
     return dict(runId=rid, sent=verb, checkpoint=question["name"])
 
 
+def render(result):
+    if isinstance(result, str):
+        return result
+    text = json.dumps(result, ensure_ascii=False)
+    if len(text.encode()) <= 40000:
+        return text
+    if "runId" in result:
+        short = summary(result)
+    else:
+        short = {key: [summary(r) for r in result[key][:3]] for key in ("active", "recent")}
+    return json.dumps(dict(short, truncated=True, full="T3 → Workflows"), ensure_ascii=False)
+
+
 if __name__ == "__main__":
     try:
-        result = command(sys.stdin.read(12002).removesuffix("\n"))
-        print(result if isinstance(result, str) else json.dumps(result, ensure_ascii=False))
+        print(render(command(sys.stdin.read(12002).removesuffix("\n"))))
     except ValueError as error:
         sys.exit(str(error))
     except (OSError, subprocess.TimeoutExpired, KeyError, TypeError):

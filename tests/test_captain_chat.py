@@ -1,14 +1,31 @@
-"""Exercise the Pi command's exact shell boundary against a private T3 server."""
+"""Exercise the Pi input handler against a private T3 server."""
 import json
 import subprocess
+import sys
+from unittest.mock import patch
 import unittest
 
 import megai_captain as core
 import test_captain_dispatch as dispatch
 
 ROOT = core.SOURCE.parents[2]
+sys.path.insert(0, str(ROOT / "lib"))
+try:
+    import captain_chat as chat
+finally:
+    sys.path.pop(0)
 PROMPT = (ROOT / "pi-config/agent/prompts/captain.md").read_text()
-SHELL = PROMPT.split("\x60\x60\x60sh\n")[1].split("\n\x60\x60\x60")[0]
+EXT = ROOT / "pi-config/agent/extensions/megai-captain/index.ts"
+# Real Pi loads this observer after the command. Stop before any provider request.
+OBSERVER = """
+import {writeFileSync} from 'node:fs';
+export default function(pi) {
+  pi.on('input', (event) => {
+    writeFileSync('observed', event.text);
+    return {action:'handled'};
+  });
+}
+"""
 
 
 class Chat(unittest.TestCase):
@@ -20,7 +37,7 @@ class Chat(unittest.TestCase):
         dispatch.Dispatch.setUp(self)
 
     def chat(self, data, error=None):
-        result = subprocess.run(["bash", "-c", SHELL.replace("\nDATA\n", "\n" + data + "\n")],
+        result = subprocess.run(["python3", "-I", self.root / "lib/captain_chat.py"], input=data,
                                 cwd=self.home, env=self.env, text=True, capture_output=True, timeout=35)
         if error:
             self.assertNotEqual(result.returncode, 0, data)
@@ -35,7 +52,7 @@ class Chat(unittest.TestCase):
             run = self.chat("start " + goal)["runId"]
             self.assertEqual(self.chat("start " + goal)["runId"], run)
             plan = self.chat("status")["plan"]
-            self.assertEqual(plan["goal"], goal.split(" |")[0])
+            self.assertEqual(plan["goal"], "O‘zbekcha $(touch injected) $HOME 'test'")
             self.assertEqual(plan["acceptance"], ["sinov o‘tsin"])
             self.assertFalse((self.home / "injected").exists())
             self.assertEqual(self.chat("pause")["checkpoint"], "review-1")
@@ -82,8 +99,68 @@ class Chat(unittest.TestCase):
             self.assertEqual(self.chat("status")["recent"], [])
             self.assertEqual(self.cli("questions", "--json")[0]["runId"], rid)
 
+    def test_pi_input(self):
+        observer = self.home / "capture.ts"
+        observer.write_text(OBSERVER)
+        seen = self.home / "observed"
+
+        def pi(data):
+            seen.unlink(missing_ok=True)
+            subprocess.run(["pi", "--offline", "--no-session", "-ne", "-nc", "-ns", "--no-mcp",
+                            "-e", EXT, "-e", observer, "--prompt-template", ROOT / "pi-config/agent/prompts/captain.md",
+                            "-p", "/captain " + data], env=self.env, cwd=self.home, check=True,
+                           timeout=40, capture_output=True)
+            return seen.read_text()
+
+        with self.server():
+            self.assertIn("qator", pi("start a\nstop"))
+            self.assertIn("runId", pi("start Remove  'test' $(touch injected)"))
+            self.assertIn("32", pi('stop ""'))
+            self.assertEqual(self.chat("status")["plan"]["goal"], "Remove  'test' $(touch injected)")
+            self.assertFalse((self.home / "injected").exists())
+
+    def test_tool_guard(self):
+        # A simulated model cannot signal approval through Bash (or a nested tool).
+        with self.server():
+            plan = self.chat("start guard")["runId"]
+            self.chat("save " + plan)
+            job = self.chat(f"dispatch {plan} mac " + " ".join(f"T{i}=megai#{i}" for i in range(1, 6)))["runId"]
+            self.ask(job, "approve-1")
+            guard = """
+import assert from 'node:assert/strict';
+const hooks = {};
+const register = (await import(process.argv[1])).default;
+register({on: (key, handler) => { hooks[key] = handler; }});
+const result = await hooks.input({source:'rpc',text:'/captain status'}, {});
+assert.match(result.text, /approve/);
+const attempt = {toolName:'bash',input:{command:'t3 workflow signal ... --wait approve-1'}};
+assert.equal((await hooks.tool_call(attempt)).block, true);
+assert.equal((await hooks.tool_call({toolName:'codemode'})).block, true);
+await hooks.agent_settled();
+assert.equal(await hooks.tool_call(attempt), undefined);
+assert.equal(await hooks.input({source:'rpc',text:'/captainX'}, {}), undefined);
+"""
+            subprocess.run(["node", "--input-type=module", "-e", guard, EXT], env=self.env, cwd=self.home,
+                           timeout=40, check=True)
+            self.assertEqual(self.cli("questions", "--json")[0]["name"], "approve-1")
+
+    def test_limits(self):
+        run = dict(runId="1"*32, workflow="megai-captain", title="語"*1000, status="completed")
+        tasks = [dict(id=f"T{i}", title="語"*200, check="語"*500) for i in range(1, 33)]
+        for state in (dict(run, plan=dict(tasks=tasks)), dict(active=[run]*200, recent=[run]*5)):
+            out = chat.render(state)
+            self.assertLessEqual(len(out.encode()), 40000)
+            self.assertIn(run["runId"], out)
+            self.assertTrue(json.loads(out)["truncated"])
+        with patch.object(chat, "inspect", return_value=dict(run, version=3, result=dict(tasks=tasks[:1]))), \
+                patch.object(chat, "begin") as start:
+            chat.dispatch([run["runId"], "mac", "T1=megai#9223372036854775807"])
+            with self.assertRaises(ValueError):
+                chat.dispatch([run["runId"], "mac", "T1=megai#9223372036854775808"])
+            start.assert_called_once()
+
     def test_bad_input(self):
-        self.assertTrue(PROMPT.endswith("\n$@\n"))
+        self.assertNotIn("$@", PROMPT)
         self.chat("start  | ok", "Maqsad")
         self.chat("start " + "🐈" * 501, "Maqsad")
         self.chat("start a\nstop", "qator")
