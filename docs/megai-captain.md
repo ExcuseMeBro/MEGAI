@@ -13,6 +13,34 @@ Repo ildizidan `t3/workflows/megai-captain.ts` faylini
 `~/.t3/workflows/` ichiga nusxalang. Yangilaganda faol runlar tugaguncha
 eski versiyani ham qoldiring. T3 avtomatik yuklaydi.
 
+## Pi chatidan boshqarish
+
+Mac’da `pi-config/agent/prompts/captain.md` faylini `~/.pi/agent/prompts/` ga
+o‘rnating. T3’da Pi tanlang. Eski sessiyada buyruq chiqmasa yangi Pi
+chatini oching (Pi terminalida `/reload`). Buyruq Pi shabloni orqali
+`~/PROJECTS/MEGAI/lib/captain_chat.py` ni chaqiradi. Chatga faqat o‘zingiz
+yozgan, maxfiy bo‘lmagan bir qator kiriting.
+
+```text
+/captain start Takror satrlarni olib tashla | Tartib saqlanadi | Unicode testi bor
+/captain status
+/captain pause
+/captain resume
+/captain save
+/captain dispatch ID worker T1=megai#123 T2=megai#124
+/captain stop ID
+```
+
+`start` faqat rejalaydi. `|` dan keyin mezon berilmasa, har vazifaning
+natijasi tekshirilishi talab qilinadi. Bir xil so‘rov avvalgi run’ni
+qaytaradi, hatto u tugagan bo‘lsa ham. `status` orqali reja va joriy
+savolni ko‘ring. `pause` va `resume` faqat savoldagi tanlov bo‘lsa ishlaydi;
+`save` reja uchun. `stop` run’ni bekor qiladi, oldingi pushni qaytarmaydi.
+ID berilmasa yagona faol Captain run tanlanadi (barcha Mac chatlari
+bo‘yicha); bir nechtasida to‘liq ID yozing. `dispatch` uchun saqlangan
+reja IDsi, `mac` yoki `worker` va har vazifaga alohida mavjud todo kartasi
+shart. Ijro va dev’ga yuborish tasdiqlari faqat T3 → Workflows’da.
+
 ## Ishlatish
 
 ```sh
