@@ -12,7 +12,10 @@ HELP = """/captain start <maqsad> [| mezon | mezon ...]
 /captain pause|resume|save|stop [ID]
 /captain dispatch ID mac|worker T1=megai#1 T2=megai#2 ...
 Start faqat reja tuzadi. Pause va resume savol chiqqanda ishlaydi.
-Bir nechta faol ish bo‘lsa ID shart. Ijro va dev tasdig‘i: T3 → Workflows."""
+/captain details ID KOD [sahifa]
+/captain approve ID KOD — kartalar bo‘yicha ijro
+/captain deliver ID KOD — Mac’da test va o‘tsa origin/dev’ga push
+Tasdiq uchun /captain status bergan aniq buyruqni yuboring."""
 
 
 def t3(*args):
@@ -36,6 +39,76 @@ def inspect(rid):
     return run
 
 
+def gate(run, question):
+    """Only an exact live dispatch question can supply a confirmation."""
+    if (run["workflow"] != DISPATCH or run["version"] != 1 or run["status"] != "waiting"
+            or not question or question["runId"] != run["runId"] or question["kind"] != "dispatch"):
+        return None
+    req, name = question["request"], question["name"]
+    if re.fullmatch(r"approve-[1-9][0-9]*", name):
+        action = "approve"
+    elif re.fullmatch(r"task-[1-9][0-9]*-factory-[1-9][0-9]*", name):
+        action = "deliver"
+    else:
+        return None
+    if req["kind"] != "dispatch" or req["choices"] != [action, "pause", "cancel"]:
+        return None
+    data = req["data"]
+    if data["host"] not in ("mac", "worker") or data["provider"] != "pi/default":
+        return None
+    if action == "approve":
+        cards = {item["task"]["id"]: item["approval"]["card"] for item in data["items"]}
+        if not cards or len(cards) != len(data["items"]):
+            return None
+        info = dict(cards=cards, planId=data["plan"], goal=data["goal"])
+    else:
+        sha, verdict = data["sha"], data["verdict"]
+        if (not re.fullmatch("[a-f0-9]{40}", sha) or verdict["sha"] != sha
+                or verdict["passed"] is not True or not verdict["evidence"].strip() or not data["diff"]):
+            return None
+        info = dict(card=data["card"], sha=sha, base=data["base"], target="origin/dev",
+                    evidence=verdict["evidence"][:1000])
+    # A binding, not a password: T3 access remains the trust boundary. Include
+    # the complete snapshot and ask name so pause/resume invalidates old text.
+    body = json.dumps([run["runId"], name, question["askedAt"], req], sort_keys=True)
+    code = hashlib.sha256(body.encode()).hexdigest()[:16]
+    key = f'{run["runId"]} {code}'
+    return dict(info, host=data["host"], confirm=f"/captain {action} {key}",
+                details=f"/captain details {key}")
+
+
+def decision(verb, args):
+    if len(args) != 2 and not (verb == "details" and len(args) == 3):
+        raise ValueError(HELP)
+    rid, code, *page = args
+    run = inspect(rid)
+    q = current(rid)
+    info = gate(run, q)
+    if not info or info["details"] != f"/captain details {rid} {code}":
+        raise ValueError("Tasdiq mos emas yoki eskirgan. /captain status orqali tekshiring.")
+    if verb == "details":
+        data = q["request"]["data"]
+        content = data["diff"] if "sha" in info else json.dumps(
+            {k: data[k] for k in ("goal", "acceptance", "items")}, ensure_ascii=False, indent=2)
+        pages = (len(content) + 3999) // 4000
+        if page and (not re.fullmatch("[1-9][0-9]{0,3}", page[0]) or int(page[0]) > pages):
+            raise ValueError(f"Sahifa: 1–{pages}")
+        n = int(page[0]) if page else 1
+        return dict(runId=rid, page=n, pages=pages, pageText=content[(n-1)*4000:n*4000],
+                    nextPage=f'{info["details"]} {n+1}' if n < pages else None)
+    if info["confirm"] != f"/captain {verb} {rid} {code}":
+        raise ValueError("Amal mos emas. /captain status orqali tekshiring.")
+    # Target the exact wait, never a channel or a future task. Retries share a signal ID.
+    t3("signal", json.dumps(dict(choice=verb)), "--run", rid, "--wait", q["name"],
+       "--id", f"captain-{rid}-{code}")
+    return dict(runId=rid, sent=verb, checkpoint=q["name"], **{k: info[k] for k in ("card", "sha") if k in info})
+
+
+def current(rid):
+    questions = [q for q in t3("questions", "--json") if q["runId"] == rid]
+    return questions[0] if len(questions) == 1 else None
+
+
 def report(run, question=None):
     out = summary(run)
     if question:
@@ -45,8 +118,7 @@ def report(run, question=None):
             out["hold"] = True
         if run["workflow"] == PLAN and "save" in request["choices"]:
             out["plan"] = request["data"]
-        if run["workflow"] == DISPATCH:
-            out["approval"] = "T3 → Workflows"
+        out.update(gate(run, question) or {})
     if run["status"] == "completed":
         out["plan" if run["workflow"] == PLAN else "delivered"] = run["result"]
     return out
@@ -98,6 +170,8 @@ def command(line):
         return plan(tail)
     if verb == "dispatch":
         return dispatch(args)
+    if verb in ("approve", "deliver", "details"):
+        return decision(verb, args)
     if verb not in ("status", "pause", "resume", "save", "stop") or len(args) > 1:
         raise ValueError(HELP)
     if args:
@@ -118,8 +192,7 @@ def command(line):
             raise ValueError("Ish allaqachon yakunlangan.")
         t3("cancel", rid)
         return report(inspect(rid))
-    questions = [q for q in t3("questions", "--json") if q["runId"] == rid]
-    question = questions[0] if len(questions) == 1 else None
+    question = current(rid)
     if verb == "status":
         return report(run, question)
     if (not question or verb not in question["request"]["choices"]

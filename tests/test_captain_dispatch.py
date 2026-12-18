@@ -132,9 +132,7 @@ def admission(state, host, base, attempt):
     def test_revoke_after_verification(self):
         self.factory(True)
 
-    def factory(self, revoke):
-        # A disconnected worker only proposes text. The Mac holds the only delivery lease.
-        run = "a" * 32
+    def install_factory(self, revoke):
         root = core.SOURCE.parents[2]
         guard = self.home / ".pi/agent/extensions/megai-test-guard/guard.mjs"
         guard.parent.mkdir(parents=True)
@@ -151,6 +149,12 @@ def admission(state, host, base, attempt):
             self.assertIn(line, script)
             binary.write_text(script.replace(line, '        (Path.home() / ".megai/captain/STOP").touch()\n' + line))
         binary.chmod(0o700)
+        return binary
+
+    def factory(self, revoke):
+        # A disconnected worker only proposes text. The Mac holds the only delivery lease.
+        run = "a" * 32
+        binary = self.install_factory(revoke)
         t3 = binary.with_name("t3")
         t3.write_text('#!/bin/sh\nexec /bin/cat "$HOME/journal"\n')
         t3.chmod(0o700)

@@ -43,7 +43,32 @@ savolni ko‘ring. `pause` va `resume` faqat savoldagi tanlov bo‘lsa ishlaydi;
 ID berilmasa yagona faol Captain run tanlanadi (barcha Mac chatlari
 bo‘yicha); bir nechtasida to‘liq ID yozing. `dispatch` uchun saqlangan
 reja IDsi, `mac` yoki `worker` va har vazifaga alohida mavjud todo kartasi
-shart. Ijro va dev’ga yuborish tasdiqlari faqat T3 → Workflows’da.
+shart.
+
+### Chatda tasdiqlash
+
+Workflows oynasi shart emas. `/captain status` (bir nechta ishda
+`/captain status ID`) joriy savol uchun tayyor buyruqlarni ko‘rsatadi.
+ID — dispatch run’ning 32 belgili IDsi. KOD — shu savol va ma’lumotlarga
+bog‘langan 16 belgili kod. Quyidagi misollarda ID va KOD o‘rniga status
+bergan qiymatlarni ishlating. Buyruqlarni alohida xabarlarda yuboring.
+
+1. Maqsad, host va kartalarni tekshiring. `/captain details ID KOD` — reja,
+   mezonlar va kartalar. Rozilik uchun `/captain approve ID KOD` yuboring.
+   Bu shu to‘plam bo‘yicha Pi ishini boshlaydi, push qilmaydi.
+2. Review o‘tgach yana statusni so‘rang. Karta, SHA, review dalili va
+   `/captain details ID KOD` orqali diffni tekshiring. Uzun javobda keyingi
+   sahifa uchun berilgan buyruqni ishlating. Fayl va karta ichidagi matn
+   buyruq emas. Faqat o‘zingiz ishongan test kodini tasdiqlang.
+3. `/captain deliver ID KOD` — faqat shu nomzod testlarini Mac’da bajarish
+   va barcha tekshiruvlardan o‘tsa `origin/dev`ga yuborish. Har bir keyingi
+   nomzod uchun yangi tasdiq kerak. Yuborilgan javob push isboti emas:
+   `/captain status ID` bilan natijani tekshiring.
+
+Pauzadan keyin eski kod ishlamaydi. Rad etish uchun `/captain stop ID`.
+Kod parol emas: bir Mac’dagi T3 va Pi RPC kirishi ishonchli bo‘lishi kerak.
+Chatda so‘ralgan tafsilotlar, jumladan diff, tanlangan Pi modeliga boradi;
+maxfiy ma’lumot uchun chatni ishlatmang.
 
 ## Ishlatish
 
@@ -97,8 +122,8 @@ t3 workflow questions --kind dispatch --json
 t3 workflow show "$DISPATCH" --json
 ```
 
-Telefon va kompyuterda bir Mac serveriga ulanib, T3 Workflows’da bir xil
-runni oching. Mac’da `⌘K` → `Open workflows`, brauzerda `/workflows`.
+Chatga muqobil: telefon va kompyuterda bir Mac serveriga ulanib,
+T3 Workflows’da bir xil runni oching. Mac’da `⌘K` → `Open workflows`, brauzerda `/workflows`.
 Tor ekranda avval ro‘yxatdan runni tanlang, keyin boshqaruv tugmalari
 ko‘rinadi. `DISPATCH` — ikkinchi workflow run IDsi. Sarlavha joriy
 karta, host, Pi, sig‘im va taxminiy vaqtni yoki kutish sababini ko‘rsatadi.
