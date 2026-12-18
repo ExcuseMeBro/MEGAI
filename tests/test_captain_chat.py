@@ -99,6 +99,20 @@ class Chat(unittest.TestCase):
             self.assertEqual(self.chat("status")["recent"], [])
             self.assertEqual(self.cli("questions", "--json")[0]["runId"], rid)
 
+    def test_pi_menu(self):
+        agent = self.home / ".pi/agent"
+        (agent / "prompts").mkdir(parents=True, exist_ok=True)
+        (agent / "prompts/captain.md").write_text(PROMPT)
+        prompts = json.loads((ROOT / "pi-config/agent/settings.json").read_text())["prompts"]
+        (agent / "settings.json").write_text(json.dumps({"prompts": prompts}))
+        result = subprocess.run(["pi", "--offline", "--no-session", "-ne", "-ns", "--no-mcp", "--mode", "rpc"],
+                                input='{"type":"get_commands"}\n', cwd=self.home, text=True,
+                                env=dict(self.env, PI_CODING_AGENT_DIR=str(agent)), capture_output=True,
+                                timeout=20, check=True)
+        commands = next(e["data"]["commands"] for e in map(json.loads, result.stdout.splitlines())
+                        if e.get("command") == "get_commands")
+        self.assertIn("captain", [c["name"] for c in commands if c["source"] == "prompt"])
+
     def test_pi_input(self):
         observer = self.home / "capture.ts"
         observer.write_text(OBSERVER)
