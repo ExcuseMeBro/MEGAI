@@ -1,0 +1,344 @@
+"""Read-only Captain capacity and duration policy. No state, daemons or config writes."""
+import json
+import os
+import re
+import stat
+import subprocess
+from pathlib import Path
+
+GiB = 1024 ** 3
+MIN_WINDOW, MAX_WINDOW = 15, 4 * 3600
+RESOURCE_BIN = Path.home() / ".local/bin/megai-task-resources"
+WORKER_BIN = Path.home() / ".local/bin/worker"
+_KINDS = {
+    "plan": (30, 120), "review": (60, 300), "docs": (45, 240),
+    "code": (120, 600), "test": (90, 600), "tests": (90, 600),
+    "build": (60, 600), "check": (30, 180), "default": (60, 360),
+}
+
+
+def _run(cmd, timeout=8):
+    try:
+        return subprocess.run(cmd, capture_output=True, text=True, errors="replace",
+                              timeout=timeout, check=False, stdin=subprocess.DEVNULL)
+    except (OSError, subprocess.SubprocessError):
+        return None
+
+
+def _nonneg(value):
+    try:
+        return max(0, int(value))
+    except (TypeError, ValueError):
+        return 0
+
+
+def _zero(host, reason, **extra):
+    return {"capacity": 0, "host": host, "reason": reason, **extra}
+
+
+def _json_file(path, limit=1_000_000):
+    try:
+        info = path.lstat()
+        if not stat.S_ISREG(info.st_mode) or info.st_size > limit:
+            return None
+        return json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+
+
+def _stopped():
+    if os.environ.get("MEGAI_CAPTAIN_STOP", "").strip().lower() in {"1", "true", "yes", "on"}:
+        return True
+    path = Path(os.environ.get("MEGAI_CAPTAIN_STOP_FILE",
+                               Path.home() / ".config/megai/captain.stop"))
+    return os.path.lexists(path)
+
+
+def _fleet_mode():
+    path = Path(os.environ.get("FLEET_MODE_FILE", Path.home() / ".config/fleet/mode"))
+    try:
+        info = path.lstat()
+        if not stat.S_ISREG(info.st_mode) or info.st_size > 16:
+            return "mac"
+        text = path.read_text(encoding="utf-8")
+    except (OSError, ValueError):
+        return "mac"
+    text = text[:-1] if text.endswith("\n") else text
+    return text if text in {"mac", "mac+worker", "auto"} else "mac"
+
+
+def _provider_ready():
+    agent = Path(os.environ.get("PI_CODING_AGENT_DIR", Path.home() / ".pi/agent"))
+    settings = _json_file(agent / "settings.json")
+    if not isinstance(settings, dict):
+        return False
+    provider, model = settings.get("defaultProvider"), settings.get("defaultModel")
+    if not isinstance(provider, str) or not provider.strip():
+        return False
+    if model is not None and not isinstance(model, str):
+        return False
+    provider = provider.strip()
+    model = model.strip() if isinstance(model, str) and model.strip() else None
+    enabled = settings.get("enabledModels")
+    if isinstance(enabled, list) and enabled and model:
+        if f"{provider}/{model}" not in enabled and model not in enabled:
+            return False
+    t3 = _json_file(Path(os.environ.get("T3CODE_HOME", Path.home() / ".t3"))
+                    / "userdata/settings.json")
+    if not isinstance(t3, dict):
+        return False
+    instance = t3.get("providerInstances", {}).get("pi", {})
+    if instance.get("driver") != "pi" or instance.get("enabled") is not True:
+        return False
+    cmd = ["pi", "auth", "check", "--provider", provider, "--no-refresh"]
+    if model:
+        cmd += ["--model", model]
+    cmd.append("--json")
+    result = _run(cmd, timeout=8)
+    if result is None or result.returncode != 0:
+        return False
+    try:
+        payload = json.loads(result.stdout)
+    except ValueError:
+        return False
+    return isinstance(payload, dict) and payload.get("status") == "ready"
+
+
+def _size(text):
+    match = re.fullmatch(r"([0-9]+(?:\.[0-9]+)?)([KMGTP]?)(?:i?B?)", text.strip())
+    if not match:
+        return None
+    power = {"": 0, "K": 1, "M": 2, "G": 3, "T": 4, "P": 5}[match.group(2)]
+    return int(float(match.group(1)) * (1024 ** power))
+
+
+def _mac_active():
+    result = _run(["ps", "-axo", "pid=,ppid=,command="], timeout=4)
+    if result is None or result.returncode != 0:
+        return None
+    rows = {}
+    for line in result.stdout.splitlines():
+        fields = line.split(None, 2)
+        if len(fields) != 3 or not fields[0].isdigit() or not fields[1].isdigit():
+            continue
+        parts = fields[2].split()
+        hit = any(i + 1 < len(parts)
+                  and os.path.basename(parts[i]) == "megai-task-resources"
+                  and parts[i + 1] == "slot" for i in (0, 1))
+        if hit:
+            rows[int(fields[0])] = int(fields[1])
+    return sum(1 for parent in rows.values() if parent not in rows)
+
+
+def _mac_facts():
+    try:
+        load = float(os.getloadavg()[0])
+    except (OSError, ValueError):
+        return None
+    cpus = os.cpu_count() or 0
+    if cpus <= 0 or load < 0:
+        return None
+    result = _run([str(RESOURCE_BIN), "capacity"], timeout=5)
+    if result is None or result.returncode != 0:
+        return None
+    capacity = result.stdout.strip()
+    if not re.fullmatch(r"[0-6]", capacity):
+        return None
+    active = _mac_active()
+    if active is None:
+        return None
+    return {"base": int(capacity), "cpus": cpus, "load": load, "active": active}
+
+
+def _worker_facts():
+    result = _run([str(WORKER_BIN), "status"], timeout=8)
+    if result is None or result.returncode != 0:
+        return None
+    text = result.stdout
+    if not re.search(r"(?m)^fleet:[ \t]*(?:mac\+worker|mac|auto)[ \t]*$", text):
+        return None
+    head = re.search(r"(?m)^host:\s*\S+\s+cpus:\s*([1-9][0-9]{0,3})\s+load:\s*"
+                     r"([0-9]+(?:\.[0-9]+)?)\b", text)
+    mem = re.search(r"(?m)^Mem:[ \t]+(\S+)[ \t]+(\S+)[ \t]+(\S+)[ \t]+(\S+)"
+                    r"[ \t]+(\S+)[ \t]+(\S+)[ \t]*$", text)
+    jobs = re.search(r"(?ms)^jobs:[ \t]*\n(.*?)^job dirs:[ \t]*[0-9]+[ \t]*$", text)
+    if not (head and mem and jobs):
+        return None
+    rows = [line.strip() for line in jobs.group(1).splitlines() if line.strip()]
+    if any(row.startswith("(") for row in rows):
+        return None
+    total, available = _size(mem.group(1)), _size(mem.group(6))
+    if total is None or available is None or total <= 0 or not 0 <= available <= total:
+        return None
+    cpus, load = int(head.group(1)), float(head.group(2))
+    if load < 0:
+        return None
+    return {"cpus": cpus, "load": load, "total": total,
+            "available": available, "active": len(rows)}
+
+
+def snapshot(host):
+    if host not in ("mac", "worker"):
+        return _zero(host, "invalid-host")
+    if _stopped():
+        return _zero(host, "emergency-stop")
+    try:
+        ready = _provider_ready()
+    except Exception:
+        ready = False
+    if not ready:
+        return _zero(host, "provider-unavailable")
+    try:
+        mode = _fleet_mode()
+    except Exception:
+        mode = None
+    if mode not in ("mac", "mac+worker", "auto"):
+        return _zero(host, "unknown-fleet-mode")
+    try:
+        if host == "worker":
+            if mode == "mac":
+                return _zero(host, "fleet-mac", fleet=mode)
+            facts = _worker_facts()
+        else:
+            facts = _mac_facts()
+    except Exception:
+        facts = None
+    if not isinstance(facts, dict):
+        return _zero(host, f"{host}-unknown", fleet=mode)
+    try:
+        cpus, load, active = int(facts["cpus"]), float(facts["load"]), int(facts["active"])
+    except (KeyError, TypeError, ValueError):
+        return _zero(host, f"{host}-unknown", fleet=mode)
+    if cpus <= 0 or load < 0 or active < 0:
+        return _zero(host, f"{host}-unknown", fleet=mode)
+    ratio = load / cpus
+    if host == "worker":
+        try:
+            total, available = int(facts["total"]), int(facts["available"])
+        except (KeyError, TypeError, ValueError):
+            return _zero(host, "worker-unknown", fleet=mode)
+        if total <= 0 or not 0 <= available <= total:
+            return _zero(host, "worker-unknown", fleet=mode)
+        if ratio >= 1.0:
+            return _zero(host, "worker-high-cpu-load", fleet=mode, load_ratio=round(ratio, 3))
+        slots = min(6, max(0, int((cpus - load) * 2)), available // (3 * GiB))
+        if slots <= 0:
+            return _zero(host, "worker-memory-budget-zero", fleet=mode, available=available)
+        free = max(0, slots - active)
+        return {"capacity": free, "host": host, "reason": "ok" if free else "worker-busy",
+                "fleet": mode, "slots": slots, "active": active,
+                "load_ratio": round(ratio, 3), "mem_available": available}
+    try:
+        base = int(facts["base"])
+    except (KeyError, TypeError, ValueError):
+        return _zero(host, "mac-unknown", fleet=mode)
+    if not 0 <= base <= 6:
+        return _zero(host, "mac-unknown", fleet=mode)
+    if base == 0:
+        return _zero(host, "mac-memory-budget-zero", fleet=mode)
+    try:
+        threshold = float(os.environ.get("FLEET_MAC_UP_TO", "1.0"))
+        if not 0 < threshold <= 4:
+            threshold = 1.0
+    except ValueError:
+        threshold = 1.0
+    if ratio >= threshold:
+        return _zero(host, "mac-high-cpu-load", fleet=mode, load_ratio=round(ratio, 3))
+    slots = min(base, max(0, int((cpus * threshold - load) * 2)))
+    if slots <= 0:
+        return _zero(host, "mac-cpu-budget-zero", fleet=mode, load_ratio=round(ratio, 3))
+    free = max(0, slots - active)
+    return {"capacity": free, "host": host, "reason": "ok" if free else "mac-busy",
+            "fleet": mode, "slots": slots, "active": active,
+            "load_ratio": round(ratio, 3), "base_capacity": base}
+
+
+def window(kind, size, history, elapsed=0, idle=0):
+    lo, hi = _KINDS.get(str(kind).strip().lower(), _KINDS["default"])
+    scale = 1 + min(_nonneg(size), 8000) / 8000
+    lo = max(MIN_WINDOW, round(lo * scale))
+    hi = max(lo, round(hi * scale))
+    samples = sorted([s for s in (history if isinstance(history, list) else [])
+                      if isinstance(s, int) and not isinstance(s, bool)
+                      and 0 < s <= MAX_WINDOW][-10:])
+    if samples:
+        lo = max(lo, min(round(samples[len(samples) // 2] / 2), hi))
+        hi = max(hi, min(MAX_WINDOW, round(samples[-1] * 1.25)))
+    elapsed = _nonneg(elapsed)
+    idle = min(_nonneg(idle), elapsed)
+    if elapsed:
+        factor = 1.25 - idle / elapsed
+        hi = round(hi * factor)
+        if factor < 1:
+            lo = round(lo * max(0.5, factor))
+    hi = max(MIN_WINDOW, min(MAX_WINDOW, int(hi)))
+    lo = max(MIN_WINDOW, min(hi, int(lo)))
+    return {"min": lo, "max": hi}
+
+
+def checkpoints(state):
+    for path in sorted(state.glob("*.json"), key=lambda f: f.stat().st_mtime):
+        data = _json_file(path)
+        if not isinstance(data, dict):
+            raise RuntimeError("unreadable checkpoint")
+        yield data
+
+
+def estimate(state, item, elapsed=0, idle=0, review=False):
+    text = item["title"] + " " + item["description"] + " " + item["task"]["check"]
+    kind = "review" if review else ("docs" if "docs" in text.lower() else
+                                    "test" if "test" in item["title"].lower() else "code")
+    history = [int(s["duration"]) for s in checkpoints(state)
+               if "duration" in s and s["job"]["window"]["kind"] == kind]
+    return dict(window(kind, len(text), history, elapsed, idle), kind=kind)
+
+
+def _worker_project(base):
+    # The linked host needs a pre-provisioned checkout. Never upload source or credentials.
+    if not re.fullmatch("[0-9a-f]{40}", base):
+        return None
+    links = _run(["t3", "environment", "list", "--json"])
+    if not links or links.returncode:
+        return None
+    matches = [e for e in json.loads(links.stdout) if e["label"] == "bro" and e["status"] == "reachable"
+               and e["environmentId"] == "496fd30b-3cd1-4dfc-901a-b29965174bad"]
+    if len(matches) != 1:
+        return None
+    result = _run([str(WORKER_BIN), "exec", "--", "sh", "-c",
+                   'cd "$HOME/PROJECTS/MEGAI" && git cat-file -e ' + base + '^{commit} && '
+                   'pi auth check --no-refresh --json >/dev/null && pwd'])
+    if not result or result.returncode or result.stdout.strip() != "/home/bro/PROJECTS/MEGAI":
+        return None
+    return dict(environment=matches[0]["environmentId"], project=result.stdout.strip())
+
+
+def admission(state, host, base, attempt):
+    info = snapshot(host)
+    if (state / "STOP").exists():
+        info = _zero(host, "emergency-stop")
+    if info["capacity"]:
+        used = sum(1 for s in checkpoints(state) if s["phase"] in ("writer", "review")
+                   and (s["job"]["host"] if s["phase"] == "writer" else "mac") == host)
+        info["capacity"] = max(0, info["capacity"] - used)
+        info["reserved"] = used
+        if not info["capacity"]:
+            info["reason"] = "captain-busy"
+        elif host == "worker":
+            try:
+                project = _worker_project(base)
+            except (KeyError, TypeError, ValueError):
+                project = None
+            if not project:
+                info = _zero(host, "worker-project-or-pi-unavailable")
+            else:
+                info.update(project)
+        else:
+            info.update(project=str(Path.home() / "PROJECTS/MEGAI"))
+    if not info["capacity"] and info["reason"] != "emergency-stop":
+        info["delay"] = backoff(attempt)
+    return info
+
+
+def backoff(attempt):
+    attempt = max(1, min(10, _nonneg(attempt)))
+    return min(300, 10 * 2 ** (attempt - 1))

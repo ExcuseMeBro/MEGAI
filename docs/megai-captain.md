@@ -1,8 +1,9 @@
-# MEGAI Captain · 1-bosqich
+# MEGAI Captain
 
 Captain bitta maqsaddan tekshiriladigan vazifalar rejasini tuzadi.
 `ready` — boshqa vazifaga bog‘lanmagan IDlar, ijro ruxsati emas.
-Captain Brokan kartasi yaratmaydi va rejadagi ishlarni boshlamaydi.
+Birinchi workflow Brokan kartasi yaratmaydi va rejadagi ishlarni boshlamaydi.
+Ijro uchun quyidagi alohida `megai-dispatch` tasdig‘i kerak.
 
 ## Mac’da ulash
 
@@ -48,3 +49,67 @@ Noto‘g‘ri reja `stopped` bo‘ladi, yangi kalit bilan qayta boshlang.
 
 Test: `python3 -B tests/megai_captain.py`. Alohida T3 home va vaqtinchalik
 loopback server ishlatiladi; model o‘rnida oldindan belgilangan javob.
+
+## 2–6-bosqich: tasdiqlangan rejani bajarish
+
+Mac’dagi yangilangan `dev` checkout va Brokan v16 (rollback journal)
+kerak. `t3/workflows/megai-dispatch.ts` faylini ham `~/.t3/workflows/`
+ichiga nusxalang. `plan` — yuqorida saqlangan v3 rejaning run IDsi.
+Har bir vazifaga bittadan boshqa-boshqa, ishga tayyor `megai` todo
+kartasini moslang. Quyidagi IDlar misol, haqiqiy kartalarga almashtiring:
+
+```sh
+t3 workflow start megai-dispatch --key demo-ijro-1 --json \
+  --input '{"plan":"0123456789abcdef0123456789abcdef","host":"mac","cards":{"T1":"megai#101","T2":"megai#102"}}'
+t3 workflow questions --kind dispatch --json
+t3 workflow show "$DISPATCH" --json
+```
+
+Telefon va kompyuterda bir Mac serveriga ulanib, T3 Workflows’da bir xil
+runni oching. `DISPATCH` — ikkinchi workflow run IDsi. Sarlavha joriy
+karta, host, Pi, sig‘im va taxminiy vaqtni yoki kutish sababini ko‘rsatadi.
+`dashboard` qadamida maqsad va navbat, savollarda qaror tafsilotlari bor.
+CLI uchun yuqoridagi `signal` namunasida joriy savol nomini ishlating.
+
+1. `approve` — reja, karta matnlari, bog‘liqliklar va hostni tekshirib,
+   Pi default’ga yuborishga rozilik. Ishonchsiz yoki maxfiy matn yubormang.
+   Faqat shu kartalar olinadi. Inson uchun ajratilgan, o‘zgargan yoki
+   bloklangan karta olinmaydi. Bog‘liqlik `review` yoki `done` bo‘lishi kerak.
+   Ustuvorlik va doska tartibi hisobga olinadi.
+2. Bitta run kartalarni ketma-ket oladi. Mustaqil runlar umumiy sig‘imni
+   bo‘lishadi. CPU, RAM, band joy va Pi tekshiriladi; vaqt bahosi vazifa,
+   tarix va qadamlar orasidagi kutishga bog‘liq. Yuqori chegara — timeout,
+   pastki chegara — taxmin, sun’iy kutish emas. Pi yoki resurs yo‘q bo‘lsa
+   navbat 10–300 soniyada qayta tekshiriladi. Boshqa provider tanlanmaydi.
+3. Writer alohida worktree’da diff taklif qiladi. `worker` ixtiyoriy:
+   bog‘langan `bro`, Pi default va aynan shu commit bor
+   `/home/bro/PROJECTS/MEGAI` avvaldan tayyor bo‘lishi kerak.
+   Workerga checkout ko‘chirilmaydi; u faqat taklif qaytaradi. Faqat Mac
+   diffni qo‘llaydi. Hozir faqat bir qatlamli `lib/*.py`, `tests/*.py` va
+   `docs/*.md` oddiy fayllarini qo‘shish yoki tahrirlash mumkin, ≤80 000 bayt.
+   Regressiya uchun `unittest` shart. Boshqa ishlarni qo‘lda bajaring.
+4. Alohida Pi sessiyasi vazifa, SHA va diffni tekshiradi. Writer yoki
+   reviewer uchun yozish va push ruxsatini bermang. `deliver` — ko‘rsatilgan
+   diffni, jumladan testlarni Mac’da bajarish va muvaffaqiyatli bo‘lsa
+   `origin/dev`ga yuborishga ruxsat. Bu sandbox emas. O‘zgargan testlar,
+   mustaqil review, Factory qulfi ichida Captain suite, SHA va lease
+   tekshiriladi. Dev’da SHA tasdiqlangach karta `review`ga o‘tadi.
+   `main` va `done` avtomatik emas.
+
+## To‘xtatish va tiklash
+
+Savollarda `pause` → `resume`, `cancel` yoki navbatda `retry`.
+Favqulodda holatda `mkdir -p ~/.config/megai && touch ~/.config/megai/captain.stop`
+yangi ishni va keyingi nazorat nuqtasini to‘sadi. Boshlangan pushni ortga
+qaytarmaydi. Sabab bartaraf etilgach o‘zingiz yaratgan belgini olib tashlang.
+T3 jurnalini va `~/.megai/captain/<run>-<tartib>.json`ni saqlang; unda
+xususiy ma’lumotlar bor, ulashmang. Bekor qilingan ish `doing`da izoh
+bilan qoladi. Avval T3 qadami, worktree va `origin/dev`dagi SHAni tekshiring.
+`staging` yoki `delivering`da uzilgan ish, eskirgan lease yoki o‘zgargan baza
+avtomatik takrorlanmaydi. Server qayta boshlanganida o‘sha runni oching;
+yangi run ochishdan oldin eski ishni bekor qilib natijani solishtiring.
+Faqat yetkazilmagan va qayta bajarish xavfsiz kartani `todo`ga qaytaring.
+
+Sinov: `python3 -B -m unittest discover -s tests -p '*captain*.py'`.
+T3, vaqtinchalik SQLite va Git remote haqiqiy; agentlar va worker sinov
+javoblaridan foydalanadi. Telefon ekrani va jonli worker alohida tekshiriladi.

@@ -1,0 +1,102 @@
+import os
+import sys
+import unittest
+from pathlib import Path
+from tempfile import TemporaryDirectory
+from unittest.mock import patch
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT / "lib"))
+import captain_resources as res
+
+
+class ResourcesTest(unittest.TestCase):
+    def setUp(self):
+        tmp = TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.stop = Path(tmp.name) / "stop"
+        env = patch.dict(os.environ, {
+            "MEGAI_CAPTAIN_STOP": "", "MEGAI_CAPTAIN_STOP_FILE": str(self.stop),
+            "FLEET_MAC_UP_TO": "1.0"}, clear=False)
+        env.start()
+        self.addCleanup(env.stop)
+        for name, value in (("_provider_ready", True), ("_fleet_mode", "auto")):
+            p = patch.object(res, name, return_value=value)
+            p.start()
+            self.addCleanup(p.stop)
+
+    def mac(self, **kw):
+        facts = {"base": 3, "cpus": 16, "load": 2.0, "active": 0, **kw}
+        with patch.object(res, "_mac_facts", return_value=facts):
+            return res.snapshot("mac")
+
+    def worker(self, **kw):
+        facts = {"cpus": 20, "load": 2.0, "total": 31 * res.GiB,
+                 "available": 16 * res.GiB, "active": 0, **kw}
+        with patch.object(res, "_worker_facts", return_value=facts):
+            return res.snapshot("worker")
+
+    def test_load_and_usage_reduce_concurrency(self):
+        self.assertEqual(self.mac(load=4.0)["capacity"], 3)
+        busy = self.mac(load=15.5)
+        self.assertEqual((busy["capacity"], busy["slots"]), (1, 1))
+        full = self.mac(load=16.0)
+        self.assertEqual((full["capacity"], full["reason"]), (0, "mac-high-cpu-load"))
+        self.assertEqual(self.mac(active=2)["capacity"], 1)
+        self.assertEqual((self.worker()["capacity"], self.worker()["slots"]), (5, 5))
+        self.assertEqual(self.worker(load=19.5)["capacity"], 1)
+        slow = self.worker(active=5)
+        self.assertEqual((slow["capacity"], slow["reason"]), (0, "worker-busy"))
+        self.assertEqual(self.worker(available=2 * res.GiB)["capacity"], 0)
+
+    def test_unknown_goes_zero_and_recovers(self):
+        with patch.object(res, "_mac_facts", return_value=None):
+            snap = res.snapshot("mac")
+        self.assertEqual((snap["capacity"], snap["reason"]), (0, "mac-unknown"))
+        self.assertEqual(self.mac()["capacity"], 3)
+        with patch.object(res, "_worker_facts", return_value=None):
+            snap = res.snapshot("worker")
+        self.assertEqual((snap["capacity"], snap["reason"]), (0, "worker-unknown"))
+        self.assertGreater(self.worker()["capacity"], 0)
+        self.assertEqual(res.snapshot("other")["capacity"], 0)
+
+    def test_provider_fleet_and_emergency_stop(self):
+        with patch.object(res, "_provider_ready", return_value=False):
+            self.assertEqual(res.snapshot("mac")["reason"], "provider-unavailable")
+        with patch.object(res, "_fleet_mode", return_value="mac"):
+            self.assertEqual(res.snapshot("worker")["reason"], "fleet-mac")
+        self.stop.write_text("stop")
+        self.assertEqual(res.snapshot("mac")["reason"], "emergency-stop")
+        self.stop.unlink()
+        with patch.dict(os.environ, {"MEGAI_CAPTAIN_STOP": "1"}):
+            self.assertEqual(self.worker()["reason"], "emergency-stop")
+        self.assertEqual(self.mac()["capacity"], 3)
+
+    def test_deadlines_follow_size_history_and_progress(self):
+        base = res.window("code", 0, [])
+        self.assertEqual(base, {"min": 120, "max": 600})
+        self.assertGreater(res.window("code", 8000, [])["max"], base["max"])
+        history = res.window("code", 0, [900, 1000])
+        self.assertGreaterEqual(history["min"], 500)
+        self.assertGreaterEqual(history["max"], 1250)
+        progress = res.window("code", 0, [], elapsed=300, idle=0)
+        stalled = res.window("code", 0, [], elapsed=300, idle=300)
+        self.assertGreater(progress["max"], base["max"])
+        self.assertLess(stalled["max"], base["max"])
+        self.assertLessEqual(stalled["min"], stalled["max"])
+        bounded = res.window("code", 10 ** 9, [10 ** 9], elapsed=10 ** 9, idle=0)
+        self.assertTrue(15 <= bounded["min"] <= bounded["max"] <= 14400)
+        self.assertGreater(res.window("unknown", -5, [-1], elapsed=-1, idle=-1)["max"], 0)
+
+    def test_backoff_is_bounded(self):
+        seq = [res.backoff(i) for i in range(1, 9)]
+        self.assertEqual(seq[:6], [10, 20, 40, 80, 160, 300])
+        self.assertEqual(seq, sorted(seq))
+        self.assertEqual(seq[-1], 300)
+        self.assertEqual(res.backoff(0), 10)
+        self.assertEqual(res.backoff(-3), 10)
+        self.assertEqual(res.backoff(10 ** 6), 300)
+
+
+if __name__ == "__main__":
+    unittest.main()
