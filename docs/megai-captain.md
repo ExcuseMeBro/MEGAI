@@ -66,7 +66,9 @@ t3 workflow show "$DISPATCH" --json
 ```
 
 Telefon va kompyuterda bir Mac serveriga ulanib, T3 Workflows’da bir xil
-runni oching. `DISPATCH` — ikkinchi workflow run IDsi. Sarlavha joriy
+runni oching. Mac’da `⌘K` → `Open workflows`, brauzerda `/workflows`.
+Tor ekranda avval ro‘yxatdan runni tanlang, keyin boshqaruv tugmalari
+ko‘rinadi. `DISPATCH` — ikkinchi workflow run IDsi. Sarlavha joriy
 karta, host, Pi, sig‘im va taxminiy vaqtni yoki kutish sababini ko‘rsatadi.
 `dashboard` qadamida maqsad va navbat, savollarda qaror tafsilotlari bor.
 CLI uchun yuqoridagi `signal` namunasida joriy savol nomini ishlating.
@@ -84,6 +86,9 @@ CLI uchun yuqoridagi `signal` namunasida joriy savol nomini ishlating.
 3. Writer alohida worktree’da diff taklif qiladi. `worker` ixtiyoriy:
    bog‘langan `bro`, Pi default va aynan shu commit bor
    `/home/bro/PROJECTS/MEGAI` avvaldan tayyor bo‘lishi kerak.
+   `worker-checkout-missing` — checkout yo‘q yoki yo‘l symlink,
+   `worker-base-unavailable` — Git ildizi yoki baza SHA mos emas.
+   Bunday paytda karta olinmaydi, navbat kutadi.
    Workerga checkout ko‘chirilmaydi; u faqat taklif qaytaradi. Faqat Mac
    diffni qo‘llaydi. Hozir faqat bir qatlamli `lib/*.py`, `tests/*.py` va
    `docs/*.md` oddiy fayllarini qo‘shish yoki tahrirlash mumkin, ≤80 000 bayt.

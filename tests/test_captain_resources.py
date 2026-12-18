@@ -1,4 +1,6 @@
+import json
 import os
+import subprocess
 import sys
 import unittest
 from pathlib import Path
@@ -99,6 +101,56 @@ class ResourcesTest(unittest.TestCase):
                 checkpoint.write_text('{"phase":"writer","job":{"host":"mac"},"lease":{"expires":'
                                       + str(expiry) + '}}')
                 self.assertEqual(res.admission(state, "mac", "", 1)["capacity"], remaining)
+
+    def test_worker_default_and_exact_checkout(self):
+        home = self.stop.parent.resolve()
+        project = home / "PROJECTS/MEGAI"
+        project.mkdir(parents=True)
+        def git(*args):
+            return subprocess.check_output(["git", *args], cwd=project, text=True).strip()
+        git("init", "-q")
+        git("-c", "user.name=fixture", "-c", "user.email=test@example.invalid",
+            "commit", "-qm", "base", "--allow-empty")
+        base = git("rev-parse", "HEAD")
+        for path, settings in [
+            (".pi/agent/settings.json", dict(defaultProvider="fixture", defaultModel="remote-model")),
+            (".t3/userdata/settings.json", dict(providerInstances=dict(pi=dict(enabled=True, driver="pi")))),
+        ]:
+            file = home / path
+            file.parent.mkdir(parents=True)
+            file.write_text(json.dumps(settings))
+
+        def executable(name, script):
+            file = home / name
+            file.write_text("#!/bin/sh\n" + script + "\n")
+            file.chmod(0o700)
+
+        link = "496fd30b-3cd1-4dfc-901a-b29965174bad"
+        executable("t3", """echo '[{"label":"bro","status":"reachable","environmentId":"%s"}]'""" % link)
+        executable("worker", """shift 2
+out=$("$@") || { code=$?; echo "$out"; exit "$code"; }
+if [ "$out" = "$HOME/PROJECTS/MEGAI" ]; then echo /home/bro/PROJECTS/MEGAI; fi""")
+        executable("pi", """case " $* " in *" --provider fixture "*) ;; *) exit 2;; esac
+case " $* " in *" --model remote-model "*) ;; *) exit 2;; esac
+printf '{"status":"%s"}' "$READY" """)
+        env = dict(HOME=str(home), PATH=str(home) + ":" + os.environ["PATH"], READY="ready")
+        with patch.dict(os.environ, env, clear=True), patch.object(res, "WORKER_BIN", home / "worker"), \
+                patch.object(res, "_worker_facts", return_value=dict(cpus=8, load=1, total=16*res.GiB,
+                                                                    available=8*res.GiB, active=0)):
+            job = res.admission(home, "worker", base, 1)
+            self.assertGreater(job["capacity"], 0, job)
+            self.assertEqual((job["environment"], job["project"]), (link, "/home/bro/PROJECTS/MEGAI"))
+            wrong = res.admission(home, "worker", "f"*40, 1)
+            self.assertEqual((wrong["capacity"], wrong["reason"]), (0, "worker-base-unavailable"))
+            os.environ["READY"] = "unavailable"
+            self.assertEqual(res.admission(home, "worker", base, 1)["capacity"], 0)
+            os.environ["READY"] = "ready"
+            (home / ".pi/agent/settings.json").write_text(json.dumps(dict(
+                defaultProvider="fixture", defaultModel="remote-model", enabledModels=["other"])))
+            self.assertEqual(res.admission(home, "worker", base, 1)["capacity"], 0)
+            project.rename(home / "moved")
+            missing = res.admission(home, "worker", base, 1)
+            self.assertEqual((missing["capacity"], missing["reason"]), (0, "worker-checkout-missing"))
 
     def test_backoff_is_bounded(self):
         seq = [res.backoff(i) for i in range(1, 9)]

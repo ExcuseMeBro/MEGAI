@@ -296,6 +296,46 @@ def estimate(state, item, elapsed=0, idle=0, review=False):
     return dict(window(kind, len(text), history, elapsed, idle), kind=kind)
 
 
+# Keep the worker's configuration and auth result on that host. The only
+# successful response is the checked project path, never the Pi JSON.
+_WORKER_CHECK = """
+import json, os, subprocess, sys
+from pathlib import Path
+
+home = Path.home()
+project = home / "PROJECTS/MEGAI"
+if not project.is_dir() or project.resolve() != project:
+    print("worker-checkout-missing")
+    sys.exit(1)
+git = subprocess.run(["git", "rev-parse", "--show-toplevel", sys.argv[1] + "^{commit}"],
+                     cwd=project, capture_output=True, text=True)
+if git.returncode or git.stdout.splitlines() != [str(project), sys.argv[1]]:
+    print("worker-base-unavailable")
+    sys.exit(1)
+agent = Path(os.environ.get("PI_CODING_AGENT_DIR", home / ".pi/agent"))
+t3 = Path(os.environ.get("T3CODE_HOME", home / ".t3"))
+instance = json.loads((t3 / "userdata/settings.json").read_text())["providerInstances"]["pi"]
+settings = json.loads((agent / "settings.json").read_text())
+provider, model = settings["defaultProvider"], settings.get("defaultModel")
+if instance.get("driver") != "pi" or instance.get("enabled") is not True:
+    sys.exit(1)
+if not isinstance(provider, str) or not provider.strip() or (model is not None and not isinstance(model, str)):
+    sys.exit(1)
+provider, model = provider.strip(), (model or "").strip()
+enabled = settings.get("enabledModels")
+if enabled and model and (not isinstance(enabled, list) or
+                          (model not in enabled and f"{provider}/{model}" not in enabled)):
+    sys.exit(1)
+cmd = ["pi", "auth", "check", "--no-refresh", "--json", "--provider", provider]
+if model:
+    cmd.extend(["--model", model])
+result = subprocess.run(cmd, timeout=8, capture_output=True, text=True)
+if result.returncode or json.loads(result.stdout).get("status") != "ready":
+    sys.exit(1)
+print(project)
+"""
+
+
 def _worker_project(base):
     # The linked host needs a pre-provisioned checkout. Never upload source or credentials.
     if not re.fullmatch("[0-9a-f]{40}", base):
@@ -307,10 +347,13 @@ def _worker_project(base):
                and e["environmentId"] == "496fd30b-3cd1-4dfc-901a-b29965174bad"]
     if len(matches) != 1:
         return None
-    result = _run([str(WORKER_BIN), "exec", "--", "sh", "-c",
-                   'cd "$HOME/PROJECTS/MEGAI" && git cat-file -e ' + base + '^{commit} && '
-                   'pi auth check --no-refresh --json >/dev/null && pwd'])
-    if not result or result.returncode or result.stdout.strip() != "/home/bro/PROJECTS/MEGAI":
+    result = _run([str(WORKER_BIN), "exec", "--", "python3", "-I", "-c", _WORKER_CHECK, base],
+                  timeout=15)
+    if not result:
+        return None
+    if result.stdout.strip() in ("worker-checkout-missing", "worker-base-unavailable"):
+        return _zero("worker", result.stdout.strip())
+    if result.returncode or result.stdout.strip() != "/home/bro/PROJECTS/MEGAI":
         return None
     return dict(environment=matches[0]["environmentId"], project=result.stdout.strip())
 
