@@ -67,7 +67,7 @@ def gate(run, question):
                 or verdict["passed"] is not True or not verdict["evidence"].strip() or not data["diff"]):
             return None
         info = dict(card=data["card"], sha=sha, base=data["base"], target="origin/dev",
-                    evidence=verdict["evidence"][:1000])
+                    evidence=verdict["evidence"])
     # A binding, not a password: T3 access remains the trust boundary. Include
     # the complete snapshot and ask name so pause/resume invalidates old text.
     body = json.dumps([run["runId"], name, question["askedAt"], req], sort_keys=True)
@@ -131,14 +131,18 @@ def begin(workflow, payload):
     return summary(run)
 
 
-def plan(text):
+def goal_input(text):
     goal, *criteria = (s.strip() for s in text.split("|"))
     if not criteria:
         criteria = ["Har bir vazifa maqsadga bog‘langan va natijasi tekshiriladi."]
     if len(criteria) > 20 or any(not s or len(s.encode("utf-16-le")) > 2 * limit
                                  for s, limit in [(goal, 1000), *((c, 500) for c in criteria)]):
         raise ValueError("Maqsad 1–1000 belgi, har bir mezon 1–500 belgi (ko‘pi bilan 20 ta).")
-    return begin(PLAN, dict(goal=goal, acceptance=criteria))
+    return dict(goal=goal, acceptance=criteria)
+
+
+def plan(text):
+    return begin(PLAN, goal_input(text))
 
 
 def dispatch(args):

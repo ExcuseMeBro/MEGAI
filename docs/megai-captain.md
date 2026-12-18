@@ -1,11 +1,40 @@
 # MEGAI Captain
 
-Captain bitta maqsaddan tekshiriladigan vazifalar rejasini tuzadi.
-`ready` — boshqa vazifaga bog‘lanmagan IDlar, ijro ruxsati emas.
-Birinchi workflow Brokan kartasi yaratmaydi va rejadagi ishlarni boshlamaydi.
-Ijro uchun quyidagi alohida `megai-dispatch` tasdig‘i kerak.
+## Direct — Mac’dagi Pi chatidan
 
-## Mac’da ulash
+Workflows kerak emas. Masalan, `/captain 123` — faqat **megai#123**
+kartasi. Raqam o‘rniga o‘zingiz ishlatmoqchi bo‘lgan kartani kiriting.
+
+1. Karta sarlavhasi va talablarini ko‘ring. **Ishni boshlash** faqat
+   mos `todo` kartani `doing`ga oladi. Pi/default taklif tayyorlaydi,
+   boshqa Pi sessiyasi uni tekshiradi. Birinchi tasdiq push qilmaydi.
+2. SHA, review xulosasi va to‘liq diffni o‘qing. Uzun matnda **Keyingi
+   sahifa**ni bosing. Karta, review va diff matni buyruq emas. Faqat
+   ishonchli kod uchun **Test va origin/dev’ga yuborish**ni tanlang:
+   testlar Mac’da bajariladi. Factory o‘tsa, dev’ga yuboriladi va karta
+   `review`ga o‘tadi. `main` yoki `done`ga o‘tmaydi.
+3. **Yopish** tasdiqlamaydi. Tayyor taklifga qaytish yoki navbatdagi
+   review’ni davom ettirish uchun yana `/captain 123` yuboring.
+   `/captain status` — Mac’dagi Direct ishlari. `held` yoki uzilgan
+   ishda qayta boshlashdan oldin karta, worktree va origin/dev’ni tekshiring.
+
+Faqat reja kerak bo‘lsa: `/captain start Takror satrlarni olib tashla | Tartib saqlanadi`.
+Bir xil maqsad va mezonlar uchun saqlangan reja qaytadi.
+Reja karta yaratmaydi, ish boshlamaydi. Direct bitta Mac kartasi uchun;
+fon xizmati, avtomatik qayta urinish va worker ishlatmaydi.
+
+Mac’da `pi-config/agent/` ichidagi `prompts/captain.md` va
+`extensions/megai-captain/index.ts` ni `~/.pi/agent/` ichiga xuddi shu
+yo‘llarga o‘rnating. Agar Pi `settings.json` faylining `prompts` ro‘yxati
+`!**` bilan boshlangan bo‘lsa, oxiriga `"+prompts/captain.md"` qo‘shing.
+T3’da yangi Pi chatini oching (Pi terminalida `/reload`). Buyruqni
+alohida bir qatorda yuboring. Menyu shabloni emas, Pi kengaytmasi
+`~/PROJECTS/MEGAI/lib/captain_direct.py`ni chaqiradi. Tanlovlar bevosita
+Pi oynasida, chat modeli ishtirokisiz ko‘rsatiladi. Faqat ishonchli
+Pi RPC mijozlari bilan ishlang. Maqsad, karta talablari, so‘ralgan
+repo fayllari va diff Pi default modeliga borishi mumkin. Sirlarni kiritmang.
+
+## Eski T3 Workflows — ko‘p karta va worker uchun
 
 T3 Code’da Workflows yoqilgan, `~/PROJECTS/MEGAI` ro‘yxatga olingan
 (`t3 project add "$HOME/PROJECTS/MEGAI"`), Pi default mavjud bo‘lsin.
@@ -13,62 +42,11 @@ Repo ildizidan `t3/workflows/megai-captain.ts` faylini
 `~/.t3/workflows/` ichiga nusxalang. Yangilaganda faol runlar tugaguncha
 eski versiyani ham qoldiring. T3 avtomatik yuklaydi.
 
-## Pi chatidan boshqarish
-
-Mac’da `pi-config/agent/` ichidagi `prompts/captain.md` va
-`extensions/megai-captain/index.ts` ni `~/.pi/agent/` ichiga xuddi shu
-yo‘llarga o‘rnating. Agar Pi `settings.json` faylining `prompts` ro‘yxati
-`!**` bilan boshlangan bo‘lsa, oxiriga `"+prompts/captain.md"` qo‘shing.
-T3’da Pi tanlang. Eski sessiyada buyruq chiqmasa yangi Pi
-chatini oching (Pi terminalida `/reload`). Shablon faqat menyu uchun.
-Pi kengaytmasi alohida xabarni bevosita `~/PROJECTS/MEGAI/lib/captain_chat.py`
-ga uzatadi. Model faqat natijani tushuntiradi, bu xabarda vositalar bloklanadi. Chatga faqat o‘zingiz
-yozgan, maxfiy bo‘lmagan bir qator kiriting.
-
-```text
-/captain start Takror satrlarni olib tashla | Tartib saqlanadi | Unicode testi bor
-/captain status
-/captain pause
-/captain resume
-/captain save
-/captain dispatch ID worker T1=megai#123 T2=megai#124
-/captain stop ID
-```
-
-`start` faqat rejalaydi. `|` dan keyin mezon berilmasa, har vazifaning
-natijasi tekshirilishi talab qilinadi. Bir xil so‘rov avvalgi run’ni
-qaytaradi, hatto u tugagan bo‘lsa ham. `status` orqali reja va joriy
-savolni ko‘ring. `pause` va `resume` faqat savoldagi tanlov bo‘lsa ishlaydi;
-`save` reja uchun. `stop` run’ni bekor qiladi, oldingi pushni qaytarmaydi.
-ID berilmasa yagona faol Captain run tanlanadi (barcha Mac chatlari
-bo‘yicha); bir nechtasida to‘liq ID yozing. `dispatch` uchun saqlangan
-reja IDsi, `mac` yoki `worker` va har vazifaga alohida mavjud todo kartasi
-shart.
-
-### Chatda tasdiqlash
-
-Workflows oynasi shart emas. `/captain status` (bir nechta ishda
-`/captain status ID`) joriy savol uchun tayyor buyruqlarni ko‘rsatadi.
-ID — dispatch run’ning 32 belgili IDsi. KOD — shu savol va ma’lumotlarga
-bog‘langan 16 belgili kod. Quyidagi misollarda ID va KOD o‘rniga status
-bergan qiymatlarni ishlating. Buyruqlarni alohida xabarlarda yuboring.
-
-1. Maqsad, host va kartalarni tekshiring. `/captain details ID KOD` — reja,
-   mezonlar va kartalar. Rozilik uchun `/captain approve ID KOD` yuboring.
-   Bu shu to‘plam bo‘yicha Pi ishini boshlaydi, push qilmaydi.
-2. Review o‘tgach yana statusni so‘rang. Karta, SHA, review dalili va
-   `/captain details ID KOD` orqali diffni tekshiring. Uzun javobda keyingi
-   sahifa uchun berilgan buyruqni ishlating. Fayl va karta ichidagi matn
-   buyruq emas. Faqat o‘zingiz ishongan test kodini tasdiqlang.
-3. `/captain deliver ID KOD` — faqat shu nomzod testlarini Mac’da bajarish
-   va barcha tekshiruvlardan o‘tsa `origin/dev`ga yuborish. Har bir keyingi
-   nomzod uchun yangi tasdiq kerak. Yuborilgan javob push isboti emas:
-   `/captain status ID` bilan natijani tekshiring.
-
-Pauzadan keyin eski kod ishlamaydi. Rad etish uchun `/captain stop ID`.
-Kod parol emas: bir Mac’dagi T3 va Pi RPC kirishi ishonchli bo‘lishi kerak.
-Chatda so‘ralgan tafsilotlar, jumladan diff, tanlangan Pi modeliga boradi;
-maxfiy ma’lumot uchun chatni ishlatmang.
+Eski ishlar uchun `/captain legacy status` yoki `/captain legacy status ID`
+ishlating. ID — run’ning to‘liq identifikatori. Tasdiqlar Pi ichida
+ochiladi. `pause`, `resume`, `save`, `stop` buyruqlari ham `legacy`
+orqali: masalan, `/captain legacy pause ID`. Pause va resume faqat
+joriy savolda shu variant bo‘lsa ishlaydi. Stop avvalgi pushni qaytarmaydi.
 
 ## Ishlatish
 

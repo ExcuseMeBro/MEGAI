@@ -1,5 +1,6 @@
 """Exercise the Pi input handler against a private T3 server."""
 import json
+import shutil
 import subprocess
 import sys
 from unittest.mock import patch
@@ -168,73 +169,168 @@ class Chat(unittest.TestCase):
                         if e.get("command") == "get_commands")
         self.assertIn("captain", [c["name"] for c in commands if c["source"] == "prompt"])
 
-    def test_pi_input(self):
+    def rpc(self, data, choices=()):
+        # Real Pi. Any fallthrough to model input is captured, even with no credentials.
         observer = self.home / "capture.ts"
         observer.write_text(OBSERVER)
         seen = self.home / "observed"
+        seen.unlink(missing_ok=True)
+        messages = []
+        with subprocess.Popen([shutil.which("pi"), "--offline", "--no-session", "-ne", "-nc", "-ns", "--no-mcp",
+                               "-e", EXT, "-e", observer, "--mode", "rpc"], env=self.env, cwd=self.home,
+                              text=True, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                              stderr=subprocess.DEVNULL) as p:
+            def send(**kw):
+                p.stdin.write(json.dumps(kw) + "\n")
+                p.stdin.flush()
+            try:
+                send(type="prompt", message="/captain " + data, id="chat")
+                for line in p.stdout:
+                    e = json.loads(line)
+                    self.assertNotIn(e["type"], ("agent_start", "tool_execution_start", "extension_error"))
+                    if e["type"] == "extension_ui_request":
+                        if e["method"] == "select":
+                            messages.append(e["title"])
+                            choice, *choices = choices
+                            self.assertIn(choice, e["options"])
+                            send(type="extension_ui_response", id=e["id"], value=choice)
+                        elif e["method"] == "notify":
+                            messages.append(e["message"])
+                    if e.get("id") == "chat":
+                        self.assertTrue(e["success"], e)
+                        break
+                else:
+                    self.fail("Pi disconnected")
+            finally:
+                p.stdin.close()
+                try:
+                    p.wait(4)
+                except subprocess.TimeoutExpired:
+                    p.terminate()
+        self.assertFalse(seen.exists(), "Captain text reached the model input")
+        self.assertFalse(choices)
+        return "\n".join(messages)
 
-        def pi(data):
-            seen.unlink(missing_ok=True)
-            subprocess.run(["pi", "--offline", "--no-session", "-ne", "-nc", "-ns", "--no-mcp",
-                            "-e", EXT, "-e", observer, "--prompt-template", ROOT / "pi-config/agent/prompts/captain.md",
-                            "-p", "/captain " + data], env=self.env, cwd=self.home, check=True,
-                           timeout=40, capture_output=True)
-            return seen.read_text()
-
+    def test_pi_input(self):
         with self.server():
-            self.assertIn("qator", pi("start a\nstop"))
-            self.assertIn("runId", pi("start Remove  'test' $(touch injected)"))
-            self.assertIn("32", pi('stop ""'))
+            self.assertIn("qator", self.rpc("start a\nstop"))
+            self.assertIn("runId", self.rpc("legacy start Remove  'test' $(touch injected)"))
+            self.assertIn("32", self.rpc('legacy stop ""'))
             self.assertEqual(self.chat("status")["plan"]["goal"], "Remove  'test' $(touch injected)")
             self.assertFalse((self.home / "injected").exists())
             plan = self.chat("save")["runId"]
             job = self.chat(f"dispatch {plan} worker " + " ".join(f"T{i}=megai#{i}" for i in range(1, 6)))["runId"]
             self.ask(job, "approve-1")
-            confirm = self.chat("status")["confirm"]
-            self.assertIn(confirm, pi("status"))
-            self.assertIn('"sent": "approve"', pi(confirm.removeprefix("/captain ")))
+            self.assertIn("megai#2", self.rpc("legacy status", ["Yopish"]))
+            self.assertEqual(self.cli("questions", "--json")[0]["name"], "approve-1")
+            self.assertIn("approve", self.rpc("legacy status", ["Keyingi sahifa", "Ishni boshlash"]))
             self.ask(job, "task-1-blocked")
             self.chat("stop " + job)
 
+    def fake_pi(self):
+        agent = self.home / ".pi/agent"
+        agent.mkdir(exist_ok=True, parents=True)
+        (agent / "settings.json").write_text(json.dumps(dict(defaultProvider="fixture", defaultModel="model")))
+        bin = self.home / "bin"
+        bin.mkdir()
+        self.env["PATH"] = str(bin) + ":" + self.env["PATH"]
+        (bin / "t3").write_text('#!/bin/sh\ntouch "$HOME/unexpected-t3"; exit 1\n')
+        (bin / "t3").chmod(0o700)
+        exe = bin / "pi"
+        exe.write_text(r'''#!/usr/bin/env python3
+import sys, json, uuid, pathlib
+home = pathlib.Path.home()
+assert all(k in sys.argv for k in ("--no-tools", "--no-mcp", "-ne", "-nc", "--no-session"))
+assert sys.argv[-4:] == ["--provider","fixture","--model","model"]
+data = json.loads(sys.stdin.read().splitlines()[-1])
+with (home / "calls").open("a") as f:
+    print(list(data), file=f)
+if "sha" in data:
+    reply = {"sha": data["sha"], "passed": not (home / "reject").exists(), "evidence":"checked " + "x"*1500 + " END"}
+elif "files" in data:
+    reply = {"read":["lib/captain_resources.py"]}
+elif "sources" in data:
+    assert "def backoff" in data["sources"]["lib/captain_resources.py"]
+    reply = {"patch":"""diff --git a/tests/test_captain_sample.py b/tests/test_captain_sample.py
+new file mode 100644
+--- /dev/null
++++ b/tests/test_captain_sample.py
+@@ -0,0 +1,6 @@
++import unittest, sys
++sys.path.insert(0, 'lib')
++from captain_resources import backoff
++class Check(unittest.TestCase):
++    def test_answer(self):
++        self.assertEqual(backoff(2), 20)
+"""}
+else:
+    reply = {"tasks":["one", "two"]}
+print(json.dumps(dict(type="session", id=str(uuid.uuid4()))))
+print(json.dumps(dict(type="message_end",message=dict(role="assistant",provider="fixture",model="model",
+      stopReason="stop",content=[dict(type="text",text=json.dumps(reply))]))))
+''')
+        exe.chmod(0o700)
+
+    def test_no_workflow(self):
+        self.fake_pi()
+        dispatch.Dispatch.install_factory(self, False)
+        self.assertIn("two", self.rpc("start goal | verify"))
+        self.assertIn("two", self.rpc("start goal | verify"))
+        self.assertIn("megai#1", self.rpc("1", ["Yopish"]))
+        self.assertEqual(len((self.home / "calls").read_text().splitlines()), 1)
+        self.assertFalse((self.home / ".megai/captain/leases.db").exists())
+        head = lambda: subprocess.check_output(["git", "rev-parse", "dev"], cwd=self.home / "remote",
+                                               env=self.env, text=True).strip()
+        old = head()
+        decision = self.rpc("megai#1", ["Ishni boshlash", "Yopish"])
+        self.assertIn("test_answer", decision)
+        self.assertIn(" END", decision)
+        self.assertEqual(head(), old)
+        state = self.home / ".megai/captain"
+        record = next(state.glob("*-1.json"))
+        job = json.loads(record.read_text())
+        self.assertNotEqual(job["writer"], job["reviewer"])
+        self.assertIn("sealed", self.rpc("status"))
+        delivered = self.rpc("#1", ["Test va origin/dev’ga yuborish"])
+        self.assertIn(job["candidate"]["sha"], delivered)
+        self.assertEqual(head(), job["candidate"]["sha"])
+        self.assertIn("review", self.rpc("1"))
+        self.assertEqual(len((self.home / "calls").read_text().splitlines()), 4)
+        self.assertFalse((self.home / "unexpected-t3").exists())
+
+    def test_direct_reject(self):
+        self.fake_pi()
+        (self.home / "reject").touch()
+        self.assertIn("rad", self.rpc("1", ["Ishni boshlash"]))
+        self.assertIn("held", self.rpc("status"))
+        self.assertIn("doing", self.rpc("1"))
+        self.assertEqual(len((self.home / "calls").read_text().splitlines()), 3)
+
     def test_tool_guard(self):
-        # A simulated model cannot signal approval through Bash (or a nested tool).
-        with self.server():
-            plan = self.chat("start guard")["runId"]
-            self.chat("save " + plan)
-            job = self.chat(f"dispatch {plan} mac " + " ".join(f"T{i}=megai#{i}" for i in range(1, 6)))["runId"]
-            self.ask(job, "approve-1")
-            guard = """
+        guard = """
 import assert from 'node:assert/strict';
 const hooks = {};
 const register = (await import(process.argv[1])).default;
 register({on: (key, handler) => { hooks[key] = handler; }});
-const result = await hooks.input({source:'rpc',text:'/captain status'}, {});
-assert.match(result.text, /approve/);
-const cmd = JSON.parse(result.text.split("\\n").at(-1)).confirm;
-assert.ok(cmd.startsWith('/captain approve '));
-assert.equal((await hooks.input({source:'rpc', text:cmd}, {})).action, 'handled');
-const attempt = {toolName:'bash',input:{command:'t3 workflow signal ... --wait approve-1'}};
-assert.equal((await hooks.tool_call(attempt)).block, true);
-assert.equal((await hooks.tool_call({toolName:'codemode'})).block, true);
-await hooks.agent_settled();
-assert.equal(await hooks.tool_call(attempt), undefined);
+const ctx = {hasUI:true, ui:{notify:()=>{}, select:()=>assert.fail('unexpected approval')}};
 for (const event of [{source:'extension'}, {source:'rpc',streamingBehavior:'followUp'}, {}]) {
-  assert.equal((await hooks.input({...event, text:cmd}, {})).action, 'handled');
+  assert.equal((await hooks.input({...event, text:'/captain 1'}, ctx)).action, 'handled');
 }
-assert.equal(await hooks.input({source:'rpc',text:'/captainX'}, {}), undefined);
+assert.equal(await hooks.input({source:'rpc',text:'/captainX'}, ctx), undefined);
+assert.equal((await hooks.input({source:'rpc',text:'/captain 1'}, {})).action, 'handled');
 """
-            subprocess.run(["node", "--input-type=module", "-e", guard, EXT], env=self.env, cwd=self.home,
-                           timeout=40, check=True)
-            self.assertEqual(self.cli("questions", "--json")[0]["name"], "approve-1")
+        subprocess.run(["node", "--input-type=module", "-e", guard, EXT], env=self.env, cwd=self.home,
+                       timeout=40, check=True)
 
     def test_gate_binding_and_pagination(self):
         rid = "a"*32
         run = dict(runId=rid, workflow="megai-dispatch", status="waiting", version=1)
         data = dict(host="mac", provider="pi/default", base="b"*40, sha="c"*40, card="megai#17",
-                    verdict=dict(sha="c"*40, passed=True, evidence="ok"), diff="λ"*4001)
+                    verdict=dict(sha="c"*40, passed=True, evidence="ok"*2000), diff="λ"*4001)
         req = dict(kind="dispatch", choices=["deliver", "pause", "cancel"], data=data)
         q = dict(runId=rid, name="task-1-factory-1", kind="dispatch", askedAt="t", request=req)
         info = chat.gate(run, q)
+        self.assertEqual(info["evidence"], "ok"*2000)
         self.assertIsNone(chat.gate(dict(run, version=2), q))
         self.assertIsNone(chat.gate(run, dict(q, name="task-1-hold-1")))
         with patch.object(chat, "inspect", return_value=run), patch.object(chat, "t3", return_value=[q]) as t3:

@@ -112,7 +112,7 @@ def fence(state):
     state["lease"] = scheduler.heartbeat(BOARD, LEDGER, state["lease"], state["ttl"])
 
 
-def acquire(path, state, owner, plan, attempt, n):
+def acquire(path, state, owner, plan, attempt, n, *, direct=False):
     if state:
         require(state["phase"] == "writer", "inspect the existing checkpoint")
         fence(state)
@@ -140,6 +140,8 @@ def acquire(path, state, owner, plan, attempt, n):
                    scope=dict(goal=plan["goal"], acceptance=plan["acceptance"], item=item),
                    window=windows[card])
         state.update(lease=lease, job=job, phase="writer", ttl=ttl, started=time.time())
+        if direct:
+            state["direct"] = True
         save(path, state)
         return job
 
@@ -249,11 +251,15 @@ def deliver(path, state, reviewer, verdict, n):
     return state["receipt"]
 
 
-def dispatch(id, action, data):
-    require(RUN.fullmatch(id), "invalid run")
+def ensure_state():
     STATE.mkdir(mode=0o700, parents=True, exist_ok=True)
     require(not STATE.is_symlink() and STATE.stat().st_uid == os.getuid()
             and not STATE.stat().st_mode & 0o077, "unsafe Captain state directory")
+
+
+def dispatch(id, action, data):
+    require(RUN.fullmatch(id), "invalid run")
+    ensure_state()
     if action == "preview":
         return preview(**data)
     marker = STATE / (id + ".ended")

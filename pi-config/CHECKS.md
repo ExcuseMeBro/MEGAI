@@ -1,5 +1,7 @@
 # Checks
 
+- From repo root, `PYTHONPATH=tests python3 -B -m unittest test_captain_chat.Chat.test_pi_input` passes: native Pi answers Captain without sending the card or confirmation through a reporting model (source: megai#2528)
+
 Standing checks for the Pi config snapshot (`pi` branch). One line per mistake caught once.
 
 - `node agent/extensions/megai-lean-prompt/prompt-probe.mjs --require mcp_servers` on the installed config prints `PASS`: the system prompt has `<skill_catalog>` and advertises MCP (legacy `<mcp_servers>` list or active codemode with `mcp__` namespaces; `node agent/extensions/megai-lean-prompt/probe-installed.mjs` verifies normal PASS and `-- --no-mcp` exit 1 only for missing MCP), names every model-visible skill, lists at most 12 skills in full, and stays under 80,000 chars (source: megai#1668)
