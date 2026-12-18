@@ -1,4 +1,5 @@
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
+import { diffLimit, regressionGate, reviewGate } from "../megai-test-guard/guard.mjs";
 import { spawn } from "node:child_process";
 import { homedir } from "node:os";
 import { join } from "node:path";
@@ -21,7 +22,12 @@ async function run(ctx: ExtensionContext, line: string) {
       if (typeof msg.text !== "string") throw Error();
       if (msg.options) {
         // Never use confirm: host "always allow" must not approve a later push.
-        const value = await ctx.ui.select(msg.text, msg.options);
+        let value = await ctx.ui.select(msg.text, msg.options);
+        // Factory cannot inherit this Pi process's in-memory checks.
+        if (msg.delivery && value === msg.options.at(-1) && (reviewGate() || regressionGate() || diffLimit({}))) {
+          ctx.ui.notify("megai-test-guard: faol sessiya tekshiruvi bor. Yuborilmadi.", "error");
+          value = undefined;
+        }
         child.stdin.write(JSON.stringify({id: msg.id, value: value ?? null}) + "\n");
       } else {
         ctx.ui.notify(msg.text, msg.error ? "error" : "info");

@@ -121,7 +121,7 @@ def acquire(path, state, owner, plan, attempt, n, *, direct=False):
     command("git", "fetch", "origin", "refs/heads/dev:refs/remotes/origin/dev")
     with locked("admission"):
         base = command("git", "rev-parse", "refs/remotes/origin/dev").strip()
-        info = resources.admission(STATE, host, base, attempt)
+        info = resources.admission(STATE, host, base, attempt, direct=direct)
         if not info["capacity"]:
             return info
         # One active writer per run; parallel runs share admission and card fences.
@@ -203,7 +203,7 @@ def review_slot(path, state, attempt, n):
     if state["phase"] == "review":
         return state["slot"]
     with locked("admission"):
-        info = resources.admission(STATE, "mac", state["job"]["base"], attempt)
+        info = resources.admission(STATE, "mac", state["job"]["base"], attempt, direct=state.get("direct", False))
         if info["capacity"]:
             info["window"] = resources.estimate(
                 STATE, state["job"]["scope"]["item"], elapsed=time.time()-state["started"],

@@ -169,10 +169,10 @@ class Chat(unittest.TestCase):
                         if e.get("command") == "get_commands")
         self.assertIn("captain", [c["name"] for c in commands if c["source"] == "prompt"])
 
-    def rpc(self, data, choices=()):
+    def rpc(self, data, choices=(), gate=""):
         # Real Pi. Any fallthrough to model input is captured, even with no credentials.
         observer = self.home / "capture.ts"
-        observer.write_text(OBSERVER)
+        observer.write_text(gate + "\n" + OBSERVER)
         seen = self.home / "observed"
         seen.unlink(missing_ok=True)
         messages = []
@@ -228,6 +228,15 @@ class Chat(unittest.TestCase):
             self.chat("stop " + job)
 
     def fake_pi(self):
+        (self.home / "userdata/settings.json").unlink()
+        resource = self.root / "lib/captain_resources.py"
+        # Exercise real admission; only the host load, slot count and Pi auth are fixtures.
+        resource.write_text((ROOT / "lib/captain_resources.py").read_text() +
+                            "\nos.getloadavg = lambda: (0, 0, 0)\n_mac_active = lambda: 0\n")
+        tool = self.home / ".local/bin/megai-task-resources"
+        tool.parent.mkdir(parents=True)
+        tool.write_text('#!/bin/sh\n[ "$1" = capacity ] && echo 1\n')
+        tool.chmod(0o700)
         agent = self.home / ".pi/agent"
         agent.mkdir(exist_ok=True, parents=True)
         (agent / "settings.json").write_text(json.dumps(dict(defaultProvider="fixture", defaultModel="model")))
@@ -240,6 +249,11 @@ class Chat(unittest.TestCase):
         exe.write_text(r'''#!/usr/bin/env python3
 import sys, json, uuid, pathlib
 home = pathlib.Path.home()
+if sys.argv[1] == "auth":
+    print('{"status":"ready"}')
+    sys.exit()
+if (home / "overflow").exists():
+    print('{"type":"progress","data":"' + 'x'*5000000 + '"}')
 assert all(k in sys.argv for k in ("--no-tools", "--no-mcp", "-ne", "-nc", "--no-session"))
 assert sys.argv[-4:] == ["--provider","fixture","--model","model"]
 data = json.loads(sys.stdin.read().splitlines()[-1])
@@ -291,12 +305,71 @@ print(json.dumps(dict(type="message_end",message=dict(role="assistant",provider=
         job = json.loads(record.read_text())
         self.assertNotEqual(job["writer"], job["reviewer"])
         self.assertIn("sealed", self.rpc("status"))
+        for kind, payload in (("diff-limit", "{lines:1}"), ("review-gate", "{approved:[]}"),
+                              ("regression-gate", "{check:()=>false}")):
+            result = self.rpc("#1", ["Test va origin/dev’ga yuborish"],
+                              f"globalThis[Symbol.for('megai.{kind}')] = {payload};")
+            self.assertIn("megai-test-guard", result)
+            self.assertEqual(head(), old)
         delivered = self.rpc("#1", ["Test va origin/dev’ga yuborish"])
         self.assertIn(job["candidate"]["sha"], delivered)
         self.assertEqual(head(), job["candidate"]["sha"])
         self.assertIn("review", self.rpc("1"))
         self.assertEqual(len((self.home / "calls").read_text().splitlines()), 4)
         self.assertFalse((self.home / "unexpected-t3").exists())
+
+    def test_direct_capacity_and_limits(self):
+        self.fake_pi()
+        self.assertIn("/captain legacy pause", self.rpc("legacy help"))
+        state = self.home / ".megai/captain"
+        state.mkdir(mode=0o700, parents=True)
+        lock = state / "plan-other.json"
+        lock.write_text(json.dumps(dict(phase="planning", lease=dict(expires=4102444800))))
+        for line, choices in (("start goal", ()), ("1", ["Ishni boshlash"])):
+            self.assertIn("captain-busy", self.rpc(line, choices))
+        self.assertFalse((self.home / "calls").exists())
+        lock.unlink()
+        (self.home / "overflow").touch()
+        self.assertIn("Bajarilmadi", self.rpc("start goal"))
+        self.assertFalse(list(state.glob("plan-*.*json")))
+        self.assertFalse(list(state.glob("*.saved")))
+
+    def test_direct_failed_delivery(self):
+        self.fake_pi()
+        binary = dispatch.Dispatch.install_factory(self, False)
+        binary.write_text("#!/bin/sh\\nexit 1\\n")
+        result = self.rpc("1", ["Ishni boshlash", "Test va origin/dev’ga yuborish"])
+        self.assertIn("origin/dev’da yo‘q", result)
+        self.assertIn("held", self.rpc("status"))
+        self.assertIn("doing", self.rpc("1"))
+        self.assertEqual(len((self.home / "calls").read_text().splitlines()), 3)
+
+    def test_direct_stale_base(self):
+        self.fake_pi()
+        dispatch.Dispatch.install_factory(self, False)
+        self.assertIn("Yuborilmadi", self.rpc("1", ["Ishni boshlash", "Yopish"]))
+        def git(*args):
+            return subprocess.check_output(["git", *args], cwd=self.root, env=self.env, text=True).strip()
+        git("commit", "-q", "--allow-empty", "-m", "concurrent change")
+        git("push", "-q", "origin", "dev")
+        moved = git("rev-parse", "dev")
+        self.assertIn("origin/dev’da yo‘q", self.rpc("1", ["Test va origin/dev’ga yuborish"]))
+        self.assertEqual(git("ls-remote", "origin", "refs/heads/dev").split()[0], moved)
+        self.assertIn("held", self.rpc("status"))
+
+    def test_direct_board_recovery(self):
+        self.fake_pi()
+        binary = dispatch.Dispatch.install_factory(self, False)
+        scheduler = self.root / "lib/captain_scheduler.py"
+        original = scheduler.read_text()
+        scheduler.write_text(original + "\ndef finish(*a): raise RuntimeError('offline')\n")
+        result = self.rpc("1", ["Ishni boshlash", "Test va origin/dev’ga yuborish"])
+        self.assertIn("origin/dev’da bor", result)
+        scheduler.write_text(original)
+        binary.unlink()
+        self.assertIn("review", self.rpc("1"))
+        self.assertIn("delivered", self.rpc("status"))
+        self.assertEqual(len((self.home / "calls").read_text().splitlines()), 3)
 
     def test_direct_reject(self):
         self.fake_pi()

@@ -68,7 +68,7 @@ def _fleet_mode():
     return text if text in {"mac", "mac+worker", "auto"} else "mac"
 
 
-def _provider_ready():
+def _provider_ready(*, direct=False):
     agent = Path(os.environ.get("PI_CODING_AGENT_DIR", Path.home() / ".pi/agent"))
     settings = _json_file(agent / "settings.json")
     if not isinstance(settings, dict):
@@ -84,13 +84,17 @@ def _provider_ready():
     if isinstance(enabled, list) and enabled and model:
         if f"{provider}/{model}" not in enabled and model not in enabled:
             return False
-    t3 = _json_file(Path(os.environ.get("T3CODE_HOME", Path.home() / ".t3"))
-                    / "userdata/settings.json")
-    if not isinstance(t3, dict):
-        return False
-    instance = t3.get("providerInstances", {}).get("pi", {})
-    if instance.get("driver") != "pi" or instance.get("enabled") is not True:
-        return False
+    if direct:
+        if not model:
+            return False
+    else:
+        t3 = _json_file(Path(os.environ.get("T3CODE_HOME", Path.home() / ".t3"))
+                        / "userdata/settings.json")
+        if not isinstance(t3, dict):
+            return False
+        instance = t3.get("providerInstances", {}).get("pi", {})
+        if instance.get("driver") != "pi" or instance.get("enabled") is not True:
+            return False
     cmd = ["pi", "auth", "check", "--provider", provider, "--no-refresh"]
     if model:
         cmd += ["--model", model]
@@ -178,14 +182,14 @@ def _worker_facts():
             "available": available, "active": len(rows)}
 
 
-def snapshot(host):
+def snapshot(host, *, direct=False):
     if host not in ("mac", "worker"):
         return _zero(host, "invalid-host")
     if _stopped():
         return _zero(host, "emergency-stop")
     try:
         # Worker Pi is probed on its own host in admission(), Mac Pi at review.
-        ready = host == "worker" or _provider_ready()
+        ready = host == "worker" or _provider_ready(direct=direct)
     except Exception:
         ready = False
     if not ready:
@@ -362,12 +366,12 @@ def _worker_project(base):
     return dict(environment=matches[0]["environmentId"], project=result.stdout.strip())
 
 
-def admission(state, host, base, attempt):
-    info = snapshot(host)
+def admission(state, host, base, attempt, *, direct=False):
+    info = snapshot(host, direct=direct)
     if (state / "STOP").exists():
         info = _zero(host, "emergency-stop")
     if info["capacity"]:
-        used = sum(1 for s in checkpoints(state) if s["phase"] in ("writer", "review")
+        used = sum(1 for s in checkpoints(state) if s["phase"] in ("writer", "review", "planning")
                    and s["lease"]["expires"] > time.time()
                    and (s["job"]["host"] if s["phase"] == "writer" else "mac") == host)
         info["capacity"] = max(0, info["capacity"] - used)

@@ -96,7 +96,7 @@ class ResourcesTest(unittest.TestCase):
                 res, "_worker_facts", side_effect=AssertionError):
             self.assertEqual(res.snapshot("worker")["reason"], "worker-identity-mismatch")
         checkpoint = state / "active.json"
-        with patch.object(res, "snapshot", side_effect=lambda host: {"capacity": 1}):
+        with patch.object(res, "snapshot", side_effect=lambda host, **kw: {"capacity": 1}):
             for expiry, remaining in [(1, 1), (10**12, 0)]:
                 checkpoint.write_text('{"phase":"writer","job":{"host":"mac"},"lease":{"expires":'
                                       + str(expiry) + '}}')

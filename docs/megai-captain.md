@@ -22,6 +22,12 @@ Faqat reja kerak bo‘lsa: `/captain start Takror satrlarni olib tashla | Tartib
 Bir xil maqsad va mezonlar uchun saqlangan reja qaytadi.
 Reja karta yaratmaydi, ish boshlamaydi. Direct bitta Mac kartasi uchun;
 fon xizmati, avtomatik qayta urinish va worker ishlatmaydi.
+`megai-task-resources capacity` ishlashi kerak; noma’lum holat ishni to‘xtatadi.
+Direct boshqaruvi T3 sozlamasini talab qilmaydi. Factory’da eski
+integratsiya testlari uchun T3 CLI o‘rnatilgan bo‘lishi shart; ular
+alohida vaqtinchalik T3 muhitida ishlaydi. Asosiy Workflows o‘chiq qolishi mumkin.
+`verified` holatida o‘sha karta raqamini yuborsangiz, faqat Brokan yozuvi
+tiklanadi. `delivering` uzilib qolsa, qayta push qilinmaydi.
 
 Mac’da `pi-config/agent/` ichidagi `prompts/captain.md` va
 `extensions/megai-captain/index.ts` ni `~/.pi/agent/` ichiga xuddi shu

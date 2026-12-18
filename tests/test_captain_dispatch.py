@@ -49,7 +49,7 @@ class Dispatch(unittest.TestCase):
             shutil.copy(src, self.root / src.parent.name)
         with (self.root / "lib/captain_resources.py").open("a") as f:
             f.write("""
-def admission(state, host, base, attempt):
+def admission(state, host, base, attempt, *, direct=False):
     if (state / "STOP").exists():
         return {"capacity":0,"reason":"STOP"}
     return {"capacity":1, "project":str(state.parent), "environment":"fixture" if host=="worker" else None}
@@ -141,7 +141,7 @@ def admission(state, host, base, attempt):
         review.parent.mkdir(parents=True)
         review.write_text('if (!process.argv.includes("critical")) process.exit(1);\n')
         binary = self.home / ".local/bin/megai-deliver"
-        binary.parent.mkdir(parents=True)
+        binary.parent.mkdir(parents=True, exist_ok=True)
         shutil.copy(self.root / "scripts/megai_deliver.py", binary)
         if revoke:
             script = binary.read_text()
