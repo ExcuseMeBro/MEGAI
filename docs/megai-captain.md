@@ -17,6 +17,9 @@ kartasi. Raqam o‘rniga o‘zingiz ishlatmoqchi bo‘lgan kartani kiriting.
    review’ni davom ettirish uchun yana `/captain 123` yuboring.
    `/captain status` — Mac’dagi Direct ishlari. `held` yoki uzilgan
    ishda qayta boshlashdan oldin karta, worktree va origin/dev’ni tekshiring.
+   `/captain stop 123` — faol jarayon tugagan, lekin yuborish boshlanmagan
+   ishning bandlovini tasdiq bilan yechadi. Fayllarni o‘chirmaydi va
+   kartani avtomatik `todo`ga qaytarmaydi.
 
 Faqat reja kerak bo‘lsa: `/captain start Takror satrlarni olib tashla | Tartib saqlanadi`.
 Bir xil maqsad va mezonlar uchun saqlangan reja qaytadi.

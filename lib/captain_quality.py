@@ -125,7 +125,8 @@ def inspect(root, branch, sha):
 def landed(dev, sha):
     try:
         md.git(dev, "fetch", "origin", network=True)
-        return md.is_ancestor(dev, sha, "refs/remotes/origin/dev")
+        result = md.git(dev, "merge-base", "--is-ancestor", sha, "refs/remotes/origin/dev", check=False)
+        return {0: True, 1: False}.get(result.returncode)
     except md.Stop:
         return None  # unknown
 

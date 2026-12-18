@@ -32,9 +32,9 @@ def command(*args, cwd=ROOT, stdin=None):
 
 
 @contextmanager
-def locked(name):
+def locked(name, *, wait=True):
     with (STATE / (name + ".lock")).open("a") as lock:
-        fcntl.flock(lock, fcntl.LOCK_EX)
+        fcntl.flock(lock, fcntl.LOCK_EX if wait else fcntl.LOCK_EX | fcntl.LOCK_NB)
         yield
 
 

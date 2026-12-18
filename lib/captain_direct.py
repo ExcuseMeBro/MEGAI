@@ -18,7 +18,7 @@ import captain_dispatch as d
 from captain_dispatch import require
 
 HELP = ("/captain 123 — bitta megai kartasi · /captain start <maqsad> — faqat reja\n"
-        "/captain status · /captain legacy status — eski T3 ishlar")
+        "/captain status · /captain stop 123 · /captain legacy status — eski T3 ishlar")
 CLOSE, START, PUSH = "Yopish", "Ishni boshlash", "Test va origin/dev’ga yuborish"
 
 
@@ -246,6 +246,29 @@ def delivery(path, state):
         emit(f"{card} · {sha} · {result}. Push takrorlanmaydi. Factory dalilini tekshiring.", error=True)
 
 
+def abandon(card):
+    # An explicit stop can only retire an idle, pre-delivery reservation.
+    phases = {"writer", "staging", "queued-review", "review", "sealed"}
+    matches = [p for p in d.STATE.glob("*-1.json") if (s := json.loads(p.read_text())).get("direct")
+               and s["job"]["card"] == card and s["phase"] in phases]
+    if len(matches) != 1:
+        emit("To‘xtatiladigan yagona ish yo‘q. /captain status")
+        return
+    path, = matches
+    run = path.stem[:-2]
+    require(d.RUN.fullmatch(run), "invalid run")
+    with d.locked(run, wait=False):
+        state = json.loads(path.read_text())
+        require(state.get("direct") and state["phase"] in phases and state["job"]["card"] == card,
+                "not stoppable")
+        label = f"{card} · {state['phase']} · {run}"
+        if confirm(label, "Ishni to‘xtatish", "Bandlov yechiladi. Karta va fayllar o‘zgarmaydi."):
+            d.scheduler.hold_run(d.BOARD, d.LEDGER, run, {path.stem: state["phase"]})
+            state.update(stopped=state["phase"], phase="held")
+            d.save(path, state)
+            emit(card + " · held · Qayta boshlashdan oldin karta va fayllarni tekshiring.")
+
+
 def direct(card):
     row = d.scheduler.snapshot(d.BOARD, card)
     if row["status"] == "todo":
@@ -310,6 +333,8 @@ def main(line):
     card = re.fullmatch(r"(?:(?:run )?(?:megai)?#?)([1-9][0-9]{0,18})", line.strip())
     if card:
         direct("megai#" + card[1])
+    elif verb == "stop" and (match := re.fullmatch(r"(?:megai)?#?([1-9][0-9]{0,18})", rest)):
+        abandon("megai#" + match[1])
     elif verb == "start":
         plan(rest)
     elif verb == "status":

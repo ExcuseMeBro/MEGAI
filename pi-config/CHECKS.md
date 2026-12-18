@@ -1,6 +1,6 @@
 # Checks
 
-- From repo root, `PYTHONPATH=tests python3 -B -m unittest test_captain_chat.Chat.test_pi_input test_captain_chat.Chat.test_no_workflow` passes: native Pi answers Captain without a reporting model and refuses dev delivery under active review, regression or diff gates (source: megai#2528)
+- From repo root, `PYTHONPATH=tests python3 -B -m unittest test_captain_chat.Chat.test_pi_input test_captain_chat.Chat.test_no_workflow test_captain_chat.Chat.test_chat_approval_and_dev_delivery` passes: native Pi answers Captain without a reporting model and refuses dev delivery under active review, regression or diff gates (source: megai#2528)
 
 Standing checks for the Pi config snapshot (`pi` branch). One line per mistake caught once.
 

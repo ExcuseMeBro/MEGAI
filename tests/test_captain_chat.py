@@ -1,6 +1,8 @@
 """Exercise the Pi input handler against a private T3 server."""
 import json
 import shutil
+import sqlite3
+from contextlib import closing
 import subprocess
 import sys
 from unittest.mock import patch
@@ -137,6 +139,12 @@ class Chat(unittest.TestCase):
             self.chat(deliver, "status")
             current = self.chat("status")
             self.assertEqual(current["sha"], report["sha"])
+            with patch.dict(self.env, MEGAI_DIFF_LIMIT="1"):
+                refused = self.rpc("legacy status", ["Test va origin/dev’ga yuborish"])
+            self.assertIn("megai-test-guard", refused)
+            self.assertEqual(self.chat("status")["confirm"], current["confirm"])
+            self.assertNotEqual(subprocess.check_output(["git", "rev-parse", "dev"], cwd=self.home / "remote",
+                                                        env=self.env, text=True).strip(), report["sha"])
             self.assertEqual(self.chat(current["confirm"].removeprefix("/captain "))["sent"], "deliver")
             self.ask(job, "task-2-blocked")
             self.assertEqual(subprocess.check_output(["git", "rev-parse", "dev"], cwd=self.home / "remote",
@@ -337,8 +345,9 @@ print(json.dumps(dict(type="message_end",message=dict(role="assistant",provider=
     def test_direct_failed_delivery(self):
         self.fake_pi()
         binary = dispatch.Dispatch.install_factory(self, False)
-        binary.write_text("#!/bin/sh\\nexit 1\\n")
+        binary.write_text('#!/bin/sh\ntouch "$HOME/factory-attempt"\nexit 1\n')
         result = self.rpc("1", ["Ishni boshlash", "Test va origin/dev’ga yuborish"])
+        self.assertTrue((self.home / "factory-attempt").exists())
         self.assertIn("origin/dev’da yo‘q", result)
         self.assertIn("held", self.rpc("status"))
         self.assertIn("doing", self.rpc("1"))
@@ -356,6 +365,42 @@ print(json.dumps(dict(type="message_end",message=dict(role="assistant",provider=
         self.assertIn("origin/dev’da yo‘q", self.rpc("1", ["Test va origin/dev’ga yuborish"]))
         self.assertEqual(git("ls-remote", "origin", "refs/heads/dev").split()[0], moved)
         self.assertIn("held", self.rpc("status"))
+
+    def test_direct_abandon(self):
+        self.fake_pi()
+        self.assertIn("Yuborilmadi", self.rpc("1", ["Ishni boshlash", "Yopish"]))
+        state = self.home / ".megai/captain"
+        record = next(state.glob("*-1.json"))
+        with closing(sqlite3.connect(self.board)) as db:
+            db.execute("UPDATE tasks SET description='updated' WHERE id=1")
+            db.commit()
+            self.assertIn("Bajarilmadi", self.rpc("1", ["Test va origin/dev’ga yuborish"]))
+            self.rpc("stop 1", ["Yopish"])
+            self.assertEqual(json.loads(record.read_text())["phase"], "sealed")
+            self.assertIn("held", self.rpc("stop 1", ["Ishni to‘xtatish"]))
+            self.assertEqual(db.execute("SELECT status FROM tasks WHERE id=1").fetchone(), ("doing",))
+            db.execute("UPDATE tasks SET status='todo' WHERE id=1")
+            db.commit()
+        self.assertIn("Yuborilmadi", self.rpc("1", ["Ishni boshlash", "Yopish"]))
+        other, = set(state.glob("*-1.json")) - {record}
+        job = json.loads(other.read_text())
+        other.write_text(json.dumps(dict(job, phase="writer")))
+        self.assertIn("held", self.rpc("stop 1", ["Ishni to‘xtatish"]))
+        with closing(sqlite3.connect(state / "leases.db")) as db:
+            self.assertEqual(db.execute("SELECT count(*) FROM leases WHERE card IS NOT NULL").fetchone(), (0,))
+
+    def test_direct_uncertain_delivery(self):
+        self.fake_pi()
+        self.rpc("1", ["Ishni boshlash", "Yopish"])
+        record = next((self.home / ".megai/captain").glob("*-1.json"))
+        job = json.loads(record.read_text())
+        job["candidate"]["sha"] = "a"*40
+        job["phase"] = "delivering"
+        record.write_text(json.dumps(job))
+        self.assertIn("noma’lum", self.rpc("1"))
+        self.assertEqual(json.loads(record.read_text())["remote"], "unknown")
+        self.rpc("stop 1")
+        self.assertEqual(json.loads(record.read_text())["phase"], "delivering")
 
     def test_direct_board_recovery(self):
         self.fake_pi()

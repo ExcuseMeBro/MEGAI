@@ -24,7 +24,7 @@ async function run(ctx: ExtensionContext, line: string) {
         // Never use confirm: host "always allow" must not approve a later push.
         let value = await ctx.ui.select(msg.text, msg.options);
         // Factory cannot inherit this Pi process's in-memory checks.
-        if (msg.delivery && value === msg.options.at(-1) && (reviewGate() || regressionGate() || diffLimit({}))) {
+        if (msg.delivery && value === msg.options.at(-1) && (reviewGate() || regressionGate() || diffLimit())) {
           ctx.ui.notify("megai-test-guard: faol sessiya tekshiruvi bor. Yuborilmadi.", "error");
           value = undefined;
         }
