@@ -16,7 +16,7 @@ import { appendFileSync } from "node:fs";
 function agent(name, options) {
   if (options.model.instanceId !== "pi" || options.model.model !== "default" ||
       options.interactionMode !== "default" || options.runtimeMode !== "approval-required" ||
-      options.project !== join(homedir(), "PROJECTS", "MEGAI")) throw Error("planner policy");
+      options.project !== EXPECTED_PROJECT) throw Error("planner policy");
   const input = JSON.parse(options.brief.split("\\n").at(-1));
   return Effect.gen(function* () {
     const value = yield* step(name, { returns: options.returns }, Effect.sync(() => {
@@ -29,6 +29,7 @@ function agent(name, options) {
       if (input.goal === "missing") tasks[0].dependsOn = ["T6"];
       if (input.goal === "duplicate") tasks[1].id = "T5";
       if (input.goal === "empty") tasks.length = 0;
+      if (input.goal === "multiline") tasks[0].title = "Task\\u20295";
       return { tasks };
     }));
     return { value };
@@ -50,8 +51,9 @@ class CaptainTest(unittest.TestCase):
         # Fail closed if the injection seam changes. No real agent in this test.
         self.assertEqual(source.count("step, agent, ask"), 1)
         self.assertNotIn("T3.agent", source)
+        expected = json.dumps(str(self.home / "PROJECTS" / "MEGAI"))
         (self.home / "workflows" / SOURCE.name).write_text(
-            source.replace("step, agent, ask", "step, ask") + PLANNER
+            source.replace("step, agent, ask", "step, ask") + PLANNER.replace("EXPECTED_PROJECT", expected)
         )
 
     @contextmanager
@@ -124,6 +126,14 @@ class CaptainTest(unittest.TestCase):
             self.assertEqual(plan["tasks"][-1]["dependsOn"], ["T3", "T4"])
             self.assertEqual(plan["ready"], ["T1", "T2"])
             self.assertEqual((self.home / "calls").read_text(), "demo\n")
+        with self.server():
+            self.assertEqual(self.start("demo"), run)
+            replay = self.cli("show", run, "--json")
+            self.assertEqual(replay["run"], state)
+            self.assertEqual([(s["name"], s["attempts"]) for s in replay["steps"]
+                              if s["name"] == "review-2"], [("review-2", 1)])
+            self.assertEqual(self.cli("questions", "--json"), [])
+            self.assertEqual((self.home / "calls").read_text(), "demo\n")
             other = self.start("other")
             self.cli("cancel", other)
             self.assertEqual(self.cli("show", other, "--json")["run"]["status"], "cancelled")
@@ -146,14 +156,15 @@ class CaptainTest(unittest.TestCase):
 
     def test_refuses_invalid_goals_and_graphs(self):
         with self.server():
-            for goal in [" ", "cycle", "missing", "duplicate", "empty"]:
+            invalid_plans = ["cycle", "missing", "duplicate", "empty", "multiline"]
+            for goal in [" ", "two\u2028lines", *invalid_plans]:
                 with self.subTest(goal=goal):
                     state = self.cli("show", self.start(goal), "--json")["run"]
                     self.assertEqual(state["status"], "stopped")
                     self.assertIsNone(state["result"])
             self.assertEqual(self.cli("questions", "--json"), [])
             self.assertEqual((self.home / "calls").read_text().splitlines(),
-                             ["cycle", "missing", "duplicate", "empty"])
+                             invalid_plans)
 
 
 if __name__ == "__main__":

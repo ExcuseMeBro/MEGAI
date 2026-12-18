@@ -22,7 +22,7 @@ const Result = Schema.Struct({
 });
 
 function validText(value, max) {
-  return value.length <= max && value.trim() !== "" && !/[\x00-\x1f\x7f]/.test(value);
+  return value.length <= max && value.trim() !== "" && !/[\x00-\x1f\x7f-\x9f\u2028\u2029]/.test(value);
 }
 
 // Schema checks shape; reject ambiguous or unschedulable plans before review.
@@ -49,7 +49,7 @@ function orderTasks(tasks) {
 }
 
 workflow("megai-captain", {
-  version: 2,
+  version: 3,
   payload: Goal,
   returns: Result,
   asks: { captain: "Captain rejasini ko‘rish" },
