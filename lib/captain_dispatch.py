@@ -68,10 +68,48 @@ def preview(plan, cards, host="mac"):
                 host=host, provider="pi/default", items=items)
 
 
+def authorize(run_id, action, data):
+    """Trust the live T3 journal, not a reconstructed request on stdin."""
+    journal = json.loads(command("t3", "workflow", "show", run_id, "--json"))
+    run = journal["run"]
+    require(run["runId"] == run_id and run["workflow"] == "megai-dispatch"
+            and run["version"] == 1 and run["status"] == "running", "inactive dispatch")
+    steps = {s["name"]: s for s in journal["steps"] if s["status"] == "completed"}
+
+    def confirmed(name, choice):
+        return any(re.fullmatch(name + "-[0-9]+", key) and s["kind"] == "ask"
+                   and (s["result"] or {}).get("choice") == choice for key, s in steps.items())
+
+    def record(name):
+        require(name in steps and steps[name]["kind"] == "step", "missing journal evidence")
+        return json.loads(steps[name]["result"])
+
+    require(confirmed("approve", "approve"), "missing approval")
+    prefix = f"task-{data['n']}-"
+    if action == "acquire":
+        require(data["plan"] == record("dashboard"), "approval changed")
+    if action in ("stage", "seal", "deliver"):
+        expected = record(prefix + ("proposal" if action == "stage" else "verdict"))
+        require(expected == {k: v for k, v in data.items() if k != "n"}, "journal mismatch")
+    if action == "deliver":
+        require(confirmed(prefix + "factory", "deliver"), "missing delivery approval")
+
+
+def reconcile(path, state):
+    # Only non-executing waits can renew an expired grant, and only under the
+    # original run lock. claim rechecks board fingerprint, dependencies and host.
+    job = state["job"]
+    approval = job["scope"]["item"]["approval"]
+    lease = scheduler.claim(BOARD, LEDGER, [approval], path.stem, job["host"], state["ttl"])
+    require(lease and lease["card"] == job["card"], "lost reservation")
+    state["lease"] = lease
+    save(path, state)
+
+
 def fence(state):
     require(not resources._stopped() and not (STATE / "STOP").exists(), "emergency stop")
     require(not (STATE / (state["lease"]["owner"].split("-")[0] + ".ended")).exists(), "run ended")
-    scheduler.heartbeat(BOARD, LEDGER, state["lease"], state["ttl"])
+    state["lease"] = scheduler.heartbeat(BOARD, LEDGER, state["lease"], state["ttl"])
 
 
 def acquire(path, state, owner, plan, attempt, n):
@@ -157,6 +195,8 @@ def stage(path, state, writer, patch, n):
 
 def review_slot(path, state, attempt, n):
     require(state["phase"] in ("queued-review", "review"), "unexpected reviewer checkpoint")
+    if state["phase"] == "queued-review":
+        reconcile(path, state)
     fence(state)
     if state["phase"] == "review":
         return state["slot"]
@@ -191,6 +231,7 @@ def deliver(path, state, reviewer, verdict, n):
     quality.validate(state["branch"], sha, state["writer"], reviewer, verdict)
     require(reviewer == state["reviewer"] and verdict == state["verdict"], "sealed proof changed")
     if state["phase"] == "sealed":
+        reconcile(path, state)
         fence(state)
         state.update(phase="delivering")
         save(path, state)
@@ -230,9 +271,15 @@ def dispatch(id, action, data):
         require(not marker.exists(), "run ended")
         n = data["n"]
         require(type(n) is int and 1 <= n <= 32, "invalid ordinal")
+        authorize(id, action, data)
         owner = f"{id}-{n}"
         path = STATE / (owner + ".json")
         state = json.loads(path.read_text()) if path.exists() else {}
+        if action == "interrupted":
+            if state["phase"] in ("writer", "review"):
+                state.update(phase="interrupted", stopped=state["phase"], thread=data.get("thread"))
+                save(path, state)
+            return {}
         if action == "acquire":
             return acquire(path, state, owner, **data)
         if action == "stage":
@@ -248,8 +295,8 @@ def dispatch(id, action, data):
 
 if __name__ == "__main__":
     os.umask(0o077)
-    if len(sys.argv) == 4 and sys.argv[1] == "fence":
-        branch, sha = sys.argv[2:]
+    if len(sys.argv) in (4, 6) and sys.argv[1] == "fence":
+        branch, sha = sys.argv[2:4]
         require(re.fullmatch(r"task/captain-[a-f0-9]{32}-[0-9]+", branch), "invalid branch")
         current = json.loads((STATE / (branch.removeprefix("task/captain-") + ".json")).read_text())
         require(current["phase"] == "delivering" and current["candidate"]["sha"] == sha

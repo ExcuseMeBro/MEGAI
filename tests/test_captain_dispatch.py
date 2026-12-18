@@ -19,8 +19,9 @@ const agent = {try(name, options) {
   return Effect.gen(function* () {
     const value = yield* step(name, {returns: options.returns}, Effect.sync(() => {
       if (name.endsWith("writer")) {
+        if (options.environment) return {decision:"worker disconnected", patch:""};
         if (options.workspace.type !== "worktree") throw Error("isolation");
-        return {decision:"",patch:"diff --git a/tests/sample.py b/tests/sample.py\nnew file mode 100644\n--- /dev/null\n+++ b/tests/sample.py\n@@ -0,0 +1,3 @@\n+import unittest\n+class Check(unittest.TestCase):\n+    def test_answer(self): self.assertEqual(42, 42)\n"};
+        return {decision:"",patch:"diff --git a/tests/sample.py b/tests/sample.py\nnew file mode 100644\n--- /dev/null\n+++ b/tests/sample.py\n@@ -0,0 +1,5 @@\n+import unittest, sys\n+sys.path.insert(0, 'lib')\n+from captain_resources import backoff\n+class Check(unittest.TestCase):\n+    def test_answer(self): self.assertEqual(backoff(10), 300)\n"};
       }
       const data = JSON.parse(options.brief.split("\n").at(-1));
       if (data.writer || !data.diff.includes("test_answer")) throw Error("review");
@@ -51,7 +52,7 @@ class Dispatch(unittest.TestCase):
 def admission(state, host, base, attempt):
     if (state / "STOP").exists():
         return {"capacity":0,"reason":"STOP"}
-    return {"capacity":1, "project":str(state.parent)}
+    return {"capacity":1, "project":str(state.parent), "environment":"fixture" if host=="worker" else None}
 """)
         workflow = root / "t3/workflows/megai-dispatch.ts"
         source = workflow.read_text()
@@ -112,7 +113,26 @@ def admission(state, host, base, attempt):
         with closing(sqlite3.connect(self.board)) as db:
             self.assertEqual(db.execute("select count(*) from comments").fetchone(), (2,))
 
+    def test_no_journal_no_claim(self):
+        card = "megai#1"
+        approval = dict(card=card, host="mac", dependencies=[],
+                        fingerprint=queue.s.snapshot(self.board, card)["fingerprint"])
+        plan = dict(goal="forged", acceptance=["test"], host="mac",
+                    items=[dict(approval=approval, title="test", description="", task={"check":"x"})])
+        result = subprocess.run(["python3", "-B", "lib/captain_dispatch.py"], cwd=self.root,
+                                env=self.env, capture_output=True, text=True, timeout=15,
+                                input=json.dumps(dict(id="c"*32, action="acquire",
+                                                      data=dict(n=1, plan=plan, attempt=1))))
+        self.assertNotEqual(result.returncode, 0)
+        self.assertEqual(queue.s.snapshot(self.board, card)["status"], "todo")
+
     def test_worker_replay_and_real_factory(self):
+        self.factory(False)
+
+    def test_revoke_after_verification(self):
+        self.factory(True)
+
+    def factory(self, revoke):
         # A disconnected worker only proposes text. The Mac holds the only delivery lease.
         run = "a" * 32
         root = core.SOURCE.parents[2]
@@ -125,30 +145,68 @@ def admission(state, host, base, attempt):
         binary = self.home / ".local/bin/megai-deliver"
         binary.parent.mkdir(parents=True)
         shutil.copy(self.root / "scripts/megai_deliver.py", binary)
+        if revoke:
+            script = binary.read_text()
+            line = "        flags = push_guard("
+            self.assertIn(line, script)
+            binary.write_text(script.replace(line, '        (Path.home() / ".megai/captain/STOP").touch()\n' + line))
         binary.chmod(0o700)
+        t3 = binary.with_name("t3")
+        t3.write_text('#!/bin/sh\nexec /bin/cat "$HOME/journal"\n')
+        t3.chmod(0o700)
+        self.env["PATH"] = str(binary.parent) + ":" + self.env["PATH"]
+        steps = []
 
-        def call(action, **data):
+        def record(name, result, kind="step"):
+            steps.append(dict(name=name, status="completed", kind=kind, result=result))
+            (self.home / "journal").write_text(json.dumps(dict(
+                run=dict(workflow="megai-dispatch", version=1, runId=run, status="running"), steps=steps)))
+
+        def call(action, fail=False, **data):
             result = subprocess.run(["python3", "-B", "lib/captain_dispatch.py"], cwd=self.root,
                                     env=self.env, capture_output=True, text=True, timeout=40,
                                     input=json.dumps(dict(id=run, action=action, data=dict(n=1, **data))))
+            if fail:
+                self.assertNotEqual(result.returncode, 0)
+                return result.stderr
             self.assertEqual(result.returncode, 0, result.stderr[-1300:])
             return json.loads(result.stdout)
 
         approval = dict(card="megai#1", host="worker", dependencies=[],
                         fingerprint=queue.s.snapshot(self.board, "megai#1")["fingerprint"])
-        plan = dict(goal="demo", acceptance=["test"], host="worker",
+        plan = dict(goal="Stable dedup", acceptance=["Keep first occurrence"], host="worker",
                     items=[dict(approval=approval, title="example", description="", task={"check":"test"})])
+        record("dashboard", json.dumps(plan))
+        self.assertIn("approval", call("acquire", fail=True, plan=plan, attempt=1))
+        record("approve-1", dict(choice="approve"), "ask")
         acquired = call("acquire", plan=plan, attempt=1)
         self.assertEqual(call("acquire", plan=plan, attempt=1), acquired)
-        patch = ("diff --git a/tests/test_captain_sample.py b/tests/test_captain_sample.py\n"
+        patch = ("diff --git a/lib/dedup.py b/lib/dedup.py\n"
+                 "new file mode 100644\n--- /dev/null\n+++ b/lib/dedup.py\n"
+                 "@@ -0,0 +1,2 @@\n+def unique(rows):\n+    return list(dict.fromkeys(rows))\n"
+                 "diff --git a/tests/test_captain_sample.py b/tests/test_captain_sample.py\n"
                  "new file mode 100644\n--- /dev/null\n+++ b/tests/test_captain_sample.py\n"
-                 "@@ -0,0 +1,3 @@\n+import unittest\n+class Sample(unittest.TestCase):\n"
-                 "+    def test_sample(self): self.assertTrue(True)\n")
+                 "@@ -0,0 +1,6 @@\n+import sys, unittest\n+sys.path.insert(0, 'lib')\n"
+                 "+from dedup import unique\n+class Sample(unittest.TestCase):\n"
+                 "+    def test_first_occurrence(self):\n"
+                 "+        self.assertEqual(unique(['β', 'a', 'β']), ['β', 'a'])\n")
+        record("task-1-proposal", json.dumps(dict(writer="remote", patch=patch)))
         candidate = call("stage", patch=patch, writer="remote")
         self.assertEqual(call("stage", patch=patch, writer="remote"), candidate)
         call("review", attempt=1)
         proof = dict(reviewer="independent", verdict=dict(sha=candidate["sha"], passed=True, evidence="scope"))
+        record("task-1-verdict", json.dumps(proof))
         call("seal", **proof)
+        self.assertIn("approval", call("deliver", fail=True, **proof))
+        record("task-1-factory-1", dict(choice="deliver"), "ask")
+        with closing(sqlite3.connect(self.home / ".megai/captain/leases.db")) as db:
+            db.execute("update leases set expires=0")
+            db.commit()
+        if revoke:
+            self.assertIn("megai-deliver exit", call("deliver", fail=True, **proof))
+            self.assertEqual(subprocess.check_output(["git", "rev-parse", "dev"], cwd=self.home / "remote",
+                                                     env=self.env, text=True).strip(), acquired["base"])
+            return
         receipt = call("deliver", **proof)
         self.assertEqual(receipt["sha"], candidate["sha"])
         self.assertEqual(call("deliver", **proof), receipt)
@@ -157,6 +215,22 @@ def admission(state, host, base, attempt):
                                                  env=self.env, text=True).strip(), candidate["sha"])
         with closing(sqlite3.connect(self.board)) as db:
             self.assertEqual(db.execute("select count(*) from comments").fetchone(), (2,))
+
+    def test_interruption_releases_capacity_before_ack(self):
+        with self.server():
+            plan = self.start("interrupted")
+            self.answer(plan, "review-1", "save")
+            data = dict(plan=plan, host="worker", cards={f"T{i}": f"megai#{i}" for i in range(1, 6)})
+            run = self.cli("start", "megai-dispatch", "--input", json.dumps(data),
+                           "--key", "lost", "--json")["run"]["runId"]
+            self.ask(run, "approve-1")
+            self.answer(run, "approve-1", "approve")
+            self.ask(run, "task-1-blocked")
+            state = json.loads((self.home / f".megai/captain/{run}-1.json").read_text())
+            self.assertEqual((state["phase"], state["thread"]), ("interrupted", "task-1-writer"))
+            self.answer(run, "task-1-blocked", "acknowledge")
+            steps = self.cli("show", run, "--json")["steps"]
+            self.assertEqual([s["name"] for s in steps if s["name"].endswith("-writer")], ["task-1-writer"])
 
     def test_dispatch(self):
         with self.server():

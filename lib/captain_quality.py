@@ -6,6 +6,8 @@ Every failure raises Blocked; a Blocked after the Factory step starts says wheth
 """
 import fnmatch
 import importlib.util
+import os
+import shlex
 import re
 import subprocess
 import sys
@@ -43,7 +45,21 @@ def check(fence: Callable[[], None]) -> None:
 def run(argv, cwd, fence, timeout=3900):
     """Run argv (no shell) while heartbeating the fence; a failing fence or timeout stops the child."""
     deadline = time.monotonic() + timeout
-    with subprocess.Popen([str(a) for a in argv], cwd=cwd, stdin=subprocess.DEVNULL, stdout=sys.stderr) as child:
+    env = os.environ.copy()
+    if argv[0] == DELIVER:
+        # Append, never replace, Git's existing hooks and Factory pin. Only this
+        # delivery process receives the lease hook. Fail closed on invalid config.
+        branch, sha = argv[5], argv[4]
+        cmd = shlex.join(["python3", "-B", "-E", str(Path(__file__).with_name("captain_dispatch.py")),
+                          "fence", branch, sha])
+        i = int(env.get("GIT_CONFIG_COUNT", "0"))
+        for key, value in (("event", "pre-push"), ("command", cmd)):
+            env[f"GIT_CONFIG_KEY_{i}"] = "hook.megai-captain." + key
+            env[f"GIT_CONFIG_VALUE_{i}"] = value
+            i += 1
+        env["GIT_CONFIG_COUNT"] = str(i)
+    with subprocess.Popen([str(a) for a in argv], cwd=cwd, env=env,
+                          stdin=subprocess.DEVNULL, stdout=sys.stderr) as child:
         while True:
             try:
                 return child.wait(timeout=HEARTBEAT)
@@ -137,7 +153,8 @@ def _deliver(root, branch, sha, writer, reviewer, verdict, fence):
     for name in tests:
         if name not in required:
             step(f"regression test {name}", [*SUITE[:-1], name], task)
-    step("change review", ["node", REVIEW, "--base", "origin/dev", "--fail-on", "critical"], task)
+    step("change review", ["node", REVIEW, "--base", "origin/dev", "--fail-on", "critical",
+                           "--fallback-model", "off"], task)
     check(fence)
     inspect(root, branch, sha)  # tests/review must not have moved or dirtied anything
     try:
@@ -176,6 +193,14 @@ def verify(pattern, required):
 
 
 if __name__ == "__main__":
+    # A test may use disposable Git remotes; do not leak the real push hook.
+    if len(sys.argv) >= 4:
+        count = int(os.environ.get("GIT_CONFIG_COUNT", "0"))
+        if count >= 2 and os.environ.get(f"GIT_CONFIG_KEY_{count-1}") == "hook.megai-captain.command":
+            os.environ["GIT_CONFIG_COUNT"] = str(count - 2)
+            for i in (count-2, count-1):
+                for field in ("KEY", "VALUE"):
+                    os.environ.pop(f"GIT_CONFIG_{field}_{i}", None)
     verify(sys.argv[1], sys.argv[4:])
     if len(sys.argv) >= 4:
         # Fresh process so test imports cannot replace the final lease check.

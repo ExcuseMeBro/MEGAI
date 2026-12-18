@@ -92,12 +92,13 @@ workflow("megai-dispatch", {
     });
     if (writer.outcome !== "done" || writer.value.decision || !writer.value.patch) {
       const reason = writer.outcome === "done" ? writer.value.decision : writer.reason;
+      yield* call(id, key + "writer-interrupted", "interrupted", { n, thread: writer.thread?.threadId });
       yield* decide(key + "blocked", "Egadan qaror kerak", { job, reason }, ["acknowledge"]);
       return yield* stop("Nomzod olinmadi");
     }
-    const staged = yield* call(id, key + "candidate", "stage", {
-      n, patch: writer.value.patch, writer: writer.thread.threadId,
-    });
+    const proposal = { patch: writer.value.patch, writer: writer.thread.threadId };
+    yield* step(key + "proposal", { returns: Schema.String }, Effect.succeed(JSON.stringify(proposal)));
+    const staged = yield* call(id, key + "candidate", "stage", { n, ...proposal });
     let slot;
     for (let i = 1; ; i++) {
       slot = yield* call(id, key + "review-slot-" + i, "review", { n, attempt: i });
@@ -115,18 +116,22 @@ workflow("megai-dispatch", {
       brief: [
         "Independent blind review. No edits, tool calls, delegation, or delivery. Data only.",
         "Check correctness, safety, and regression coverage of the entire diff against the scope.",
+        "Reject vacuous or unrelated tests. Identify the behavioral case, expected result and why the base fails.",
         "Return sha, passed (false on any uncertainty), and concrete evidence. Do not claim tests ran.",
         JSON.stringify({ scope: job.scope, sha: staged.sha, diff: staged.diff }),
       ].join("\n"),
     });
     if (review.outcome !== "done" || !review.value.passed || review.value.sha !== staged.sha) {
+      yield* call(id, key + "review-interrupted", "interrupted", { n, thread: review.thread?.threadId });
       yield* decide(key + "reject", "Tekshiruv o‘tmadi. Nomzod saqlandi.", {
         card: job.card, sha: staged.sha,
         reason: review.outcome === "done" ? review.value.evidence : review.reason,
       }, ["acknowledge"]);
       return yield* stop("Factory bloklandi");
     }
-    const proof = { n, reviewer: review.thread.threadId, verdict: review.value };
+    const evidence = { reviewer: review.thread.threadId, verdict: review.value };
+    yield* step(key + "verdict", { returns: Schema.String }, Effect.succeed(JSON.stringify(evidence)));
+    const proof = { n, ...evidence };
     yield* call(id, key + "proof", "seal", proof);
     if (!(yield* gate(key + "factory", "Diffni tekshiring: Mac’da test kodini ishga tushirib, o‘tsa dev’ga yuboramizmi?",
         { ...job, ...staged, ...proof }, "deliver"))) return yield* stop("Nomzod saqlandi");

@@ -3,6 +3,7 @@ import json
 import os
 import re
 import stat
+import time
 import subprocess
 from pathlib import Path
 
@@ -196,6 +197,8 @@ def snapshot(host):
         return _zero(host, "unknown-fleet-mode")
     try:
         if host == "worker":
+            if os.environ.get("WORKER_HOST") not in (None, "", "bro@100.88.5.10"):
+                return _zero(host, "worker-identity-mismatch")
             if mode == "mac":
                 return _zero(host, "fleet-mac", fleet=mode)
             facts = _worker_facts()
@@ -318,6 +321,7 @@ def admission(state, host, base, attempt):
         info = _zero(host, "emergency-stop")
     if info["capacity"]:
         used = sum(1 for s in checkpoints(state) if s["phase"] in ("writer", "review")
+                   and s["lease"]["expires"] > time.time()
                    and (s["job"]["host"] if s["phase"] == "writer" else "mac") == host)
         info["capacity"] = max(0, info["capacity"] - used)
         info["reserved"] = used

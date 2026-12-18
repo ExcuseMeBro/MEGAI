@@ -74,7 +74,8 @@ class Quality(unittest.TestCase):
         self.assertEqual((result["sha"], result["main"], result["cleanup"], result["target"]), (self.sha, False, "ok", "origin/dev"))
         self.assertEqual(cq.SUITE, ("python3", "-B", "-I", str(ROOT / "lib/captain_quality.py"), "*captain*.py"))
         self.assertEqual(self.calls[0], [*cq.SUITE[:-1], "quality_x.py"])
-        self.assertEqual(self.calls[1], ["node", str(cq.REVIEW), "--base", "origin/dev", "--fail-on", "critical"])
+        self.assertEqual(self.calls[1], ["node", str(cq.REVIEW), "--base", "origin/dev", "--fail-on", "critical",
+                                         "--fallback-model", "off"])
         self.assertEqual(self.calls[2][1:], ["--remote", "origin", "--factory", self.sha, "task/x", "--verify", *cq.SUITE, "task/x", self.sha])
         self.assertTrue(self.fence.called)
 

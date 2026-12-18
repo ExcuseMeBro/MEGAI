@@ -88,6 +88,18 @@ class ResourcesTest(unittest.TestCase):
         self.assertTrue(15 <= bounded["min"] <= bounded["max"] <= 14400)
         self.assertGreater(res.window("unknown", -5, [-1], elapsed=-1, idle=-1)["max"], 0)
 
+    def test_mismatched_worker_and_expired_reservations(self):
+        state = self.stop.parent
+        with patch.dict(os.environ, {"WORKER_HOST": "other"}), patch.object(
+                res, "_worker_facts", side_effect=AssertionError):
+            self.assertEqual(res.snapshot("worker")["reason"], "worker-identity-mismatch")
+        checkpoint = state / "active.json"
+        with patch.object(res, "snapshot", side_effect=lambda host: {"capacity": 1}):
+            for expiry, remaining in [(1, 1), (10**12, 0)]:
+                checkpoint.write_text('{"phase":"writer","job":{"host":"mac"},"lease":{"expires":'
+                                      + str(expiry) + '}}')
+                self.assertEqual(res.admission(state, "mac", "", 1)["capacity"], remaining)
+
     def test_backoff_is_bounded(self):
         seq = [res.backoff(i) for i in range(1, 9)]
         self.assertEqual(seq[:6], [10, 20, 40, 80, 160, 300])

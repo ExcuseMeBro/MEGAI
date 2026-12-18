@@ -106,7 +106,11 @@ T3 jurnalini va `~/.megai/captain/<run>-<tartib>.json`ni saqlang; unda
 xususiy ma’lumotlar bor, ulashmang. Bekor qilingan ish `doing`da izoh
 bilan qoladi. Avval T3 qadami, worktree va `origin/dev`dagi SHAni tekshiring.
 `staging` yoki `delivering`da uzilgan ish, eskirgan lease yoki o‘zgargan baza
-avtomatik takrorlanmaydi. Server qayta boshlanganida o‘sha runni oching;
+avtomatik takrorlanmaydi. Tasdiqni kutish paytida lease eskirsa, o‘sha
+run kartani, bog‘liqlik va egalikni qayta tekshiradi. T3 tugallanmagan
+agent chaqiruvini bir marta takrorlashi mumkin. Agent javob bermasa yoki
+rad etsa, joy bo‘shaydi va holat saqlanadi; ikkinchi writer ochilmaydi.
+Server qayta boshlanganida o‘sha runni oching;
 yangi run ochishdan oldin eski ishni bekor qilib natijani solishtiring.
 Faqat yetkazilmagan va qayta bajarish xavfsiz kartani `todo`ga qaytaring.
 
