@@ -1,8 +1,9 @@
 """Integration with the installed T3 engine. Only the model call is a fixture."""
 import json
 import os
-from contextlib import contextmanager
+from contextlib import closing, contextmanager
 from pathlib import Path
+import select
 import signal
 import socket
 import subprocess
@@ -75,6 +76,26 @@ class CaptainTest(unittest.TestCase):
                         break
                 else:
                     self.fail("T3 exited before listening")
+                # Listening precedes CLI discovery. Wait for the server to publish
+                # its runtime file, not a fixed delay or a retry of workflow start.
+                directory = self.home / "userdata"
+                runtime = directory / "server-runtime.json"
+                if hasattr(select, "kqueue"):
+                    fd = os.open(directory, os.O_RDONLY)
+                    try:
+                        with closing(select.kqueue()) as queue:
+                            event = select.kevent(fd, filter=select.KQ_FILTER_VNODE,
+                                                  flags=select.KQ_EV_ADD | select.KQ_EV_CLEAR,
+                                                  fflags=select.KQ_NOTE_WRITE)
+                            queue.control([event], 0, 0)
+                            while not runtime.exists():
+                                if not queue.control(None, 1, 10):
+                                    self.fail("T3 did not publish runtime metadata")
+                    finally:
+                        os.close(fd)
+                else:
+                    self.cli("list", "--limit", "1", "--json")
+                self.assertEqual(json.loads(runtime.read_text())["port"], port)
                 signal.alarm(0)
                 yield
             finally:
