@@ -301,8 +301,7 @@ def estimate(state, item, elapsed=0, idle=0, review=False):
     return dict(window(kind, len(text), history, elapsed, idle), kind=kind)
 
 
-# Keep the worker's configuration and auth result on that host. The only
-# successful response is the checked project path, never the Pi JSON.
+# Only return the checked project and, for Direct, the default model identifiers.
 _WORKER_CHECK = """
 import json, os, subprocess, sys
 from pathlib import Path
@@ -316,7 +315,15 @@ def git(*args):
     env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
     return subprocess.run(["git", "--no-lazy-fetch", *args], env=env, cwd=project,
                           capture_output=True, text=True)
-base = git("rev-parse", "--show-toplevel", sys.argv[1] + "^{commit}")
+def lookup():
+    return git("rev-parse", "--show-toplevel", sys.argv[1] + "^{commit}")
+base = lookup()
+if base.returncode and sys.argv[2:] == ["direct"]:
+    origin = git("remote", "get-url", "origin").stdout.strip().lower().removesuffix(".git")
+    if origin in ("https://github.com/excusemebro/megai", "git@github.com:excusemebro/megai"):
+        # Update only the worker's remote-tracking ref. Never switch or change its working tree.
+        git("fetch", "--no-tags", "--no-recurse-submodules", "origin", "refs/heads/dev:refs/remotes/origin/dev")
+        base = lookup()
 refs = git("for-each-ref", "--count=1", "--format=%(refname)", "refs/replace/")
 if (base.returncode or base.stdout.splitlines() != [str(project), sys.argv[1]]
         or refs.returncode or refs.stdout):
@@ -324,10 +331,11 @@ if (base.returncode or base.stdout.splitlines() != [str(project), sys.argv[1]]
     sys.exit(1)
 agent = Path(os.environ.get("PI_CODING_AGENT_DIR", home / ".pi/agent"))
 t3 = Path(os.environ.get("T3CODE_HOME", home / ".t3"))
-instance = json.loads((t3 / "userdata/settings.json").read_text())["providerInstances"]["pi"]
+direct = sys.argv[2:] == ["direct"]
+instance = None if direct else json.loads((t3 / "userdata/settings.json").read_text())["providerInstances"]["pi"]
 settings = json.loads((agent / "settings.json").read_text())
 provider, model = settings["defaultProvider"], settings.get("defaultModel")
-if instance.get("driver") != "pi" or instance.get("enabled") is not True:
+if not direct and (instance.get("driver") != "pi" or instance.get("enabled") is not True):
     sys.exit(1)
 if not all(isinstance(v, str) and v.strip() for v in (provider, model)):
     sys.exit(1)
@@ -340,27 +348,38 @@ cmd = ["pi", "auth", "check", "--no-refresh", "--json", "--provider", provider, 
 result = subprocess.run(cmd, timeout=8, capture_output=True, text=True)
 if result.returncode or json.loads(result.stdout).get("status") != "ready":
     sys.exit(1)
-print(project)
+print(json.dumps([str(project), provider, model]) if direct else project)
 """
 
 
-def _worker_project(base):
-    # The linked host needs a pre-provisioned checkout. Never upload source or credentials.
+def _worker_project(base, *, direct=False):
+    # Admission needs a pre-provisioned checkout; it never uploads source or credentials.
     if not re.fullmatch("[0-9a-f]{40}", base):
         return None
-    links = _run(["t3", "environment", "list", "--json"])
-    if not links or links.returncode:
-        return None
-    matches = [e for e in json.loads(links.stdout) if e["label"] == "bro" and e["status"] == "reachable"
-               and e["environmentId"] == "496fd30b-3cd1-4dfc-901a-b29965174bad"]
-    if len(matches) != 1:
-        return None
-    result = _run([str(WORKER_BIN), "exec", "--", "python3", "-I", "-c", _WORKER_CHECK, base],
-                  timeout=15)
+    if not direct:
+        links = _run(["t3", "environment", "list", "--json"])
+        if not links or links.returncode:
+            return None
+        matches = [e for e in json.loads(links.stdout) if e["label"] == "bro" and e["status"] == "reachable"
+                   and e["environmentId"] == "496fd30b-3cd1-4dfc-901a-b29965174bad"]
+        if len(matches) != 1:
+            return None
+    args = [str(WORKER_BIN), "exec", "--", "python3", "-I", "-c", _WORKER_CHECK, base]
+    if direct:
+        args.append("direct")
+    result = _run(args, timeout=15)
     if not result:
         return None
     if result.stdout.strip() in ("worker-checkout-missing", "worker-base-unavailable"):
         return _zero("worker", result.stdout.strip())
+    if direct:
+        if result.returncode:
+            return None
+        project, provider, model = json.loads(result.stdout)
+        if project == "/home/bro/PROJECTS/MEGAI" and all(
+                isinstance(v, str) and v.strip() for v in (provider, model)):
+            return dict(project=project, remotePi=[provider, model])
+        return None
     if result.returncode or result.stdout.strip() != "/home/bro/PROJECTS/MEGAI":
         return None
     return dict(environment=matches[0]["environmentId"], project=result.stdout.strip())
@@ -373,14 +392,14 @@ def admission(state, host, base, attempt, *, direct=False):
     if info["capacity"]:
         used = sum(1 for s in checkpoints(state) if s["phase"] in ("writer", "review", "planning")
                    and s["lease"]["expires"] > time.time()
-                   and (s["job"]["host"] if s["phase"] == "writer" else "mac") == host)
+                   and (s["job"]["host"] if s["phase"] == "writer" else s.get("host", "mac")) == host)
         info["capacity"] = max(0, info["capacity"] - used)
         info["reserved"] = used
         if not info["capacity"]:
             info["reason"] = "captain-busy"
         elif host == "worker":
             try:
-                project = _worker_project(base)
+                project = _worker_project(base, direct=direct)
             except (KeyError, TypeError, ValueError):
                 project = None
             if not project:

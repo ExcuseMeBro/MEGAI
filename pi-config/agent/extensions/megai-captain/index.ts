@@ -53,7 +53,7 @@ export default function captain(pi: ExtensionAPI) {
     try {
       let line = event.text.slice("/captain".length).replace(/^ /, "");
       if (!line && !event.images?.length) {
-        const input = await ctx.ui.input("Captain · Brokan karta raqami, start <maqsad> yoki status");
+        const input = await ctx.ui.input("Captain · start <maqsad> — ijro, plan <maqsad> — faqat reja, karta raqami yoki status");
         if (!input) return handled;
         line = input;
       }

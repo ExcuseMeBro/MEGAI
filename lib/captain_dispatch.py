@@ -99,6 +99,12 @@ def reconcile(path, state):
     # Only non-executing waits can renew an expired grant, and only under the
     # original run lock. claim rechecks board fingerprint, dependencies and host.
     job = state["job"]
+    if state.get("batch"):
+        cards, lease = scheduler.group(BOARD, LEDGER, path.stem, job["scope"], state["ttl"])
+        require(cards == state["batch"] and lease["card"] == job["card"], "wrong group")
+        state["lease"] = lease
+        save(path, state)
+        return
     approval = job["scope"]["item"]["approval"]
     lease = scheduler.claim(BOARD, LEDGER, [approval], path.stem, job["host"], state["ttl"])
     require(lease and lease["card"] == job["card"], "lost reservation")

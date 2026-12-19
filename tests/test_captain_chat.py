@@ -296,8 +296,8 @@ print(json.dumps(dict(type="message_end",message=dict(role="assistant",provider=
     def test_no_workflow(self):
         self.fake_pi()
         dispatch.Dispatch.install_factory(self, False)
-        self.assertIn("two", self.rpc("start goal | verify"))
-        self.assertIn("two", self.rpc("start goal | verify"))
+        self.assertIn("two", self.rpc("plan goal | verify"))
+        self.assertIn("two", self.rpc("plan goal | verify"))
         self.assertIn("megai#1", self.rpc("1", ["Yopish"]))
         self.assertEqual(len((self.home / "calls").read_text().splitlines()), 1)
         self.assertFalse((self.home / ".megai/captain/leases.db").exists())
@@ -333,12 +333,12 @@ print(json.dumps(dict(type="message_end",message=dict(role="assistant",provider=
         state.mkdir(mode=0o700, parents=True)
         lock = state / "plan-other.json"
         lock.write_text(json.dumps(dict(phase="planning", lease=dict(expires=4102444800))))
-        for line, choices in (("start goal", ()), ("1", ["Ishni boshlash"])):
+        for line, choices in (("plan goal", ()), ("1", ["Ishni boshlash"])):
             self.assertIn("captain-busy", self.rpc(line, choices))
         self.assertFalse((self.home / "calls").exists())
         lock.unlink()
         (self.home / "overflow").touch()
-        self.assertIn("Bajarilmadi", self.rpc("start goal"))
+        self.assertIn("Bajarilmadi", self.rpc("plan goal"))
         self.assertFalse(list(state.glob("plan-*.*json")))
         self.assertFalse(list(state.glob("*.saved")))
 

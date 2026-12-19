@@ -2,7 +2,32 @@
 
 ## Direct — Mac’dagi Pi chatidan
 
-Workflows kerak emas. Masalan, `/captain 123` — faqat **megai#123**
+Workflows kerak emas. `/captain start Takror satrlarni olib tashla | Tartib saqlanadi`
+— **ishni boshlashga ruxsat**. Faqat reja uchun `/captain plan <maqsad>`.
+Ikkalasi ham `| mezon` qabul qiladi. `plan` Brokan yoki Gitga yozmaydi.
+
+- `start` Mac’dagi `megai` loyihasida 1–8 ta bog‘langan kartani birga yaratadi
+  va band qiladi. Boshqa kartalarni olmaydi. Pi/default bo‘sh joyga qarab
+  mustaqil qismlarni parallel tayyorlaydi. Har bir qism alohida fayllarda
+  ishlaydi. Bog‘liq qism oldingilarining natijasini kutadi.
+- Faqat bir qatlamli `lib/*.py`, `tests/*.py`, `docs/*.md` qo‘shish yoki
+  o‘zgartirish, jami 80 000 baytgacha. `unittest` shart. Mac’da Kiri avval
+  o‘zgargan testlarni tarmoqsiz va hostsiz (bind mount yo‘q) bajaradi.
+  Lokal `python@sha256:44a0a52367a650db49c0a09d2ecf3abf3940061538a3ec6ae456ba251bd3b149`
+  kerak. Mustaqil Pi review yoki test rad etsa, bir marta tuzatish sinab ko‘riladi.
+  Bitta umumiy SHA va diff ko‘rsatiladi. Faqat tasdiqdan keyin Mac’da to‘liq
+  Factory tekshiruvi va `origin/dev`ga push bo‘ladi.
+- O‘sha buyruqni takrorlash saqlangan ishga qaytadi, kartalarni ko‘paytirmaydi.
+  `/captain status`dagi guruhning birinchi raqami bilan tayyor diffga qaytish
+  yoki bandlovni yechish mumkin. Bo‘sh joy bo‘lmasa avtomatik fon navbati yo‘q.
+- `fleet mac` faqat Mac. Boshqa rejimlarda Mac sig‘imi yetmasa, maqsad,
+  mezonlar, kerakli kod va diff `bro` worker’dagi Pi/default’ga ham borishi
+  mumkin. Maxfiy ma’lumot yubormang. Worker’da mavjud MEGAI clone va Pi kerak;
+  commit yetishmasa, rasmiy origin’dan dev ref olinadi. Worker push qilmaydi.
+
+### Mavjud kartani tanlash
+
+Masalan, `/captain 123` — faqat **megai#123**
 kartasi. Raqam o‘rniga o‘zingiz ishlatmoqchi bo‘lgan kartani kiriting.
 
 1. Karta sarlavhasi va talablarini ko‘ring. **Ishni boshlash** faqat
@@ -21,10 +46,7 @@ kartasi. Raqam o‘rniga o‘zingiz ishlatmoqchi bo‘lgan kartani kiriting.
    ishning bandlovini tasdiq bilan yechadi. Fayllarni o‘chirmaydi va
    kartani avtomatik `todo`ga qaytarmaydi.
 
-Faqat reja kerak bo‘lsa: `/captain start Takror satrlarni olib tashla | Tartib saqlanadi`.
-Bir xil maqsad va mezonlar uchun saqlangan reja qaytadi.
-Reja karta yaratmaydi, ish boshlamaydi. Direct bitta Mac kartasi uchun;
-fon xizmati, avtomatik qayta urinish va worker ishlatmaydi.
+Mavjud kartani raqam bilan boshlash Mac’da qoladi.
 `megai-task-resources capacity` ishlashi kerak; noma’lum holat ishni to‘xtatadi.
 Direct boshqaruvi T3 sozlamasini talab qilmaydi. Factory’da eski
 integratsiya testlari uchun T3 CLI o‘rnatilgan bo‘lishi shart; ular

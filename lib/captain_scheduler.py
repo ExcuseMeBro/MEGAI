@@ -118,7 +118,52 @@ def _lease(row):
                 expires=row["expires"], recovery=bool(row["recovery"]))
 
 
+def group(board, ledger, owner, plan, ttl, *, create=False):
+    """Create and reserve all steps atomically. A lost reply can only reopen this group."""
+    _ttl(ttl)
+    with _db(board, ledger) as db:
+        row = db.execute("SELECT * FROM main.leases WHERE owner=?", (owner,)).fetchone()
+        if row is None:
+            if not create:
+                raise RuntimeError("missing group reservation")
+            project, = db.execute("SELECT id FROM b.projects WHERE slug='megai' AND archived=0")
+            members = {}
+            for task in plan["tasks"]:
+                deps = ", ".join(list(members)[i-1] for i in task["dependsOn"])
+                body = f'{plan["goal"]}\nPASS: {task["check"]}\nBog‘liq: {deps or "—"}'
+                cur = db.execute("""INSERT INTO b.tasks(project_id,title,description,status,position,tags)
+                    VALUES(?,?,?,'todo',0,'captain,auto')""", (project[0], task["title"], body))
+                card = f"megai#{cur.lastrowid}"
+                _move(db, card, "todo", "doing")
+                _note(db, card, f"Pi default · {owner} · birgalikda tekshirish va bitta dev tasdig‘i")
+                members[card] = _task(db, card)["fingerprint"]
+            approval = dict(group=members, dependencies=[], plan=plan)
+            first = next(iter(members))
+            db.execute("INSERT INTO main.leases VALUES (?,?,?,?,?,?,0)",
+                       (owner, first, json.dumps(approval), members[first], secrets.token_hex(24),
+                        time.time() + ttl))
+            row = db.execute("SELECT * FROM main.leases WHERE owner=?", (owner,)).fetchone()
+        _check(db, row)
+        approval = json.loads(row["approval"])
+        if approval.get("plan") != plan:
+            raise RuntimeError("group scope changed")
+        members = list(approval["group"])
+        return members, _renew(db, row, ttl)
+
+
+def _renew(db, row, ttl):
+    if row["expires"] <= time.time():
+        db.execute("UPDATE main.leases SET token=?, expires=?, recovery=1 WHERE owner=?",
+                   (secrets.token_hex(24), time.time() + ttl, row["owner"]))
+        row = db.execute("SELECT * FROM main.leases WHERE owner=?", (row["owner"],)).fetchone()
+    return _lease(row)
+
+
 def _check(db, row):
+    for card, fingerprint in json.loads(row["approval"]).get("group", {}).items():
+        member = _task(db, card)
+        if not _clear(member) or member["status"] != "doing" or member["fingerprint"] != fingerprint:
+            raise RuntimeError("group changed")
     task = _task(db, row["card"])
     if (not _clear(task) or task["status"] != "doing"
             or task["fingerprint"] != row["current"]
@@ -149,16 +194,12 @@ def claim(board: Path, ledger: Path, candidates: list[dict], owner: str,
             return db.execute("SELECT * FROM main.leases WHERE owner=?", (owner,)).fetchone()
 
         row = owned()
-        now = time.time()
         if row:
             c = approved.get(row["card"])
             if not c or c["host"] != host or json.loads(row["approval"]) != c:
                 return None
             _check(db, row)
-            if row["expires"] <= now:
-                db.execute("""UPDATE main.leases SET token=?, expires=?, recovery=1
-                    WHERE owner=?""", (secrets.token_hex(24), now + ttl, owner))
-            return _lease(owned())
+            return _renew(db, row, ttl)
         eligible = []
         for card, c in approved.items():
             if c["host"] != host:
@@ -210,14 +251,15 @@ def hold_run(board, ledger, run, phases):
     if not ledger.exists():
         return
     with _db(board, ledger) as db:
-        rows = db.execute("""SELECT owner, card FROM main.leases
+        rows = db.execute("""SELECT owner, card, approval FROM main.leases
             WHERE owner GLOB ? AND card IS NOT NULL""", (run + "-[0-9]*",)).fetchall()
-        for owner, card in rows:
+        for owner, card, approval in rows:
             db.execute("UPDATE main.leases SET card=NULL WHERE owner=?", (owner,))
-            if _task(db, card):
-                phase = phases.get(owner, "claim")
-                _note(db, card, "Captain stopped at " + phase + " · " + owner
-                      + ". Inspect checkpoint before returning to todo.")
+            for member in json.loads(approval).get("group", [card]):
+                if _task(db, member):
+                    phase = phases.get(owner, "claim")
+                    _note(db, member, "Captain stopped at " + phase + " · " + owner
+                          + ". Inspect checkpoint before returning to todo.")
 
 
 def finish(board, ledger, lease, status, note=None):
@@ -231,8 +273,9 @@ def finish(board, ledger, lease, status, note=None):
         row = _live(db, lease)
         if status == "todo" and row["recovery"]:
             raise RuntimeError("recovered work requires reconciliation")
-        _move(db, row["card"], "doing", status)
-        if note:
-            _note(db, row["card"], note)
+        for card in json.loads(row["approval"]).get("group", [row["card"]]):
+            _move(db, card, "doing", status)
+            if note:
+                _note(db, card, note)
         # Retire this owner permanently so a delayed claim replay cannot start new work.
         db.execute("UPDATE main.leases SET card=NULL WHERE owner=?", (row["owner"],))
