@@ -177,7 +177,14 @@ printf '{"status":"%s"}' "$READY" """)
                     (home / ".pi/agent/settings.json").write_text(json.dumps(
                         dict(defaultProvider="fixture", **config)))
                     self.assertEqual(res.admission(home, "worker", base, 1)["capacity"], 0)
+            (home / ".pi/agent/settings.json").write_text(json.dumps(dict(
+                defaultProvider="fixture", defaultModel="remote-model")))
             project.rename(home / "moved")
+            with self.subTest("plan needs Pi only, not a Git checkout"):
+                result = subprocess.run(["python3", "-I", "-c", res._WORKER_CHECK, "", "direct"],
+                                        capture_output=True, text=True)
+                self.assertEqual(result.returncode, 0, result.stdout)
+                self.assertEqual(json.loads(result.stdout)[1:], ["fixture", "remote-model"])
             missing = res.admission(home, "worker", base, 1)
             self.assertEqual((missing["capacity"], missing["reason"]), (0, "worker-checkout-missing"))
 

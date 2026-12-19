@@ -207,7 +207,12 @@ def claim(board: Path, ledger: Path, candidates: list[dict], owner: str,
             t = _task(db, card)
             if (not _clear(t) or t["status"] != "todo" or t["fingerprint"] != c["fingerprint"]
                     or not _ready(db, c)
-                    or db.execute("SELECT 1 FROM main.leases WHERE card=?", (card,)).fetchone()):
+                    # BEGIN IMMEDIATE serializes claims. Every live group member is
+                    # reserved, even if a board edit has returned it to todo.
+                    or db.execute("""SELECT 1 FROM main.leases AS l
+                       WHERE l.card IS NOT NULL AND (l.card=? OR EXISTS (
+                           SELECT 1 FROM json_each(l.approval, '$.group') WHERE key=?))""",
+                                  (card, card)).fetchone()):
                 continue
             eligible.append((_PRIORITY.index(t["priority"]), t["position"], t["id"], card))
         if not eligible:

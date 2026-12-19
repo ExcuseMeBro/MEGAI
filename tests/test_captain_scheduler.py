@@ -44,6 +44,15 @@ class Scheduler(unittest.TestCase):
     def take(self, owner, *cards):
         return s.claim(self.b, self.l, list(cards), owner, "mac", 10)
 
+    def test_group_excludes_competing_claim_until_released(self):
+        task = dict(title="step", check="ok", dependsOn=[])
+        plan = dict(goal="sum", tasks=[task, task])
+        s.group(self.b, self.l, "a"*32 + "-1", plan, 30, create=True)
+        self.sql("UPDATE tasks SET status='todo' WHERE id=5")
+        self.assertIsNone(self.take("other", self.candidate(5)))
+        s.hold_run(self.b, self.l, "a"*32, {})
+        self.assertTrue(self.take("other", self.candidate(5)))
+
     def test_race(self):
         c, gate = self.candidate(), Barrier(10)
         def race(i):

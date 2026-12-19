@@ -1,6 +1,6 @@
 # Checks
 
-- `PYTHONPATH=tests python3 -B -m unittest test_captain_start.Start test_captain_chat.Chat.test_no_workflow` passes: Direct `start` reaches a single dev approval, `plan` never claims cards, and changed scope blocks the entire batch (source: megai#2528)
+- `PYTHONPATH=tests python3 -B -m unittest test_captain_start test_captain_scheduler test_captain_chat.Chat.test_no_workflow` passes: Direct `start` reserves all cards, rejects incomplete test runs, bounds repairs and requires one dev approval; `plan` never claims cards (source: megai#2528)
 
 - From repo root, `PYTHONPATH=tests python3 -B -m unittest test_captain_chat.Chat.test_pi_input test_captain_chat.Chat.test_no_workflow test_captain_chat.Chat.test_chat_approval_and_dev_delivery` passes: native Pi answers Captain without a reporting model and refuses dev delivery under active review, regression or diff gates (source: megai#2528)
 

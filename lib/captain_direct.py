@@ -147,8 +147,7 @@ def plan(text):
     with d.locked("plan-" + key):
         if not file.exists():
             seconds = d.resources.window("plan", len(text), [])["max"]
-            base = d.command("git", "rev-parse", "refs/remotes/origin/dev").strip()
-            with auto.slots(base, 1, seconds, emit) as slots:
+            with auto.slots("", 1, seconds, emit) as slots:
                 if not slots:
                     return
                 _, result = model('Plan only in the goal language. Return {"tasks":["concrete step — verifiable check",'

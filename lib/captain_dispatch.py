@@ -39,8 +39,10 @@ def locked(name, *, wait=True):
 
 
 def save(path, state):
-    with tempfile.NamedTemporaryFile(mode="w", dir=STATE, delete=False) as file:
-        json.dump(state, file, allow_nan=False)
+    payload = json.dumps(state, ensure_ascii=False, allow_nan=False).encode()
+    require(len(payload) <= 1_000_000, "checkpoint too large")
+    with tempfile.NamedTemporaryFile(mode="wb", dir=STATE, delete=False) as file:
+        file.write(payload)
         file.flush()
         os.fsync(file.fileno())
     os.replace(file.name, path)

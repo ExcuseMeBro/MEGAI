@@ -16,7 +16,9 @@ Ikkalasi ham `| mezon` qabul qiladi. `plan` Brokan yoki Gitga yozmaydi.
   Lokal `python@sha256:44a0a52367a650db49c0a09d2ecf3abf3940061538a3ec6ae456ba251bd3b149`
   kerak. Mustaqil Pi review yoki test rad etsa, bir marta tuzatish sinab ko‘riladi.
   Bitta umumiy SHA va diff ko‘rsatiladi. Faqat tasdiqdan keyin Mac’da to‘liq
-  Factory tekshiruvi va `origin/dev`ga push bo‘ladi.
+  Factory tekshiruvi va `origin/dev`ga push bo‘ladi. Direct uchun Workflows’ni
+  yoqish shart emas. Factory eski integratsiyalarni ham tekshiradi, shu sababli
+  Mac’da `t3` CLI o‘rnatilgan bo‘lishi kerak.
 - O‘sha buyruqni takrorlash saqlangan ishga qaytadi, kartalarni ko‘paytirmaydi.
   `/captain status`dagi guruhning birinchi raqami bilan tayyor diffga qaytish
   yoki bandlovni yechish mumkin. Bo‘sh joy bo‘lmasa avtomatik fon navbati yo‘q.

@@ -3,11 +3,31 @@ import json
 import os
 import sqlite3
 import subprocess
+import sys
+import tempfile
+from pathlib import Path
 import unittest
 from contextlib import closing
 
 import test_captain_chat as chat
 import test_captain_dispatch as dispatch
+
+
+class Probe(unittest.TestCase):
+    def test_completion_required_for_every_module(self):
+        sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "lib"))
+        try:
+            from captain_auto import PROBE
+        finally:
+            sys.path.pop(0)
+        good = "import unittest\nclass Check(unittest.TestCase):\n def test_one(self): pass\n"
+        for body, expected in [(good, 0), ("raise SystemExit(0)", 1), ("import os; os._exit(0)", 1)]:
+            with self.subTest(body=body), tempfile.TemporaryDirectory() as tmp:
+                files = {"tests/first.py": body, "tests/second.py": good}
+                payload = json.dumps(dict(files=files, tests=list(files)))
+                result = subprocess.run([sys.executable, "-ISB", "-c", PROBE],
+                                        input=payload, text=True, cwd=tmp, capture_output=True)
+                self.assertEqual(result.returncode, expected, result.stderr)
 
 
 class Start(unittest.TestCase):
@@ -44,8 +64,15 @@ elif "step" in data:
             else:
                 assert (home/"parallel").read_text() == "hello"
         reply = {"files":{"lib/first.py":"x=1\n"} if n==1 else {"lib/second.py":"y=2\n"}}
+        if (home/"big").exists():
+            reply["files"][next(iter(reply["files"]))] += "#" + "я"*21000
+        if (home/"cr").exists():
+            reply["files"]["lib/first.py"] = "x=1\ry=2\n"
 elif "repair" in data:
     reply = {"files":{"lib/second.py":"y=2 # fixed\n"}}
+    if (home/"blocked").exists():
+        with (home/"attempts").open("a") as out: out.write("!")
+        reply = {"blocked":"out of scope"}
 elif "sha" in data:
     reply = {"sha":data["sha"], "passed":not (home/"reject").exists(), "evidence":"sum reviewed"}
     (home/"reject").unlink(missing_ok=True)
@@ -62,6 +89,7 @@ assert all(k in sys.argv for k in ("--network=none","--read-only","--rm","--pull
 assert not any(k in sys.argv for k in ("--volume","-v","--mount"))
 payload=json.load(sys.stdin)
 assert "lib/first.py" in payload["files"]
+assert "scripts/megai_deliver.py" in payload["files"]
 with (h/"checks").open("a") as f: print(payload["tests"],file=f)
 if (h/"red").exists():
     (h/"red").unlink()
@@ -100,6 +128,26 @@ else echo 2; fi
         self.assertIn(self.head(), self.rpc("start sum"))
         self.assertEqual(calls, (self.home/"calls").read_bytes())
         self.assertFalse((self.home/"unexpected-t3").exists())
+
+    def test_oversized_batch_never_persists(self):
+        (self.home/"big").touch()
+        self.assertIn("Bajarilmadi", self.rpc("start sum"))
+        path, = self.state.glob("*-1.json")
+        self.assertLessEqual(len(json.loads(path.read_text())["steps"]), 1)
+        self.assertIn("megai#6", self.rpc("status"))
+
+    def test_non_lf_never_staged(self):
+        (self.home/"cr").touch()
+        self.assertIn("Bajarilmadi", self.rpc("start sum"))
+        path, = self.state.glob("*-1.json")
+        self.assertFalse(json.loads(path.read_text())["steps"])
+
+    def test_blocked_repair_stays_blocked(self):
+        (self.home/"red").touch()
+        (self.home/"blocked").touch()
+        self.rpc("start sum")
+        self.rpc("start sum")
+        self.assertEqual((self.home/"attempts").read_text(), "!")
 
     def test_repair_then_review(self):
         (self.home/"red").touch()

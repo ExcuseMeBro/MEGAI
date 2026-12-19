@@ -72,11 +72,13 @@ def validate(tasks):
                 and len(deps) == len(set(deps)), "invalid dependencies")
 
 
-def manifest(base):
+def manifest(base, *, probe=False):
     files = {}
     for entry in d.command("git", "--no-replace-objects", "ls-tree", "-rz", base).rstrip("\0").split("\0"):
         meta, name = entry.split("\t", 1)
-        if PATH.fullmatch(name):
+        if probe and name == "scripts/megai_deliver.py" and meta.startswith(("100644 blob ", "100755 blob ")):
+            files[name] = meta.split()[-1]
+        elif PATH.fullmatch(name):
             files[name] = meta.split()[-1] if meta.startswith("100644 blob ") else None
     return files
 
@@ -97,7 +99,7 @@ def changes(result, forbidden):
     require(type(files) is dict and 1 <= len(files) <= 12, "invalid output")
     for name, content in files.items():
         require(len(name) <= 160 and PATH.fullmatch(name) and name.casefold() not in forbidden
-                and isinstance(content, str) and content.strip() and "\0" not in content, "bad file")
+                and isinstance(content, str) and content.strip() and not re.search(r"[\x00-\x08\x0b-\x1f\x7f]", content), "bad file")
     require(sum(len(v.encode()) for v in files.values()) <= 80000, "output too large")
     return files
 
@@ -115,6 +117,11 @@ def propose(model, plan, step, completed, files, slot, seconds):
         read = sources(files, names, 100000)
         writer, result = model(brief, dict(data, sources=read), deadline-time.monotonic(), slot)
     return writer, changes(result, {n.casefold() for n in files if n not in read})
+
+
+def check_size(steps):
+    require(sum(len(v.encode()) for files in steps for v in files.values()) <= 80000,
+            "combined output too large")
 
 
 def implement(path, state, model, emit):
@@ -141,6 +148,7 @@ def implement(path, state, model, emit):
                     used = {k.casefold() for step in done.values() for k in step}
                     require(not used.intersection(k.casefold() for k in edits), "parallel edit conflict")
                     d.fence(state)
+                    check_size([*done.values(), edits])
                     done[str(n)] = edits
                     state["writers"].append(writer)
                     d.save(path, state)
@@ -173,25 +181,38 @@ def candidate(base, files, card):
 
 # Offline scratch only. The approved Factory suite still runs against the exact SHA.
 PROBE = """
-import json,sys,unittest
+import json,os,subprocess,sys
 from pathlib import Path
 data=json.load(sys.stdin)
 for name,body in data["files"].items():
     p=Path(name)
     p.parent.mkdir(exist_ok=True)
-    p.write_text(body)
+    p.write_text(body, encoding="utf-8")
+runner = '''
+import os,sys,unittest
 sys.path[:0]=['tests','.']
+suite=unittest.defaultTestLoader.loadTestsFromName(sys.argv[1])
+result=unittest.TextTestRunner().run(suite)
+if not result.wasSuccessful() or result.testsRun <= len(result.skipped):
+    sys.exit(1)
+os.write(int(sys.argv[2]), b"done")
+'''
 for name in data["tests"]:
-    suite=unittest.defaultTestLoader.loadTestsFromName(Path(name).stem)
-    result=unittest.TextTestRunner().run(suite)
-    if not result.wasSuccessful() or result.testsRun <= len(result.skipped):
-        sys.exit(1)
+    # Exit zero during import is not evidence that the test runner finished.
+    r,w=os.pipe()
+    with os.fdopen(r,"rb",buffering=0) as receipt:
+        with os.fdopen(w,"wb"):
+            child=subprocess.run([sys.executable,"-ISB","-c",runner,Path(name).stem,str(w)],
+                                 pass_fds=(w,),stdin=subprocess.DEVNULL)
+        if child.returncode or receipt.read(5)!=b"done":
+            sys.exit(1)
 """
 
 
 def probe(owner, candidate, tests):
-    files = manifest(candidate["sha"])
+    files = manifest(candidate["sha"], probe=True)
     names = [name for name in files if name.startswith("lib/") and files[name]]
+    names.append("scripts/megai_deliver.py")
     payload = dict(tests=tests, files=sources(files, names + tests, 2000000))
     labels = json.loads(d.command(d.resources.RESOURCE_BIN, "labels", "--repo", str(d.ROOT),
                                   "--task", "captain-" + owner))
@@ -215,6 +236,9 @@ def verify(path, state, model, emit):
     while True:
         d.fence(state)
         if state.get("failure"):
+            if state.get("repairStarted") and "fixed" not in state:
+                emit("Tuzatish yakunlanmadi. Avtomatik takrorlanmaydi. Push yo‘q.", error=True)
+                return False
             if "fixed" in state:
                 emit("Tuzatishdan keyin ham tekshiruv o‘tmadi. Push yo‘q. " + state["failure"], error=True)
                 return False
@@ -222,16 +246,19 @@ def verify(path, state, model, emit):
             with slots(base, 1, seconds, emit) as grants:
                 if not grants:
                     return False
+                state["repairStarted"] = True
+                d.save(path, state)
                 emit("Pi · tuzatish va qayta tekshirish")
                 writer, result = model(WRITE + " Correct the failing proposal, returning changed files only.",
                                        dict(plan, repair=state["failure"], proposal=files), seconds, grants[0])
                 edits = changes(result, {n.casefold() for n in manifest(base) if n not in files})
                 files.update(edits)
+                check_size([files])
                 state["writers"].append(writer)
                 state.update(fixed=files, failure=None)
                 d.save(path, state)
         require(len({n.casefold() for n in files}) == len(files), "case collision")
-        require(sum(len(v.encode()) for v in files.values()) <= 80000, "combined output too large")
+        check_size([files])
         item, tests = candidate(base, files, state["job"]["card"])
         emit("Kiri · " + ", ".join(tests))
         if not probe(path.stem, item, tests):

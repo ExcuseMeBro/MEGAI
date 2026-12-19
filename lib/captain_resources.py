@@ -308,27 +308,28 @@ from pathlib import Path
 
 home = Path.home()
 project = home / "PROJECTS/MEGAI"
-if not project.is_dir() or project.resolve() != project:
-    print("worker-checkout-missing")
-    sys.exit(1)
-def git(*args):
-    env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
-    return subprocess.run(["git", "--no-lazy-fetch", *args], env=env, cwd=project,
-                          capture_output=True, text=True)
-def lookup():
-    return git("rev-parse", "--show-toplevel", sys.argv[1] + "^{commit}")
-base = lookup()
-if base.returncode and sys.argv[2:] == ["direct"]:
-    origin = git("remote", "get-url", "origin").stdout.strip().lower().removesuffix(".git")
-    if origin in ("https://github.com/excusemebro/megai", "git@github.com:excusemebro/megai"):
-        # Update only the worker's remote-tracking ref. Never switch or change its working tree.
-        git("fetch", "--no-tags", "--no-recurse-submodules", "origin", "refs/heads/dev:refs/remotes/origin/dev")
-        base = lookup()
-refs = git("for-each-ref", "--count=1", "--format=%(refname)", "refs/replace/")
-if (base.returncode or base.stdout.splitlines() != [str(project), sys.argv[1]]
-        or refs.returncode or refs.stdout):
-    print("worker-base-unavailable")
-    sys.exit(1)
+if sys.argv[1:] != ["", "direct"]:
+    if not project.is_dir() or project.resolve() != project:
+        print("worker-checkout-missing")
+        sys.exit(1)
+    def git(*args):
+        env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
+        return subprocess.run(["git", "--no-lazy-fetch", *args], env=env, cwd=project,
+                              capture_output=True, text=True)
+    def lookup():
+        return git("rev-parse", "--show-toplevel", sys.argv[1] + "^{commit}")
+    base = lookup()
+    if base.returncode and sys.argv[2:] == ["direct"]:
+        origin = git("remote", "get-url", "origin").stdout.strip().lower().removesuffix(".git")
+        if origin in ("https://github.com/excusemebro/megai", "git@github.com:excusemebro/megai"):
+            # Update only the worker's remote-tracking ref. Never switch or change its working tree.
+            git("fetch", "--no-tags", "--no-recurse-submodules", "origin", "refs/heads/dev:refs/remotes/origin/dev")
+            base = lookup()
+    refs = git("for-each-ref", "--count=1", "--format=%(refname)", "refs/replace/")
+    if (base.returncode or base.stdout.splitlines() != [str(project), sys.argv[1]]
+            or refs.returncode or refs.stdout):
+        print("worker-base-unavailable")
+        sys.exit(1)
 agent = Path(os.environ.get("PI_CODING_AGENT_DIR", home / ".pi/agent"))
 t3 = Path(os.environ.get("T3CODE_HOME", home / ".t3"))
 direct = sys.argv[2:] == ["direct"]
@@ -354,7 +355,7 @@ print(json.dumps([str(project), provider, model]) if direct else project)
 
 def _worker_project(base, *, direct=False):
     # Admission needs a pre-provisioned checkout; it never uploads source or credentials.
-    if not re.fullmatch("[0-9a-f]{40}", base):
+    if not (direct and base == "") and not re.fullmatch("[0-9a-f]{40}", base):
         return None
     if not direct:
         links = _run(["t3", "environment", "list", "--json"])
