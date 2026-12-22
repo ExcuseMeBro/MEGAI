@@ -23,6 +23,17 @@ LABELS = {m.PREFIX + "repo": "a" * 64, m.PREFIX + "task": "test-1", m.PREFIX + "
 SHA = "a" * 40
 
 
+PAGE = os.sysconf("SC_PAGE_SIZE")
+
+
+def vm_pages(*, used, cache=0, drop=()):
+    """vm_stat text for a 64 GiB Mac with this many GiB used and in file cache."""
+    pages = {"Pages free": 64 - used - cache, "Pages speculative": 0, "Pages wired down": 4,
+             "File-backed pages": cache, "Anonymous pages": used - 6, "Pages occupied by compressor": 2}
+    return "\n".join([f"Mach Virtual Memory Statistics: (page size of {PAGE} bytes)",
+                      *(f"{name}: {(gib << 30) // PAGE}." for name, gib in pages.items() if name not in drop)])
+
+
 class SlotTests(unittest.TestCase):
     def setUp(self):
         temp = tempfile.TemporaryDirectory()
@@ -30,8 +41,34 @@ class SlotTests(unittest.TestCase):
         self.home = Path(temp.name)
         self.lockdir = self.home / ".pi/agent"
         self.lockdir.mkdir(parents=True)
-        self.env = {**os.environ, "HOME": str(self.home), "MEGAI_HEAVY_SLOTS": "1"}
-        self.cli = [sys.executable, "-B", str(ROOT / "scripts/task_resources.py"), "slot"]
+        self.env = {**os.environ, "HOME": str(self.home), "MEGAI_HEAVY_SLOTS": "1",
+                    "TEST_VM": vm_pages(used=30), "TEST_LEVEL": "1"}
+        self.cli = self.slot_cli()
+
+    @staticmethod
+    def slot_cli(patches="", *args):
+        # Replace only the OS memory probes in the subprocess, so a test never depends on how
+        # busy this Mac is. The parser, deadlines, slot files and flock stay under test.
+        return [sys.executable, "-B", "-c", """
+import os
+import sys
+from pathlib import Path
+sys.path.insert(0, str(Path(sys.argv.pop(1)).parent))
+import task_resources
+
+real_run = task_resources.run
+
+def run(argv, **kwargs):
+    if argv == ["/usr/sbin/sysctl", "-n", "hw.memsize", "kern.memorystatus_vm_pressure_level"]:
+        return f"{64 << 30}\\n{os.environ['TEST_LEVEL']}\\n"
+    if argv == ["/usr/bin/vm_stat"]:
+        return os.environ["TEST_VM"]
+    return real_run(argv, **kwargs)
+
+task_resources.run = run
+""" + patches + """
+sys.exit(task_resources.main())
+""", str(ROOT / "scripts/task_resources.py"), *map(str, args), "slot"]
 
     def run_slot(self, *args):
         return subprocess.run([*self.cli, *args], env=self.env, capture_output=True,
@@ -87,32 +124,8 @@ class SlotTests(unittest.TestCase):
         self.assertEqual(self.finish(slot)[0], 0)
         self.assertTrue(Path(lock).is_file())
 
-    def memory_probes(self):
-        # Replace only the OS I/O seam in the subprocess. The public parser,
-        # deadlines, slot files and flock operations remain under test.
-        self.cli = [sys.executable, "-B", "-c", """
-import os
-import sys
-from pathlib import Path
-sys.path.insert(0, str(Path(sys.argv.pop(1)).parent))
-import task_resources
-
-def run(argv, *, timeout):
-    assert timeout > 0
-    if argv == ["/usr/sbin/sysctl", "-n", "hw.memsize", "vm.swapusage"]:
-        return "1000000\\n" + os.environ["TEST_SWAP"]
-    assert argv == ["/usr/bin/vm_stat"], argv
-    return "Mach Virtual Memory Statistics: (page size of 1000 bytes)\\n" + os.environ["TEST_VM"]
-
-task_resources.run = run
-sys.exit(task_resources.main())
-""", str(ROOT / "scripts/task_resources.py"), "slot"]
-        self.env.update(TEST_SWAP="total = 100.00M used = 80.00M free = 20.00M",
-                        TEST_VM="Pages stored in compressor: 799.")
-
     @unittest.skipUnless(sys.platform == "darwin", "uses macOS memory probes")
     def test_default_three_overlap_and_fourth_waits(self):
-        self.memory_probes()
         self.env.pop("MEGAI_HEAVY_SLOTS")
         holders = []
         for _ in range(3):
@@ -135,30 +148,51 @@ sys.exit(task_resources.main())
             self.assertIn(f"slot {i + 1}/3", self.finish(holders[i])[2])
 
     @unittest.skipUnless(sys.platform == "darwin", "uses macOS memory probes")
-    def test_pressure_or_missing_data_limits_admission_to_slot_one(self):
-        self.memory_probes()
+    def test_memory_budget_bounds_parallel_slots(self):
         self.env["MEGAI_HEAVY_SLOTS"] = "3"
-        healthy_vm, healthy_swap = self.env["TEST_VM"], self.env["TEST_SWAP"]
-        for vm, swap in (("Pages stored in compressor: 800.", healthy_swap),
-                         (healthy_vm, "total = 100.00M used = 81.00M free = 19.00M"),
-                         ("", healthy_swap), (healthy_vm, ""),
-                         ("Pages stored in compressor: -1.", healthy_swap),
-                         (healthy_vm, f"total = {'9' * 400}M used = 80M free = 20M")):
-            with self.subTest(vm=vm, swap=swap):
-                self.env.update(TEST_VM=vm, TEST_SWAP=swap)
-                holder = self.start_slot()
-                self.ready(holder)
-                result = self.run_slot("-t", "0.25", "--", "/usr/bin/true")
-                holder_status, _, holder_log = self.finish(holder)
+        # 60 GiB limit, 3 GiB a job: how many jobs this Mac admits at once.
+        for name, vm, level, admitted in (
+                ("roomy", vm_pages(used=30), "1", 3),
+                ("file cache is not usage", vm_pages(used=38, cache=25), "1", 3),
+                ("room for two", vm_pages(used=53), "1", 2),
+                ("one near the limit", vm_pages(used=59), "1", 1),
+                ("kernel warns", vm_pages(used=30), "2", 1),
+                ("at the limit", vm_pages(used=60), "1", 0),
+                ("kernel critical", vm_pages(used=30), "4", 0),
+                ("no reading", "", "1", 0),
+                ("no anonymous pages", vm_pages(used=30, drop=("Anonymous pages",)), "1", 0),
+                ("no wired pages", vm_pages(used=30, drop=("Pages wired down",)), "1", 0),
+                ("no compressor pages", vm_pages(used=30, drop=("Pages occupied by compressor",)), "1", 0)):
+            with self.subTest(name):
+                self.env.update(TEST_VM=vm, TEST_LEVEL=level)
+                holders = []
+                for _ in range(admitted):
+                    holders.append(self.start_slot())
+                    self.ready(holders[-1])
+                result = self.run_slot("-t", "0", "--", "/usr/bin/true")
                 self.assertEqual(result.returncode, 75, result.stderr)
-                self.assertIn("busy slots: 1", result.stderr)
-                self.assertEqual(holder_status, 0, holder_log)
-                self.assertIn("slot 1/3", holder_log)
-        self.assertFalse((self.lockdir / ".mac-heavy-test.2.lock").exists())
+                self.assertIn("busy slots: " + (", ".join(map(str, range(1, admitted + 1))) or "none"), result.stderr)
+                self.assertEqual("memory preflight restricted admission" in result.stderr, admitted < 3)
+                for i, holder in enumerate(holders):
+                    self.assertIn(f"slot {i + 1}/3", self.finish(holder)[2])
+
+    @unittest.skipUnless(sys.platform == "darwin", "uses macOS memory probes")
+    def test_a_waiting_job_starts_when_memory_frees_up(self):
+        reading = self.home / "vm"
+        reading.write_text(vm_pages(used=61))
+        self.cli = self.slot_cli("""
+reading = Path(sys.argv.pop(1))
+fixed = task_resources.run
+task_resources.run = lambda argv, **kw: reading.read_text() if argv == ["/usr/bin/vm_stat"] else fixed(argv, **kw)
+""", reading)
+        waiter = self.start_slot()
+        self.assertFalse(select.select([waiter.stdout], [], [], 0.6)[0])
+        reading.write_text(vm_pages(used=40))
+        self.ready(waiter)
+        self.assertEqual(self.finish(waiter)[0], 0)
 
     @unittest.skipUnless(sys.platform == "darwin", "uses macOS memory probes")
     def test_slot_count_clamps_to_one_and_six(self):
-        self.memory_probes()
         for configured, expected in (("0", 1), ("100", 6), ("invalid", 3)):
             with self.subTest(configured=configured):
                 self.env["MEGAI_HEAVY_SLOTS"] = configured
@@ -276,13 +310,8 @@ sys.exit(task_resources.main())
     def test_slot_stays_held_when_group_signal_is_denied(self):
         protected = self.home / "protected"
         protected.touch()
-        cli = [sys.executable, "-B", "-c", """
+        cli = self.slot_cli("""
 import errno
-import os
-import sys
-from pathlib import Path
-sys.path.insert(0, str(Path(sys.argv.pop(1)).parent))
-from task_resources import main
 protected = Path(sys.argv.pop(1))
 real_killpg = os.killpg
 notified = False
@@ -297,8 +326,7 @@ def killpg(pgid, signum):
     real_killpg(pgid, signum)
 
 os.killpg = killpg
-sys.exit(main())
-""", str(ROOT / "scripts/task_resources.py"), str(protected), "slot"]
+""", protected)
         holder = self.holder([*cli, "-t", "0", "--", "/usr/bin/true"])
         try:
             self.ready(holder)
@@ -326,15 +354,9 @@ sys.exit(main())
             marker = self.home / "too-late"
             # Simulate a competing writer consuming the space after select()
             # reported readiness, before the diagnostic actually writes.
-            ready_poll = [sys.executable, "-B", "-c", """
-import sys
-from pathlib import Path
-sys.path.insert(0, str(Path(sys.argv.pop(1)).parent))
-import task_resources
-
+            ready_poll = self.slot_cli("""
 task_resources.select.select = lambda _r, writable, _e, _t: ([], writable, [])
-sys.exit(task_resources.main())
-""", str(ROOT / "scripts/task_resources.py"), "slot"]
+""")
             with subprocess.Popen([*ready_poll, "-t", "0.25", "--", "/usr/bin/touch", str(marker)],
                                   env=self.env, stderr=pipe) as job:
                 pipe.close()
@@ -583,6 +605,23 @@ class LifecycleTests(unittest.TestCase):
             with self.assertRaises(installer.Refused):
                 installer.policy_block(repo / "docs/task-resources-policy.md")
 
+    def test_installer_keeps_to_the_chosen_codex_home(self):
+        script = ROOT / "scripts/install_task_resources.py"
+        with tempfile.TemporaryDirectory() as temp:
+            repo = Path(temp) / "repo"
+            for name in ("docs/task-resources-policy.md", "pi-config/agent/rules/task-resources.md", "pi-defaults/AGENTS.md"):
+                (repo / name).parent.mkdir(parents=True, exist_ok=True)
+                (repo / name).write_text((ROOT / name).read_text())
+            other = Path(temp) / "codex home"
+            for label, options, written in (("default", [], "default/.codex"), ("none", ["--no-codex"], None),
+                                            ("other", ["--codex-home", str(other)], "codex home")):
+                home = Path(temp) / label
+                subprocess.run([sys.executable, "-B", str(script), *options, str(home), str(repo)], check=True, capture_output=True)
+                self.assertTrue((home / ".claude/CLAUDE.md").is_file())
+                self.assertEqual((home / ".codex").exists(), label == "default")
+                if written:
+                    self.assertIn("megai:task-resources:begin", (Path(temp) / written / "AGENTS.md").read_text())
+
     def test_shared_policy_bytes(self):
         policy = (ROOT / "docs/task-resources-policy.md").read_text().strip()
         self.assertIn(policy, (ROOT / "pi-defaults/AGENTS.md").read_text())
@@ -815,12 +854,14 @@ class FakeSystem:
 
     def __init__(self, ps="", mem=8589934592,
                  swap="total = 4096.00M  used = 3072.00M  free = 1024.00M",
-                 vm=("Mach Virtual Memory Statistics: (page size of 16384 bytes)\n"
+                 vm=(f"Mach Virtual Memory Statistics: (page size of {PAGE} bytes)\n"
+                     "Anonymous pages: 500.\n"
                      "Pages stored in compressor: 1000.\n"
                      "Pages occupied by compressor: 900.\n"
                      "Pages wired down: 200.\n"),
-                 clients=(), top=""):
+                 clients=(), top="", level=1):
         self.ps, self.mem, self.swap, self.vm = ps, mem, swap, vm
+        self.level = level
         self.top = top
         self.clients = set(clients)
 
@@ -832,7 +873,9 @@ class FakeSystem:
                 return str(self.mem)
             if argv[2] == "vm.swapusage":
                 return self.swap
-        if argv[0] == "vm_stat":
+            if argv[2] == "kern.memorystatus_vm_pressure_level":
+                return str(self.level)
+        if argv[0] == "/usr/bin/vm_stat":
             return self.vm
         if argv[0] == "top":
             if self.top:
@@ -874,6 +917,15 @@ class MemoryTests(unittest.TestCase):
         self.assertIn("swap-pressure", reasons)
         self.assertIn("oversized-jvm-heap", reasons)
         self.assertNotIn("compressor-pressure", reasons)
+        self.assertNotIn("mac-admission-paused", reasons)
+        self.assertEqual(report["admission"]["used_bytes"], (500 + 900 + 200) * PAGE)
+
+    def test_report_says_when_new_jobs_are_paused(self):
+        for system in (FakeSystem(SERVER_PS, level=4), FakeSystem(SERVER_PS, vm="")):
+            with patch.object(m, "run", new=system):
+                report = m.memory_report(1)
+            self.assertEqual(report["admission"]["capacity"], 0)
+            self.assertIn("mac-admission-paused", {item["reason"] for item in report["warnings"]})
 
     def test_footprint_and_heavy_emulator_warning(self):
         top = ("PID    MEM    CMPRS  COMMAND\n"

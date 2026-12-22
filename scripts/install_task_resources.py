@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 """Install the task-resource helper and megai-deliver, and sync the policy block to agent configs."""
+import argparse
 import os
 import stat
 import sys
@@ -11,7 +12,8 @@ END = "<!-- megai:task-resources:end -->"
 HELPER = Path(__file__).with_name("task_resources.py")
 DELIVER = Path(__file__).with_name("megai_deliver.py")
 POLICY = Path(__file__).resolve().parents[1] / "docs/task-resources-policy.md"
-TARGETS = (".pi/agent/AGENTS.md", ".codex/AGENTS.md", ".claude/CLAUDE.md")
+TARGETS = (".pi/agent/AGENTS.md", ".claude/CLAUDE.md")
+DEFAULT_CODEX = object()
 RULE = "pi-config/agent/rules/task-resources.md"
 REPO_TARGETS = Path(__file__).resolve().parents[1]
 
@@ -61,8 +63,10 @@ def publish_executable(source, installed):
             temp.unlink(missing_ok=True)
 
 
-def install(home=None, repo=None):
+def install(home=None, repo=None, codex_home=DEFAULT_CODEX):
+    """`codex_home` is the Codex folder, ~/.codex by default; None leaves Codex alone."""
     home = Path(home or Path.home())
+    codex = home / ".codex" if codex_home is DEFAULT_CODEX else codex_home
     repo = Path(repo or REPO_TARGETS)
     block = policy_block(repo / "docs/task-resources-policy.md")
     installed = home / ".local/bin/megai-task-resources"
@@ -81,16 +85,23 @@ def install(home=None, repo=None):
         rule_target.parent.mkdir(parents=True, exist_ok=True)
         rule_target.write_bytes(rule.read_bytes())
         changed.append(str(rule_target))
-    for target in (repo / "pi-defaults/AGENTS.md", *(home / name for name in TARGETS)):
+    for target in (repo / "pi-defaults/AGENTS.md", *(home / name for name in TARGETS),
+                   *([Path(codex) / "AGENTS.md"] if codex else [])):
         if sync_block(target, block):
             changed.append(str(target))
     return changed
 
 
 def main(argv=None):
-    argv = list(sys.argv[1:] if argv is None else argv)
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("home", nargs="?")
+    parser.add_argument("repo", nargs="?")
+    codex = parser.add_mutually_exclusive_group()
+    codex.add_argument("--codex-home", type=Path, default=DEFAULT_CODEX)
+    codex.add_argument("--no-codex", dest="codex_home", action="store_const", const=None)
+    args = parser.parse_args(argv)
     try:
-        changed = install(home=argv[0] if argv else None, repo=argv[1] if len(argv) > 1 else None)
+        changed = install(args.home, args.repo, args.codex_home)
     except (Refused, OSError) as exc:
         print(f"Refused: {exc}", file=sys.stderr)
         return 2

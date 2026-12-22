@@ -26,7 +26,7 @@
 # counts for its side until it shows up as running (once, never twice), and sessions decide
 # one at a time, so parallel sessions do not all pick the same machine. A tie goes
 # to the worker. This Mac takes a job only while it has a free slot ($MEGAI_HEAVY_SLOTS,
-# default 3) and its load per CPU is under $FLEET_MAC_UP_TO (default 1.0). "This Mac"
+# default 3, capped by the live Mac RAM budget) and its load per CPU is under $FLEET_MAC_UP_TO (default 1.0). "This Mac"
 # means exit 3 ("run it on this Mac"), the same answer as for a worker that is off.
 # Never rebalanced: `--no-balance`, FLEET_BALANCE=off, `--detach`, `--light`, `exec`,
 # `agent start`, mode `mac+worker`, and a count that cannot be read.
@@ -314,18 +314,11 @@ local_jobs() {
     (base($3) == "megai-task-resources" && $4 == "slot") || (base($4) == "megai-task-resources" && $5 == "slot") { pid[$1] = $2 }
     END { n = 0; for (p in pid) if (!(pid[p] in pid)) n++; print n }'
 }
-# How many heavy jobs this Mac may hold: the slot helper's own bound, read the way it reads
-# it (scripts/task_resources.py heavy_slot_count: int() of MEGAI_HEAVY_SLOTS, default 3 when
-# it is not a number, then clamped to 1..6).
+# Use the slot helper's live physical RAM budget. A failed reading means worker.
 local_slots() {
-  local n="${MEGAI_HEAVY_SLOTS-3}"
-  n="${n#"${n%%[![:space:]]*}"}"; n="${n%"${n##*[![:space:]]}"}"
-  [[ "$n" =~ ^[+-]?[0-9]+(_[0-9]+)*$ ]] || { echo 3; return; }
-  case "$n" in -*) echo 1; return ;; esac
-  n="${n#+}"; n="${n//_/}"
-  while [ "${#n}" -gt 1 ] && [ "${n#0}" != "$n" ]; do n="${n#0}"; done
-  [ "${#n}" -le 2 ] || { echo 6; return; }
-  [ "$n" -ge 1 ] || n=1; [ "$n" -le 6 ] || n=6
+  local n
+  n=$("$HOME/.local/bin/megai-task-resources" capacity 2>/dev/null) || n=0
+  [[ "$n" =~ ^[0-6]$ ]] || n=0
   echo "$n"
 }
 # What this Mac placed in the last 30 seconds. A placed job takes a while to show up as a
@@ -388,7 +381,7 @@ forget_placed() {
   ledger_unlock
 }
 # Least connections, from PROBE_LOAD and this machine: prints
-# "mac|worker WORKER_JOBS MAC_JOBS WLOAD WCPUS MLOAD MCPUS", or nothing when a count is unknown.
+# "mac|worker WORKER_JOBS MAC_JOBS WLOAD WCPUS MLOAD MCPUS SLOTS", or nothing when a count is unknown.
 balance() {
   local mine jobs slots upto="${FLEET_MAC_UP_TO:-1.0}"
   [ -n "$PROBE_LOAD" ] || return 1
@@ -401,7 +394,7 @@ balance() {
     split(ARGV[1], w, " "); split(ARGV[2], m, " ")
     jw = (pw > w[1] + 0) ? pw : w[1] + 0; jm = (pm > jobs + 0) ? pm : jobs + 0
     side = (jm < jw && jm < slots && m[1] / m[2] < upto) ? "mac" : "worker"
-    print side, jw, jm, w[2], w[3], m[1], m[2] }' "$PROBE_LOAD" "$mine"
+    print side, jw, jm, w[2], w[3], m[1], m[2], slots }' "$PROBE_LOAD" "$mine"
 }
 # This wrapper is the Mac's; the gate always applies here. The worker PC has its own
 # wrapper (HOST bro@127.0.0.1) without a gate, so jobs started on the worker itself are
@@ -430,7 +423,7 @@ if [ "$cmd" = balance ]; then
   # shellcheck disable=SC2086
   set -- $v
   [ "$1" = mac ] && where="this Mac" || where="the worker"
-  echo "next heavy job: $where (least connections: worker $2 jobs, this Mac $3 of $(local_slots) slots; load $4 on $5 CPUs there, $6 on $7 here)"
+  echo "next heavy job: $where (least connections: worker $2 jobs, this Mac $3 active/pending, RAM budget $8 slots; load $4 on $5 CPUs there, $6 on $7 here)"
   exit 0
 fi
 # In auto the probe runs after a command's own validation, right before its first ssh,

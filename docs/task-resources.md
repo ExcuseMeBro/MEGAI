@@ -13,8 +13,9 @@ It copies the helper to `~/.local/bin`, makes it executable, and replaces the
 `megai:task-resources` block in `pi-defaults/AGENTS.md`, `~/.pi/agent/AGENTS.md`,
 `~/.codex/AGENTS.md` and `~/.claude/CLAUDE.md` with the exact bytes of
 `docs/task-resources-policy.md`; it is idempotent and refuses a policy file whose
-markers are missing. For an existing Mac, also refresh the slot guidance in
-`~/.pi/agent/AGENTS.md`, `~/.pi/agent/rules/local-heavy-jobs.md` and the RPC hold
+markers are missing. `--codex-home DIR` writes to another Codex folder and `--no-codex`
+leaves Codex alone; `pi-config/install.sh` passes the restore's own choice. For an existing Mac, also refresh the slot guidance in
+`~/.pi/agent/AGENTS.md`, `~/.pi/agent/rules/fleet.md` and the RPC hold
 extension from `pi-config/agent/`, preserving local overrides, then run
 `python3 scripts/install_agent_sync.py --sync` to regenerate Claude/Codex rules.
 Keep the existing lock files. Run bounded foreground jobs; do not daemonize.

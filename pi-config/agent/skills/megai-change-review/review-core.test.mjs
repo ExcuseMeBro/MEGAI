@@ -1,7 +1,18 @@
 // node --test review-core.test.mjs — the pure parts of the Impact wiring.
 import assert from 'node:assert/strict';
+import { existsSync, readFileSync } from 'node:fs';
 import { test } from 'node:test';
-import { LIMITS, SLEEP_GAP_MS, awakeClock, buildPacket, goChanges, providerUnavailable, retryAfterSleep } from './review-core.mjs';
+import { LIMITS, SLEEP_GAP_MS, awakeClock, buildPacket, goChanges, reviewModel, providerUnavailable, retryAfterSleep } from './review-core.mjs';
+
+test('review inherits the Pi session, never another provider or a standalone thinking override', () => {
+  const settings = { defaultProvider: 'local', defaultModel: 'two', defaultThinkingLevel: 'high', modelThinkingLevels: { 'local/two': 'low' } };
+  assert.equal(reviewModel({ PI_PROVIDER: 'session', PI_MODEL: 'one', PI_REASONING_LEVEL: 'off' }, settings), 'session/one:off');
+  assert.equal(reviewModel({ PI_PROVIDER: 'session', PI_MODEL: 'one' }, settings), 'session/one');
+  assert.equal(reviewModel({ PI_MODEL: 'one' }, settings), null);
+  assert.equal(reviewModel({}, settings), 'local/two:low');
+  assert.equal(reviewModel({}, { ...settings, defaultModel: 'three' }), 'local/three:high');
+  assert.equal(reviewModel({}, {}), null);
+});
 
 const hdr = (f, from = `a/${f}`, to = `b/${f}`) => `diff --git a/${f} b/${f}\n--- ${from}\n+++ ${to}\n`;
 
@@ -103,4 +114,15 @@ test('providerUnavailable: quota, rate-limit and auth failures from the reviewer
   assert.equal(providerUnavailable(0, quota), null, 'a reviewer that exited 0 is not unavailable');
   assert.equal(providerUnavailable(1, 'TypeError: cannot read properties of undefined'), null, 'a crash is not a provider limit');
   assert.equal(providerUnavailable(1, ''), null);
+});
+
+// megai#2591: a CHECKS.md longer than the limit made every review "incomplete" (exit 2).
+const ROOT_CHECKS = new URL('../../../../CHECKS.md', import.meta.url);
+test('the CHECKS.md of this repository fits a packet whole; a longer one is still reported as cut', { skip: !existsSync(ROOT_CHECKS) }, () => {
+  const text = readFileSync(ROOT_CHECKS, 'utf8');
+  const build = (head) => buildPacket({ base: 'a', head: 'b', goal: 'g', diff: '', files: [], checks: { base: `${text}- one more\n`, fork: head, head } });
+  const packet = build(text);
+  assert.equal(packet.checksIncomplete, false);
+  assert.ok(!packet.text.includes('(cut)'));
+  assert.equal(build(text + '- x\n'.repeat(LIMITS.checks / 4)).checksIncomplete, true);
 });

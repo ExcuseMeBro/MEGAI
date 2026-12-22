@@ -1,6 +1,6 @@
 ---
 name: megai-acceptance
-description: Formal Pi acceptance for guarded risks or explicitly requested assurance; freeze criteria and collect source-current evidence.
+description: Formal acceptance for an explicit request, an existing frozen contract or a required project guard. Not routine verification or ordinary risk review.
 managed-by: megai
 ---
 

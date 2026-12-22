@@ -8,7 +8,7 @@ import type { ExtensionAPI } from '@earendil-works/pi-coding-agent';
 // `models` replaces the provider's whole list. Delete this directory to undo.
 const ID = 'deepseek-v4.1-flash';
 const KNOWN = {
-  id: ID, name: 'DeepSeek V4.1 Flash 1017', api: 'openai-completions', type: 'chat',
+  id: ID, name: 'DeepSeek V4.1 Flash 1214', api: 'openai-completions', type: 'chat',
   baseUrl: 'https://opencode.ai/inference/go/openai/v1', reasoning: true, input: ['text', 'image'],
   cost: { input: 0.15, output: 0.6, cacheRead: 0.003, cacheWrite: 0 }, contextWindow: 1000000, maxTokens: 384000,
   thinkingLevelMap: { off: null, minimal: null, low: 'low', medium: null, high: 'high', xhigh: null, max: 'max' },
@@ -22,7 +22,10 @@ const KNOWN = {
 function model() {
   try {
     const store = JSON.parse(readFileSync(join(homedir(), '.pi/agent/models-store.json'), 'utf8'));
-    return store['opencode-go'].models.find((m: { id: string }) => m.id === ID) ?? KNOWN;
+    const cached = store['opencode-go'].models.find((m: { id: string }) => m.id === ID);
+    // Go updated the same ID in place. Keep newer catalog names when they arrive.
+    if (cached?.name === 'DeepSeek V4.1 Flash 1017') return { ...cached, name: KNOWN.name };
+    return cached ?? KNOWN;
   } catch {
     return KNOWN;
   }

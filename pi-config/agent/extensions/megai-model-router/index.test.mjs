@@ -38,10 +38,18 @@ const SWITCHING = Symbol.for('megai.router.switching');
 const DS_LEVELS = { off: null, minimal: null, low: 'low', medium: null, high: 'high', xhigh: null, max: 'max' };
 const DS = { provider: 'opencode-go', id: 'deepseek-v4.1-flash' };
 
+test('no hooks or commands without an explicit router opt-in', () => {
+  for (const setting of [undefined, '0', 'off', 'false', 'typo']) {
+    if (setting === undefined) delete process.env.MEGAI_MODEL_ROUTER;
+    else process.env.MEGAI_MODEL_ROUTER = setting;
+    router(new Proxy({}, { get: (_, key) => assert.fail(`unexpected Pi access: ${String(key)}`) }));
+  }
+});
+
 function harness({ argv = [], env = {}, setModel = () => true, busy = false, model = DS, thinking = 'high', idle = true, saved = false, cwd,
   config = DEFAULT_CONFIG_FILE, stateDir = mkdtempSync(join(tmpdir(), 'router-state-')) } = {}) {
   process.argv = ['node', 'pi', ...argv];
-  delete process.env.MEGAI_MODEL_ROUTER;
+  process.env.MEGAI_MODEL_ROUTER = '1';
   delete process.env.MEGAI_FACTORY_PREP_WORKER;
   process.env.MEGAI_ROUTER_CONFIG = config;
   process.env.MEGAI_ROUTER_STATE_DIR = stateDir;
@@ -102,7 +110,6 @@ test('routes deep work to GPT and light questions back to DeepSeek', async () =>
 for (const [name, opts] of [['CLI --model', { argv: ['--model', 'opencode-go/deepseek-v4.1-flash'] }],
   ['CLI --models', { argv: ['--models', 'opencode-go/deepseek-v4.1-flash'] }],
   ['CLI --models=', { argv: ['--models=opencode-go/*'] }],
-  ['MEGAI_MODEL_ROUTER=0', { env: { MEGAI_MODEL_ROUTER: '0' } }],
   ['Factory worker', { env: { MEGAI_FACTORY_PREP_WORKER: '1' } }]]) {
   test(`${name}: hard off, and /route cannot turn it on`, async () => {
     const h = harness(opts);

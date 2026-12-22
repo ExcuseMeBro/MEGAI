@@ -10,7 +10,7 @@
 // Normal calls print nothing (the agent's own permission mode decides). When the boundary
 // cannot be loaded or throws, a shell or Brokan-destructive call is not waved through:
 // Claude asks, Codex denies. Unparseable hook input carries no tool to judge and passes.
-import { readFileSync } from 'node:fs';
+import { closeSync, fstatSync, openSync, readFileSync, readSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
@@ -43,6 +43,39 @@ function eventOf(input) {
   return command === null ? null : { toolName: 'bash', input: { command } };
 }
 
+// The user's latest own prompt in a Claude transcript (megai#2491): a protected push the
+// user asked for there runs without a second prompt. Tool results, meta/compact entries,
+// sidechains and subagent calls (their "user" is the parent agent) never count; the latest
+// genuine user turn decides. Reads at
+// most the last 8 MiB; an unreadable transcript just means no request (the prompt stays).
+const TAIL_BYTES = 8 * 1024 * 1024;
+function latestUserText(input) {
+  // Codex transcripts are a different format with injected context: no request is read there.
+  if (agent !== 'claude' || input?.agent_id || typeof input?.transcript_path !== 'string') return '';
+  let fd;
+  try {
+    fd = openSync(input.transcript_path, 'r');
+    const size = fstatSync(fd).size;
+    const length = Math.min(size, TAIL_BYTES);
+    const buf = Buffer.alloc(length);
+    readSync(fd, buf, 0, length, size - length);
+    const lines = buf.toString('utf8').split('\n');
+    for (let i = lines.length - 1; i >= 0; i -= 1) {
+      if (!lines[i].includes('"user"')) continue;
+      let entry;
+      // A corrupt record may be the latest turn: never fall back to an older request.
+      try { entry = JSON.parse(lines[i]); } catch { return ''; }
+      if (entry?.type !== 'user' || entry.isMeta || entry.isSidechain || entry.isCompactSummary) continue;
+      const content = entry.message?.content;
+      if (typeof content === 'string') return content;
+      if (Array.isArray(content) && content.some((b) => b?.type === 'tool_result')) continue;
+      // The latest genuine turn decides, even with no text (an image): never an older one.
+      return Array.isArray(content) ? content.filter((b) => b?.type === 'text' && typeof b.text === 'string').map((b) => b.text).join('\n') : '';
+    }
+  } catch { /* no transcript: no request */ } finally { if (fd !== undefined) closeSync(fd); }
+  return '';
+}
+
 function decide(decision, reason) {
   process.stdout.write(JSON.stringify({
     hookSpecificOutput: { hookEventName: 'PreToolUse', permissionDecision: decision, permissionDecisionReason: reason },
@@ -63,7 +96,7 @@ let verdict;
 let blockReason;
 try {
   const boundary = await import(pathToFileURL(BOUNDARY).href);
-  verdict = boundary.classify(event);
+  verdict = boundary.classify(event, { userText: event.toolName === 'bash' ? latestUserText(input) : '' });
   blockReason = boundary.blockReason;
 } catch (error) {
   const why = `MEGAI action boundary unavailable (${String(error?.code ?? error?.name ?? 'error')}); this call is not checked.`;

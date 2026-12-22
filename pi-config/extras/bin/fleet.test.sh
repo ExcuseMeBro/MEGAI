@@ -255,7 +255,12 @@ EOF
 printf '#!/bin/sh\ncat "%s/mps"\n' "$T" > "$T/bin/ps"
 chmod +x "$T/bin/ssh" "$T/bin/sysctl" "$T/bin/ps"
 export FLEET_BALANCE_LEDGER="$T/ledger"
-unset MEGAI_HEAVY_SLOTS FLEET_BALANCE FLEET_MAC_UP_TO
+unset FLEET_BALANCE FLEET_MAC_UP_TO
+# How many jobs this Mac admits comes from the slot helper; a stand-in answers with $T/mcap,
+# so no check depends on the memory this Mac has free right now.
+export HOME="$T/home"; mkdir -p "$HOME/.local/bin"
+printf '#!/bin/sh\n[ "$*" = capacity ] && cat "%s/mcap"\n' "$T" > "$HOME/.local/bin/megai-task-resources"
+chmod +x "$HOME/.local/bin/megai-task-resources"; echo 3 > "$T/mcap"
 git -C "$T" init -q bal && echo x > "$T/bal/a" && git -C "$T/bal" add a && git -C "$T/bal" commit -qm i || { echo "FAIL balance fixture repo"; exit 1; }
 # The worker reports $1 heavy jobs (load $2 on 20 CPUs); a new reading starts a new minute.
 wjobs() { printf 'fleet1 %s %s 20\n' "$1" "${2:-4.00}" > "$T/wload"; rm -f "$FLEET_PROBE_CACHE" "$FLEET_BALANCE_LEDGER"; }
@@ -292,7 +297,8 @@ check "worker 1, Mac 1: a tie goes to the worker again" "$(sent)" worker
 wjobs 2; mjobs 2; check "worker 2, Mac 2 running: a tie goes to the worker" "$(sent)" worker
 wjobs 3; mjobs 2; check "Mac jobs are counted once each (launcher, guardian and shell are one job)" "$(sent)" mac:3
 wjobs 9; mjobs 3; check "this Mac's slots are full: the job stays on the worker" "$(sent)" worker
-wjobs 9; mjobs 1; check "MEGAI_HEAVY_SLOTS bounds what this Mac takes" "$(MEGAI_HEAVY_SLOTS=1 sent)" worker
+wjobs 9; mjobs 1; echo 1 > "$T/mcap"; check "the live capacity bounds what this Mac takes" "$(sent)" worker
+echo 3 > "$T/mcap"
 wjobs 9; mjobs 0; echo 20.00 > "$T/mload"
 check "a saturated Mac (load 20 on 16 CPUs) takes nothing" "$(sent)" worker
 check "FLEET_MAC_UP_TO moves that limit" "$(wjobs 9; FLEET_MAC_UP_TO=2 sent)" mac:3
@@ -365,12 +371,16 @@ check "a process that only mentions the slot helper is not a job" "$(sent)" mac:
 wjobs 2; mjobs 0; echo "910     1 /Users/u/.local/bin/megai-task-resources slot -t 60 -- make" >> "$T/mps"
 echo "911     1 /usr/bin/python3 /Users/u/.local/bin/megai-task-resources slot -t 60 -- make" >> "$T/mps"
 check "the helper run directly or through an interpreter is a job each" "$(sent)" worker
-# This Mac's slot bound is read the way the slot helper reads it.
-wjobs 9; mjobs 1; check "MEGAI_HEAVY_SLOTS=001 is one slot" "$(MEGAI_HEAVY_SLOTS=001 sent)" worker
-wjobs 9; mjobs 1; check "MEGAI_HEAVY_SLOTS=' +1 ' is one slot" "$(MEGAI_HEAVY_SLOTS=' +1 ' sent)" worker
-wjobs 9; mjobs 1; check "MEGAI_HEAVY_SLOTS=-4 is one slot" "$(MEGAI_HEAVY_SLOTS=-4 sent)" worker
-wjobs 9; mjobs 4; check "MEGAI_HEAVY_SLOTS=99 is six slots" "$(MEGAI_HEAVY_SLOTS=99 sent)" mac:3
-wjobs 9; mjobs 2; check "MEGAI_HEAVY_SLOTS=many is the default three" "$(MEGAI_HEAVY_SLOTS=many sent)" mac:3
+# The live capacity: zero, an odd answer or no helper at all keep the job on the worker.
+wjobs 9; mjobs 0; echo 0 > "$T/mcap"; check "capacity 0: this Mac takes nothing" "$(sent)" worker
+wjobs 9; mjobs 4; echo 6 > "$T/mcap"; check "capacity 6: a fifth job still fits" "$(sent)" mac:3
+for answer in '' 7 -1 03 many '3 4'; do
+  wjobs 9; mjobs 0; printf '%s\n' "$answer" > "$T/mcap"
+  check "capacity '$answer' is not a reading" "$(sent)" worker
+done
+echo 3 > "$T/mcap"; mv "$HOME/.local/bin/megai-task-resources" "$T/helper"
+wjobs 9; mjobs 0; check "no slot helper: the job stays on the worker" "$(sent)" worker
+mv "$T/helper" "$HOME/.local/bin/megai-task-resources"
 # A ledger named "-" is a file, not stdin.
 wjobs 9; mjobs 0; printf '%s mac 3 t1\n' "$(date +%s)" > "$T/bal/-"
 check "a ledger named - is read as a file" "$(FLEET_BALANCE_LEDGER=- sent)" worker

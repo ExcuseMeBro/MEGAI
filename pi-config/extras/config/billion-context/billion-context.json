@@ -1,10 +1,30 @@
 {
-  "autoUpdate": false,
-  "autoRestartOnUpdate": false,
-  "advisoryCheck": false,
+  "providers": {},
   "pi": {
-    "subagents": false,
-    "commands": true,
-    "inline": true
+    "inline": false,
+    "subagents": {
+      "syncTimeoutMinutes": 0,
+      "asyncTimeoutMinutes": 0,
+      "idleTimeoutMinutes": 120,
+      "prompt": "Delegate completion notices ([acp_delegate completed] / [acp_delegate FAILED ⚠️]) are automated results, not user requests: read the result file if relevant, fold it in and continue the open objective; never restart or re-scope because of one. A FAILED run produced no usable result: before wrapping up, account for every runId and resume (resumeFrom) or re-dispatch as needed."
+    }
+  },
+  "port": 60829,
+  "host": "127.0.0.1",
+  "autoRestartOnUpdate": true,
+  "native": {
+    "attachPolicy": "global-fallback",
+    "attachUrl": "http://127.0.0.1:60829"
+  },
+  "claude": {
+    "nativePort": 60829
+  },
+  "mitm": {
+    "enabled": true,
+    "domains": [
+      "api.anthropic.com",
+      "api.openai.com",
+      "chatgpt.com"
+    ]
   }
 }

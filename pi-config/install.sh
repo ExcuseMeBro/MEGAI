@@ -1,12 +1,12 @@
 #!/usr/bin/env bash
 # Restore this Pi setup on a Mac (Apple silicon) with one command:
 #
-#   curl -fsSL https://raw.githubusercontent.com/ExcuseMeBro/MEGAI/pi/install.sh | bash
+#   curl -fsSL https://raw.githubusercontent.com/ExcuseMeBro/MEGAI/main/pi-config/install.sh | bash
 #
 # Installs, per user and without sudo:
 # - Pi, Pi-Bolt and the npm-installed Pi packages;
 # - the MCP servers (brokan, figma-console);
-# - megai-task-resources, megai-deliver and megai-task-metrics;
+# - megai-task-resources, megai-deliver, megai-task-metrics, megai-context, megai-agent-sync and megai-ci;
 # - this snapshot's config into ~/.pi/agent, and the Codex CLI config into ~/.codex.
 # Logins are left to you; the list is printed at the end.
 #
@@ -16,9 +16,9 @@
 set -euo pipefail
 
 REPO_URL="${PI_RESTORE_REPO:-https://github.com/ExcuseMeBro/MEGAI.git}"
-BRANCH="${PI_RESTORE_BRANCH:-pi}"
+BRANCH="${PI_RESTORE_BRANCH:-main}"
 
-# Run from a checkout of the branch; when piped from curl, fetch one first.
+# Run from a checkout; when piped from curl, fetch one first (old pi snapshots keep install.sh at the root).
 HERE=""
 src="${BASH_SOURCE[0]:-}"
 if [ -n "$src" ] && [ -f "$src" ]; then HERE=$(cd "$(dirname "$src")" && pwd); fi
@@ -26,6 +26,7 @@ if [ -z "$HERE" ] || [ ! -f "$HERE/versions.env" ] || [ ! -d "$HERE/agent" ]; th
 	command -v git >/dev/null || { echo "git is missing: run 'xcode-select --install', then run this again" >&2; exit 1; }
 	tmp=$(mktemp -d)
 	git clone -q --depth 1 -b "$BRANCH" "$REPO_URL" "$tmp/src"
+	[ -f "$tmp/src/pi-config/install.sh" ] && exec bash "$tmp/src/pi-config/install.sh" "$@"
 	exec bash "$tmp/src/install.sh" "$@"
 fi
 
@@ -131,6 +132,8 @@ if ! skip config; then
 	fi
 	for d in defaults extensions prompts rules skills local-packages; do rm -rf "${A:?}/$d"; done
 	(cd "$HERE/agent" && tar cf - .) | (cd "$A" && tar xf -)
+	# The ego-browser skill belongs to the ego lite app: link it only where the app installed it.
+	[ ! -d "$HOME/.local/share/ego/ego-skills" ] || ln -sfn "$HOME/.local/share/ego/ego-skills" "$A/skills/ego-browser"
 	if [ -n "$keep" ]; then mv "$keep/screens" "$A/skills/ui-taste/library/screens" && rmdir "$keep"; fi
 	# Retired (megai#1790): the ipython kernel and ECC are no longer part of this setup.
 	rm -rf "$A/uh-kernel" "$A/local-packages/ecc-pi-core-"*
@@ -215,7 +218,15 @@ if ! skip codex && [ -f "$HERE/codex/config.toml" ]; then
 	done
 	[ -d "$cbackup" ] && note "previous Codex config backed up to $cbackup"
 	cp "$HERE/codex/AGENTS.md" "$CX/AGENTS.md"
-	[ -f "$HERE/codex/hooks.json" ] && cp "$HERE/codex/hooks.json" "$CX/hooks.json"
+	# hooks.json names ~/.codex; a custom CODEX_HOME runs its own copy of the hook.
+	if [ -f "$HERE/codex/hooks.json" ]; then
+		python3 -I - "$HERE/codex/hooks.json" "$CX" "$HOME/.codex" <<'PY'
+import pathlib, sys
+src, home, default = sys.argv[1:4]
+text = pathlib.Path(src).read_text()
+pathlib.Path(home, "hooks.json").write_text(text if home == default else text.replace("$HOME/.codex/", home + "/"))
+PY
+	fi
 	cp "$HERE"/codex/hooks/*.mjs "$CX/hooks/" 2>/dev/null || true
 	missing=$(python3 -I - "$HERE/codex/config.toml" "$CX/config.toml" "$HOME" "$NODE" <<'PY'
 import os, re, sys, pathlib
@@ -351,22 +362,44 @@ if ! skip skillruntime && [ -f "$BLAST/go.mod" ]; then
 	fi
 fi
 
+# ---------------------------------------------------------------- MCP servers without a program
+# Every server whose program is still missing after the steps above would fail in each session, so
+# its entry is left out and named here. Pi and Codex are filtered on their own: either can be skipped.
+pi_mcp="$A/mcp.json"; codex_config="${CODEX_HOME:-$HOME/.codex}/config.toml"
+! skip config || pi_mcp=/nonexistent
+! skip codex || codex_config=/nonexistent
+left_out=$(PATH="$PATH:$BIN:$HOME/.cargo/bin:/opt/homebrew/bin:/usr/local/bin" python3 -I "$HERE/restore_mcp.py" "$pi_mcp" "$codex_config") || die "MCP servers"
+[ -z "$left_out" ] || while IFS= read -r line; do warn "MCP server left out, $line"; done <<<"$left_out"
+
 # ---------------------------------------------------------------- megai-task-resources, megai-deliver
 if ! skip megai; then
-	step "megai-task-resources, megai-deliver and megai-task-metrics (from MEGAI dev)"
+	step "megai-task-resources, megai-deliver, megai-task-metrics, megai-agent-sync, megai-ci"
 	tmp=$(mktemp -d)
-	if git clone -q --depth 1 -b dev "$REPO_URL" "$tmp/megai" >>"$LOG" 2>&1; then
-		quiet python3 "$tmp/megai/scripts/install_task_resources.py" "$HOME" "$tmp/megai"
+	# The tools of this same checkout; a config-only checkout takes them from the release branch.
+	if { [ -f "$HERE/../scripts/install_agent_sync.py" ] && ln -s "$(cd "$HERE/.." && pwd)" "$tmp/megai"; } ||
+		git clone -q --depth 1 -b main "$REPO_URL" "$tmp/megai" >>"$LOG" 2>&1; then
+		# A skipped or relocated Codex home stays skipped or relocated in both installers.
+		set -- --codex-home "${CODEX_HOME:-$HOME/.codex}"
+		! skip codex || set -- --no-codex
+		quiet python3 "$tmp/megai/scripts/install_task_resources.py" "$@" "$HOME" "$tmp/megai"
 		note "installed $BIN/megai-task-resources and $BIN/megai-deliver"
 		install -m 755 "$tmp/megai/scripts/megai_task_metrics.py" "$BIN/megai-task-metrics" 2>>"$LOG" &&
 			note "installed $BIN/megai-task-metrics" || warn "could not install megai-task-metrics (see log)"
+		install -m 755 "$tmp/megai/scripts/megai_context.py" "$BIN/megai-context" 2>>"$LOG" &&
+			note "installed $BIN/megai-context" || warn "could not install megai-context (see log)"
 		if [ -f "$tmp/megai/scripts/megai_notify.py" ]; then
 			install -m 755 "$tmp/megai/scripts/megai_notify.py" "$BIN/megai-notify" 2>>"$LOG" &&
 				note "installed $BIN/megai-notify (megai-agent-sync wires it into Claude Code and Codex)" ||
 				warn "could not install megai-notify (see log)"
 		fi
+		# Rules, skills, MCP and guards for Claude Code and Codex, plus the megai-ci push gate.
+		if python3 "$tmp/megai/scripts/install_agent_sync.py" --sync "$@" "$HOME" >>"$LOG" 2>&1; then
+			note "synced the other agents from ~/.pi/agent ($*) and registered the megai-ci push gate"
+		else
+			warn "megai-agent-sync did not finish (see log); run it again with: megai-agent-sync"
+		fi
 	else
-		warn "could not clone MEGAI dev; install megai-task-resources and megai-deliver later with scripts/install_task_resources.py, and megai-task-metrics with install -m 755 scripts/megai_task_metrics.py ~/.local/bin/megai-task-metrics"
+		warn "could not clone MEGAI; install megai-task-resources and megai-deliver later with scripts/install_task_resources.py, and megai-task-metrics with install -m 755 scripts/megai_task_metrics.py ~/.local/bin/megai-task-metrics"
 	fi
 	rm -rf "$tmp"
 fi

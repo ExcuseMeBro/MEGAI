@@ -57,7 +57,7 @@ elif sys.argv[1:5] == ["mcp", "remove", "-s", "user"]:
 FAKE_CODEX = """#!/usr/bin/env python3
 import hashlib, json, os, sys
 from pathlib import Path
-codex = Path(os.environ["HOME"]) / ".codex"
+codex = Path(os.environ.get("CODEX_HOME") or Path(os.environ["HOME"]) / ".codex")
 if sys.argv[1:] != ["app-server"]:
     sys.exit(0)
 for line in sys.stdin:
@@ -136,6 +136,8 @@ class AgentSyncTest(unittest.TestCase):
     def run_sync(self, *args, path=None, extra_env=None):
         env = {**os.environ, "HOME": str(self.home), "PATH": path or f"{self.bin}:/usr/bin:/bin",
                "PYTHONDONTWRITEBYTECODE": "1", **(extra_env or {})}
+        if not extra_env:
+            env.pop("CODEX_HOME", None)
         done = subprocess.run([sys.executable, str(SYNC), *args], env=env, capture_output=True, text=True,
                               timeout=60, check=False)
         self.assertEqual(done.returncode, 0, done.stderr)
@@ -462,6 +464,70 @@ class AgentSyncTest(unittest.TestCase):
         self.assertNotIn("megai-notify", (self.home / ".codex/hooks.json").read_text())
         self.assertNotIn("notify =", (self.home / ".codex/config.toml").read_text())
 
+    def codex_files(self):
+        return {name: value for name, value in self.snapshot().items() if "/.codex" in name}
+
+    def test_no_codex_leaves_the_codex_home_alone(self):
+        before = self.codex_files()
+        self.run_sync("--no-codex")
+        self.assertEqual(self.codex_files(), before)
+        self.assertIn("Pi rules.", (self.home / ".claude/CLAUDE.md").read_text())
+        self.assertIn("in sync", self.run_sync("--no-codex", "--check"))
+
+    def test_another_codex_home_gets_everything_and_the_default_one_nothing(self):
+        other = self.tmp / "codex home"
+        write(other / "config.toml", 'model = "m"\n')
+        write(other / "hooks/megai-keep-going.mjs", "// stop hook\n")
+        keep_going = f'PATH="/opt/homebrew/bin:/usr/local/bin:$PATH" node "{other}/hooks/megai-keep-going.mjs"'
+        write(other / "hooks.json", json.dumps({"hooks": {"Stop": [
+            {"hooks": [{"type": "command", "command": keep_going, "timeout": 10}]}]}}))
+        before = self.codex_files()
+        self.run_sync("--codex-home", str(other))
+        self.assertEqual(self.codex_files(), before)
+        self.assertIn("# Shared MEGAI rules (Codex)", (other / "AGENTS.md").read_text())
+        self.assertTrue((other / "skills/beta").is_symlink())
+        self.assertEqual((other / "hooks/keep-going-core.mjs").read_text(), "export const NUDGE = 'v2';\n")
+        config = (other / "config.toml").read_text()
+        self.assertIn("[mcp_servers.figma]", config)
+        # test-guard, action-boundary, tgrep-guard and the Stop hook of this home
+        self.assertEqual(config.count('trusted_hash = "sha256:'), 4)
+        self.assertIn("in sync", self.run_sync("--codex-home", str(other), "--check"))
+
+    def test_a_private_codex_home_of_the_calling_session_is_not_the_target(self):
+        private = self.tmp / "private"
+        private.mkdir()
+        # Its hooks carry the same commands, so reading them would leave the real home untrusted.
+        self.run_sync()
+        shutil.copy(self.home / ".codex/hooks.json", private / "hooks.json")
+        config = self.home / ".codex/config.toml"
+        trusted = config.read_text()
+        self.assertEqual(trusted.count('trusted_hash = "sha256:'), 4)
+        config.write_text(trusted.split("[hooks.state.")[0])
+        self.run_sync(extra_env={"CODEX_HOME": str(private)})
+        self.assertEqual(config.read_text().count(f'[hooks.state."{self.home}/.codex/hooks.json:'), 4)
+        self.assertEqual([path.name for path in private.iterdir()], ["hooks.json"])
+
+    def test_a_codex_home_behind_a_link_is_trusted(self):
+        real = self.tmp / "real codex"
+        shutil.copytree(self.home / ".codex", real)
+        link = self.tmp / "linked"
+        link.symlink_to(real)
+        self.run_sync("--codex-home", str(link))
+        self.assertIn('trusted_hash = "sha256:', (real / "config.toml").read_text())
+
+    def test_installer_passes_the_codex_choice_on(self):
+        for options, expected in (([], []), (["--no-codex"], ["--no-codex"]),
+                                  (["--codex-home", "/x y"], ["--codex-home", "/x y"])):
+            home = self.tmp / f"choice-{len(options)}"
+            code = ("import runpy, subprocess, sys; real = subprocess.run\n"
+                    "def run(cmd, **kw):\n"
+                    "    if cmd[0] == sys.executable: print('SYNC', cmd[2:]); return subprocess.CompletedProcess(cmd, 0)\n"
+                    "    return real(cmd, **kw)\n"
+                    "subprocess.run = run; sys.argv = sys.argv[1:]; runpy.run_path(sys.argv[0], run_name='__main__')")
+            out = subprocess.run([sys.executable, "-c", code, str(INSTALL), "--sync", *options, str(home)],
+                                 env={**os.environ, "HOME": str(home)}, capture_output=True, text=True, check=True).stdout
+            self.assertIn(f"SYNC {expected}", out)
+
     def test_installer_installs_and_is_idempotent(self):
         home = self.tmp / "fresh"
         env = {**os.environ, "HOME": str(home)}
@@ -478,9 +544,61 @@ class AgentSyncTest(unittest.TestCase):
         self.assertEqual((home / ".local/share/megai-agent-hooks/action-boundary.mjs").read_bytes(),
                          BOUNDARY_HOOK.read_bytes())
         self.assertEqual((home / ".local/share/megai-agent-hooks/tgrep-guard.mjs").read_bytes(), TGREP_HOOK.read_bytes())
+        for source, target in (("agent-hooks/no-coauthor.sh", ".claude/hooks/no-coauthor.sh"),
+                               ("megai_ci.py", ".local/bin/megai-ci"),
+                               ("megai-ci-pre-push", ".local/share/megai-ci/pre-push")):
+            self.assertEqual((home / target).read_bytes(), (ROOT / "scripts" / source).read_bytes(), target)
+            self.assertTrue(os.access(home / target, os.X_OK), target)
+        gate = subprocess.run(["git", "config", "--file", str(home / ".gitconfig"), "--get-regexp", "^hook"],
+                              capture_output=True, text=True, check=True).stdout.splitlines()
+        self.assertEqual(gate, [f"hook.megai-ci.command {home}/.local/share/megai-ci/pre-push",
+                                "hook.megai-ci.event pre-push"])
         second = subprocess.run([sys.executable, str(INSTALL), str(home)], env=env, capture_output=True,
                                 text=True, check=True).stdout
         self.assertIn("already installed", second)
+
+    def test_commit_hook_is_registered_once_and_trusted_where_it_is_installed(self):
+        command = 'bash "$HOME/.claude/hooks/no-coauthor.sh"'
+        self.run_sync()
+        self.assertNotIn("no-coauthor", (self.home / ".codex/hooks.json").read_text())
+        write(self.home / ".claude/hooks/no-coauthor.sh", "#!/bin/bash\n")
+        self.run_sync()
+        self.run_sync()
+        for path in (".claude/settings.json", ".codex/hooks.json"):
+            groups = json.loads((self.home / path).read_text())["hooks"]["PreToolUse"]
+            self.assertEqual([h["command"] for g in groups for h in g["hooks"]].count(command), 1, path)
+        self.assertEqual((self.home / ".codex/config.toml").read_text().count("trusted_hash"), 5)
+
+
+@unittest.skipUnless(shutil.which("jq"), "jq required")
+class CommitHookTest(unittest.TestCase):
+    def decision(self, command, field="command"):
+        return self.hook({"tool_input": {field: command}})
+
+    def hook(self, payload):
+        done = subprocess.run(["bash", str(ROOT / "scripts/agent-hooks/no-coauthor.sh")], text=True,
+                              input=json.dumps(payload), capture_output=True, check=True)
+        return json.loads(done.stdout)["hookSpecificOutput"]["permissionDecision"] if done.stdout else None
+
+    def test_attribution_is_denied_in_commit_and_pr_text_only(self):
+        for command in ('git commit -m "fix" -m "Co-Authored-By: X <x@example.invalid>"',
+                        'git -C /tmp/repo commit -m "Generated with [Claude Code](https://example.invalid)"',
+                        'gh pr create --title t --body "generated with claude code"',
+                        'git tag -a v1 -m "noreply@anthropic.com"'):
+            self.assertEqual(self.decision(command), "deny", command)
+        for command in ('git commit -m "fix: plain message"', 'git log --grep "Co-Authored-By:"',
+                        'gh pr create --title t --body "plain"', "ls"):
+            self.assertIsNone(self.decision(command), command)
+
+    def test_codex_shell_fields_and_argv_are_read(self):
+        bad = 'git commit -m "fix" -m "Co-Authored-By: X <x@example.invalid>"'
+        for field in ("command", "cmd", "script"):
+            self.assertEqual(self.decision(bad, field), "deny", field)
+            self.assertEqual(self.decision(["bash", "-lc", bad], field), "deny", field)
+            self.assertEqual(self.decision(["git", "commit", "-m", "x\n\nCo-Authored-By: X <x@example.invalid>"], field), "deny", field)
+            self.assertIsNone(self.decision(["git", "commit", "-m", "fix: plain"], field), field)
+        for payload in ({}, {"tool_input": None}, {"tool_input": "ls"}, {"tool_input": {"command": 5}}):
+            self.assertIsNone(self.hook(payload), payload)
 
 
 @unittest.skipUnless(shutil.which("node") and shutil.which("git"), "node and git required")

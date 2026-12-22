@@ -1,13 +1,13 @@
 {
-  "description": "MEGAI (synced from Pi): keep-going Stop hook, test-weakening push guard and action boundary.",
+  "description": "MEGAI (synced from Pi): keep-going Stop hook, test-weakening push guard, action boundary and tgrep guard.",
   "hooks": {
     "PreToolUse": [
       {
         "hooks": [
           {
+            "type": "command",
             "command": "PATH=\"/opt/homebrew/bin:/usr/local/bin:$PATH\" node \"$HOME/.local/share/megai-agent-hooks/test-guard.mjs\"",
-            "timeout": 30,
-            "type": "command"
+            "timeout": 30
           }
         ]
       },
@@ -19,24 +19,12 @@
             "timeout": 10
           }
         ]
-      }
-    ],
-    "SessionStart": [
-      {
-        "hooks": [
-          {
-            "command": "'/Users/user/.local/bin/jcode' setup-hotkey --notify-cli-launch codex",
-            "timeout": 5,
-            "type": "command"
-          }
-        ],
-        "matcher": "startup|resume"
       },
       {
         "hooks": [
           {
             "type": "command",
-            "command": "'/Users/user/.beacon/endpoint/hooks/beacon-hooks' --platform codex --log '/Users/user/.beacon/endpoint/logs/runtime.jsonl' --config '/Users/user/.beacon/endpoint/config.json' codex-session-context",
+            "command": "PATH=\"/opt/homebrew/bin:/usr/local/bin:$PATH\" node \"$HOME/.local/share/megai-agent-hooks/tgrep-guard.mjs\" --agent codex",
             "timeout": 10
           }
         ]
@@ -51,13 +39,15 @@
             "type": "command"
           }
         ]
-      },
+      }
+    ],
+    "UserPromptSubmit": [
       {
         "hooks": [
           {
             "type": "command",
-            "command": "'/Users/user/.beacon/endpoint/hooks/beacon-hooks' --platform codex --log '/Users/user/.beacon/endpoint/logs/runtime.jsonl' --config '/Users/user/.beacon/endpoint/config.json' codex-assistant-response",
-            "timeout": 10
+            "command": "PATH=\"/opt/homebrew/bin:/usr/local/bin:$PATH\" \"$HOME/.local/bin/megai-notify\" hook --agent codex --event start",
+            "timeout": 5
           }
         ]
       }

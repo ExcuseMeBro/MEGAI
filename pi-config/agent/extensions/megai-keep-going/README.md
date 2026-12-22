@@ -17,17 +17,12 @@ stops, it asks for a continuation with a short "decide and finish" nudge
 
 ## Independent completion check
 
-When no pattern matches, a cheap model on the **session's own provider** checks the
-run (default `openai/gpt-6-luna`; also `gpt-5.6-luna`, `gpt-5-nano`, `claude-haiku-5-5`
-if the provider has them). It reads the request, the final reply and a compact list of
-the run's tool calls, and answers `done`, `continue`, `blocked` or `question`. Only
-`continue` nudges (kind `judge`), and the nudge names the missing item. The check is
-skipped after a pattern match, for question prompts, reserved blockers and Factory
-markers. It adds about 3 seconds at the end of a run. A timeout (20 s), an error or an
-unparsable answer means no nudge.
-
-- `MEGAI_KEEP_GOING_JUDGE=off` disables it; `=provider/id` picks a model explicitly.
-  Only an explicit setting sends the transcript excerpt to another provider.
+Off by default: local patterns need no extra model call. To opt in, set
+`MEGAI_KEEP_GOING_JUDGE=provider/id`; unset it or use `off` to disable.
+The selected model receives the request, final reply and a compact tool-call list
+only when no pattern matched and no skip condition below applies. Only a
+`continue` verdict nudges. Missing model, timeout (20 s), error or invalid reply:
+no nudge and no fallback.
 
 ## Limits
 
