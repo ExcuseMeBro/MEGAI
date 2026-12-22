@@ -368,3 +368,90 @@ test('the Claude hook reads the latest real user prompt from the transcript (meg
     assert.equal(run([user('fix the bug')], {}, '--agent', 'codex'), 'deny');
   } finally { rmSync(home, { recursive: true, force: true }); }
 });
+
+// megai#2591: releases, deploys and data loss from AGENTS.md's approval list that used to run
+// without a prompt. The routine lists hold shapes agents really ran in the two weeks before.
+const asks = (category, commands) => {
+  for (const command of commands) assert.deepEqual(classify(bash(command)), { risk: 'approval', category }, command);
+};
+const runs = (commands) => { for (const command of commands) assert.equal(classify(bash(command)).risk, 'normal', command); };
+
+test('merging a PR, releasing, publishing and exposing a repo need approval (megai#2591)', () => {
+  asks('publish', ['gh pr merge 12 --merge', 'gh pr merge --admin --squash', 'gh -R o/r pr merge 12', 'cd /repo && gh pr merge 12 --merge 2>&1 | tail -3',
+    '/opt/homebrew/bin/gh pr merge 12', 'GH_TOKEN=x gh pr merge 12', 'echo 12 | xargs -n 1 gh pr merge --merge', "bash -c 'gh pr merge 12'",
+    'gh release create v1.2.0 --notes "x"', 'gh release delete v1.2.0 --yes', 'gh release upload v1 app.zip', 'gh repo delete o/r --yes', 'gh repo archive o/r',
+    'gh repo edit o/r --visibility public', 'gh repo create o/r --public --source .',
+    'gh api -X PUT repos/o/r/pulls/12/merge', 'gh api --method POST "repos/o/r/releases" -f tag_name=v1', 'gh api repos/o/r/releases -f tag_name=v1',
+    'gh api -X PATCH repos/o/r/git/refs/heads/main -f sha=abc', "gh api graphql -f query='mutation { mergePullRequest(input: {}) { clientMutationId } }'",
+    'pnpm publish', 'pnpm --filter web publish --access public', 'bun publish', 'yarn npm publish', 'cargo publish', 'uv publish', 'uv run twine upload dist/*', 'gem push x.gem',
+    'docker buildx build --platform linux/amd64 --push -t r/x .', 'docker compose push', 'eas build -p ios --auto-submit', 'bundle exec fastlane ios release',
+    'xcrun altool --upload-app -f app.ipa']);
+  runs(['gh pr view 12', 'gh pr create --base main --head dev --title "x"', 'gh pr merge --help', 'gh pr merge 12 --disable-auto', 'gh pr list --search "merge"', 'gh release list', 'gh release view v1',
+    'gh repo view o/r', 'gh repo create o/r --private', 'gh api repos/o/r/pulls/12', 'gh api repos/o/r/releases/latest', 'gh api repos/o/r/releases/generate-notes -f tag_name=v1',
+    'gh api -X POST repos/o/r/issues/1/comments -f body=x', 'pnpm publish --dry-run', 'cargo publish --dry-run', 'npm run build', 'docker build -t x .', 'eas build -p ios --profile preview',
+    'rg "gh pr merge" docs', 'git commit -m "docs: gh release create"', "echo 'pnpm publish'"]);
+});
+
+test('production deploys need approval, previews do not (megai#2591)', () => {
+  asks('deploy', ['vercel --prod', 'vercel deploy --prod --yes', 'npx vercel --prod', 'wrangler deploy', 'pnpm dlx wrangler pages deploy dist', 'fly deploy', 'netlify deploy --prod',
+    'railway up', 'firebase deploy --only hosting', 'gcloud run deploy api --image x', 'gh workflow run deploy.yml', 'gh workflow run "Release app"',
+    'gh api -X POST repos/o/r/actions/workflows/deploy.yml/dispatches -f ref=main']);
+  runs(['vercel', 'vercel ls', 'wrangler dev', 'wrangler deploy --env staging', 'wrangler deploy --dry-run', 'netlify deploy', 'firebase emulators:start', 'gh workflow run tests.yml', 'gh workflow list',
+    'grep -n "vercel --prod" README.md', 'which wrangler flyctl']);
+});
+
+test('infrastructure and production data loss need approval, own task cleanup does not (megai#2591)', () => {
+  asks('destructive-data', ['terraform apply -auto-approve', 'terraform -chdir=infra destroy', 'tofu apply', 'pulumi up --yes', 'fly apps destroy api', 'kubectl delete ns prod', 'kubectl -n prod delete deploy api',
+    'helm uninstall api', 'helm -n prod delete api', 'aws s3 rm s3://b --recursive', 'aws ec2 terminate-instances --instance-ids i-1', 'gcloud sql instances delete db', 'gh api -X DELETE repos/o/r',
+    'docker system prune -af --volumes', 'docker volume prune -f', 'docker builder prune -af --filter until=24h', 'docker volume rm $(docker volume ls -q)', 'docker volume ls -q | xargs docker volume rm',
+    "ssh prod 'docker volume rm app_pgdata'", "ssh prod 'cd app; docker compose down -v 2>&1 | tail -2'", "ssh prod 'docker system prune -af'",
+    'psql "$PROD_DATABASE_URL" -c "drop table users"', `ssh prod "docker exec pg psql -U app -c 'TRUNCATE orders'"`, `ssh prod "psql -c 'delete from users;'"`, 'redis-cli -h prod-cache flushall']);
+  runs(['terraform plan', 'terraform apply -help', 'kubectl get pods', 'kubectl delete ns x --dry-run=client', 'helm list', 'aws s3 ls', 'docker volume rm task-2591-pgdata', 'docker compose -p task down -v',
+    'docker volume ls -q -f name=task-2591 | xargs docker volume rm', 'docker system prune --help', 'docker buildx prune --builder kiri --force --keep-storage 8gb', 'docker container prune -f --filter label=megai.task=2591',
+    'docker exec qa-pg psql -U a -qAt -c "drop database if exists app_unit" -c "create database app_unit"', `ssh stage 'docker exec pg psql -c "drop database if exists rehearsal_2439"'`,
+    `ssh prod "psql -c 'delete from users where id=1'"`, 'psql -h products-db -c "drop table t"', 'rg "drop table" migrations', "ssh prod 'docker compose down'"]);
+});
+
+test('discarding all local work, a project folder or a protected ref needs approval (megai#2591)', () => {
+  asks('destructive-file', ['git checkout -- .', 'git checkout .', 'git -C /repo checkout -q HEAD -- .', 'git restore .', 'git restore --staged --worktree .', 'git stash clear', 'git update-ref -d refs/heads/dev',
+    'gh api -X DELETE repos/o/r/git/refs/heads/dev', 'rm -rf ~/PROJECTS/ADAM', 'rm -rf $HOME/PROJECTS/ADAM/', 'rm -rf ~/PROJECTS/app/*', 'find . -delete', 'find ~/PROJECTS/app -type f -delete']);
+  runs(['git checkout -- src/a.ts', 'git checkout dev', 'git checkout -q origin/dev -- .', 'git restore src/a.ts', 'git restore --staged .', 'git stash drop -q', 'git stash list', 'git update-ref -d refs/heads/task/x',
+    'gh api -X DELETE repos/o/r/git/refs/heads/task/x', 'rm -rf ./src', 'rm -rf ~/PROJECTS/app/node_modules', 'rm -rf ~/PROJECTS/app-wt/task-1', `trap 'find "$snap" -depth -delete' EXIT`,
+    'find . -name "*.pyc" -delete', 'find "$HOME/worker/passed" -maxdepth 1 -type f -mmin +2880 -delete']);
+});
+
+test('switching the pre-push gate off needs approval; reading or installing hooks does not (megai#2591)', () => {
+  asks('guard-bypass', ['git config core.hooksPath /dev/null', 'git config --global core.hooksPath ""', 'git config --unset core.hooksPath', 'gh api -X DELETE repos/o/r/branches/main/protection']);
+  asks('publish', ['git -c core.hooksPath=/dev/null push origin dev', 'git -C /repo -c "core.hooksPath=/dev/null" push origin HEAD:refs/heads/dev', 'git push --no-verify origin dev']);
+  runs(['git config --get core.hooksPath', 'git config core.hooksPath .githooks', 'git -c core.hooksPath=/dev/null commit -q --no-edit', 'git -c user.name=x push origin dev']);
+});
+
+test('a PR merge or deploy the user asked for runs without a second prompt; unclear or stronger ones ask (megai#2591)', () => {
+  const risk = (command, userText) => classify(bash(command), { userText }).risk;
+  for (const [command, text] of [['gh pr merge 12 --merge', 'PR ni mainga merge qil'], ['gh pr merge 12 --squash -R o/r', 'merge it to main'], ['fly deploy', 'prodga deploy qil'], ['vercel --prod', 'deploy it']]) {
+    assert.equal(risk(command, text), 'normal', `${command} <- ${text}`);
+  }
+  for (const [command, text] of [['gh pr merge 12 --merge', 'fix the login bug'], ['gh pr merge 12 --merge', "don't merge to main"], ['gh pr merge 12 --admin --merge', 'merge it to main'],
+    ['gh pr merge 12 --merge --delete-branch', 'merge it to main'], ['fly deploy', 'deploy to staging only'], ['fly deploy', 'mainga push qil'], ['terraform destroy', 'deploy it'],
+    ['gh release create v1', 'merge it to main'], ['gh repo delete o/r', 'release qil'], ['git -c core.hooksPath=/dev/null push origin dev', 'push dev']]) {
+    assert.equal(risk(command, text), 'approval', `${command} <- ${text}`);
+  }
+});
+
+test('a command named like an Object property is classified, not a crash (megai#2591)', () => {
+  for (const command of ['toString x', 'constructor (a) {', '__proto__ dlx', 'hasOwnProperty exec foo']) {
+    assert.equal(classify(bash(command)).risk, 'normal', command);
+  }
+});
+
+test('"dev -> main" names dev as the source of a requested PR merge (megai#2591)', () => {
+  const merge = (userText, command = 'gh pr merge 12 --merge') => classify(bash(command), { userText }).risk;
+  for (const text of ['changelarni dev -> main pr bilan mainga chiqarish kerak', 'dev -> main merge qil', 'dev → main merge qil', 'dev dan mainga pr ochib merge qil', 'merge dev into main']) {
+    assert.equal(merge(text), 'normal', text);
+  }
+  for (const text of ['open a dev to main PR but do not merge', 'dev -> main pr och', 'mainga chiqarish kerak emas', 'mainga chiqarish kerakmas', 'dev -> main farqini ko\'r va devga merge qil', 'devga merge qil', 'merge main into dev', 'dev -> main merge qilma', 'did you merge dev into main?']) {
+    assert.equal(merge(text), 'approval', text);
+  }
+  assert.equal(merge('dev -> main merge qil', 'gh pr merge 12 --merge --admin'), 'approval');
+  assert.equal(merge('dev -> main merge qil', 'git push --force origin main'), 'approval');
+});

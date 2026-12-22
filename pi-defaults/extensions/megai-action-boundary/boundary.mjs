@@ -40,7 +40,10 @@ function words(text) { return text.match(/(?:\$\([^()]*\)|[^\s"']+|"[^"]*"|'[^']
 function pushTargets(raw) {
   const w = words(raw); let i = 0;
   if (w[i++] !== 'git') return null;
-  while (w[i] === '-C' || w[i] === '-c') i += 2;
+  for (; w[i] === '-C' || w[i] === '-c'; i += 2) {
+    // A push that swaps the hooks path skips the pre-push gate (megai#2591).
+    if (w[i] === '-c' && /^core\.hookspath\b/i.test(bare(w[i + 1] ?? ''))) return null;
+  }
   if (w[i++] !== 'push') return null;
   while (PUSH_OK_FLAGS.has(w[i])) i += 1;
   const remote = w[i++];
@@ -149,7 +152,7 @@ function riskyRmTarget(raw) {
   if (!target || /\$\(|\x60/.test(target)) return true;
   const parts = target.split('/').filter(Boolean);
   if (parts.some(part => part === '.git')) return true;
-  if (HOME_VAR.test(target)) return parts.length < 3 || target.includes('*') && parts.length < 4;
+  if (HOME_VAR.test(target)) return parts.length < 4 || target.includes('*') && parts.length < 5;   // same depth as /Users/x/…
   if (/^\$(?:PWD|USER|TMPDIR|OLDPWD)\b|^\$\{(?:PWD|USER|TMPDIR|OLDPWD)\}/.test(target)) return true;
   if (/^\$\{?\w+\}?/.test(target)) {
     const rest = target.replace(/^\$\{?\w+\}?/, '');
@@ -228,6 +231,171 @@ function dangerous(masked, unmask) {
     if (pattern.test(masked)) return { risk: BLOCKED.has(category) ? 'block' : 'approval', category };
   }
   return { risk: 'normal', category: 'unclassified' };
+}
+
+// Releases, deploys and data loss from AGENTS.md's approval list (megai#2591). Each stage of a
+// pipeline is reduced to its real command word (path, env assignments, launchers and package
+// runners stripped) and its arguments, so `rg "gh pr merge"` or `which wrangler` never match.
+// Routine work stays silent: previews, dry runs, one named local volume, a task's own stack.
+const base = (word) => word.split('/').pop().replace(/(?!^)@.*$/, '');
+const RUNNER = /^(?:npx|bunx|pnpx|uvx|xcrun)$/;
+const RUNNER_SUB = new Map(Object.entries({ pnpm: /^(?:dlx|exec)$/, yarn: /^(?:dlx|exec)$/, npm: /^exec$/, bun: /^x$/, uv: /^run$/, poetry: /^run$/, bundle: /^exec$/, mise: /^(?:exec|x)$/ }));
+function stageCommand(stage, unmask) {
+  const list = (stage.match(/\S+/g) || []).map(word => bare(unmask(word)).replace(/^\(+|\)+$/g, ''));
+  let i = 0;
+  while (i < list.length) {
+    const word = list[i]; const name = base(word);
+    if (/^-[IuJ]$/.test(word)) i += 2;   // xargs -I %, env -u NAME, sudo -u user
+    else if (/^-|^\d+(?:\.\d+)?[smhd]?$|^[A-Za-z_]\w*=/.test(word) || word === 'xargs' || LAUNCHER.test(name) || RUNNER.test(name)) i += 1;
+    else if (RUNNER_SUB.get(name)?.test(list[i + 1] ?? '')) i += 2;
+    else break;
+  }
+  return i < list.length ? { cmd: base(list[i]), args: list.slice(i + 1) } : null;
+}
+// Subcommand words: options and the values of `takes` options are skipped.
+const plainWords = (args, takes = /(?!)/) => args.filter((word, i) => !word.startsWith('-') && !takes.test(args[i - 1] ?? ''));
+const has = (args, pattern) => args.some(word => pattern.test(word));
+const optionValue = (args, name) => {
+  const i = args.findIndex(word => name.test(word.split('=')[0]));
+  return i < 0 ? undefined : args[i].includes('=') ? args[i].slice(args[i].indexOf('=') + 1) : args[i + 1];
+};
+const NOT_PROD = /(?:^|[=\/._-])(?:dev|development|staging|stage|preview|test|qa)(?:$|[\/._-])/i;
+const DEPLOY_NAME = /deploy|release|publish|prod|ship/i;
+const branchOf = (ref) => ref.replace(/^refs\/heads\//, '');
+
+function ghApi(args) {
+  const glued = args.find(word => /^-X\w/.test(word));
+  const sends = has(args, /^(?:-f|-F|--field|--raw-field|--input)(?:=|$)/);
+  const method = (glued ? glued.slice(2) : optionValue(args, /^(?:-X|--method)$/) ?? (sends ? 'POST' : 'GET')).toUpperCase();
+  const path = (plainWords(args, /^(?:-X|--method|-H|--header|-f|-F|--field|--raw-field|--input|-q|--jq|-t|--template|--hostname|--cache|-p|--preview)$/)[1] ?? '')
+    .replace(/^https:\/\/api\.github\.com/, '').replace(/^\//, '').replace(/[?#].*$/, '');
+  if (path === 'graphql') return has(args, /mutation[\s\S]*\b(?:mergePullRequest|enablePullRequestAutoMerge|mergeBranch|createCommitOnBranch|updateRefs?|deleteRef|deleteRepository|updateRepository)\b/) ? 'publish' : null;
+  if (method === 'GET') return null;
+  if (/^repos\/(?:[^/]+\/[^/]+|\$\w+)$/.test(path)) return method === 'DELETE' ? 'destructive-data' : has(args, /^(?:visibility=public|private=false)$/) ? 'publish' : null;
+  if (/\/pulls\/[^/]+\/merge$|\/merges$|\/releases(?!\/generate-notes)(?:\/|$)|\/git\/refs\/tags\//.test(path)) return 'publish';
+  if (/\/git\/refs$/.test(path)) return has(args, /^ref=refs\/tags\//) ? 'publish' : null;
+  const ref = /\/git\/refs\/heads\/(.+)$/.exec(path)?.[1];
+  if (ref) return method === 'DELETE' ? (DELETE_PROTECTED.test(ref) ? 'destructive-file' : null) : PUSH_PROTECTED.test(ref) ? 'publish' : null;
+  if (method === 'DELETE' && /\/branches\/[^/]+\/protection|\/rulesets\//.test(path)) return 'guard-bypass';
+  // A contents write commits straight to a branch; without `branch=` that is the default one.
+  if (/\/contents\//.test(path)) return PUSH_PROTECTED.test((args.find(word => /^branch=/.test(word)) ?? 'branch=main').slice(7)) ? 'publish' : null;
+  const workflow = /\/actions\/workflows\/([^/]+)\/dispatches$/.exec(path)?.[1];
+  return workflow && DEPLOY_NAME.test(workflow) && !has(args, NOT_PROD) ? 'deploy' : null;
+}
+function ghRule(args) {
+  const words = plainWords(args, /^(?:-R|--repo)$/); const sub = words.slice(0, 2).join(' ');
+  if (words[0] === 'api') return ghApi(args);
+  if (sub === 'pr merge') return has(args, /^--disable-auto$/) ? null : 'publish';
+  if (/^release (?:create|delete|delete-asset|edit|upload)$|^repo (?:delete|archive|rename)$/.test(sub)) return 'publish';
+  if (sub === 'repo edit') return optionValue(args, /^--visibility$/) === 'public' ? 'publish' : null;
+  if (sub === 'repo create') return has(args, /^--public$/) ? 'publish' : null;
+  return sub === 'workflow run' && DEPLOY_NAME.test(words[2] ?? '') && !has(args, NOT_PROD) ? 'deploy' : null;
+}
+function gitRule(args) {
+  const words = plainWords(args, /^(?:-C|-c|--git-dir|--work-tree)$/); const [sub, ...rest] = words;
+  const everything = /^(?:\.\/?|:\/)$/.test(rest.at(-1) ?? '');
+  if (sub === 'checkout') return everything && (rest.length === 1 || rest.length === 2 && /^(?:HEAD|@)$/.test(rest[0])) ? 'destructive-file' : null;
+  if (sub === 'restore') {
+    if (!everything || rest.length > 1 || !/^(?:HEAD|@)$/.test(optionValue(args, /^(?:-s|--source)$/) ?? 'HEAD')) return null;
+    return has(args, /^(?:--staged|-S)$/) && !has(args, /^(?:--worktree|-W)$/) ? null : 'destructive-file';
+  }
+  if (sub === 'stash') return rest[0] === 'clear' ? 'destructive-file' : null;
+  if (sub === 'update-ref') return has(args, /^(?:-d|--delete)$/) && /^refs\/heads\//.test(rest[0] ?? '') && DELETE_PROTECTED.test(branchOf(rest[0])) ? 'destructive-file' : null;
+  if (sub !== 'config') return null;
+  const at = rest.findIndex(word => /^core\.hookspath$/i.test(word));
+  if (at < 0) return null;
+  if (rest[0] === 'unset' || has(args, /^--unset(?:-all)?$/)) return 'guard-bypass';
+  return rest[at + 1] === '' || rest[at + 1] === '/dev/null' ? 'guard-bypass' : null;
+}
+const LABEL_FILTER = /^(?:--filter=)?label=/;
+const KEEP_BOUND = /^--(?:keep-storage|max-used-space|reserved-space|min-free-space)(?:=|$)/;
+function dockerRule(args, { remote, stages }) {
+  const words = plainWords(args, /^(?:-H|--host|--context|-c|-f|--file|-p|--project-name|--profile|--env-file|--project-directory|--builder)$/);
+  const sub = words.slice(0, 2).join(' ');
+  if (/^(?:compose push|image push)$|^push\b/.test(sub) || /^(?:build\b|buildx (?:build|bake)$)/.test(sub) && has(args, /^--push$/)) return 'publish';
+  if (/^\w+ prune$/.test(sub)) return has(args, LABEL_FILTER) || has(args, KEEP_BOUND) ? null : 'destructive-data';
+  if (/^volume (?:rm|remove)$/.test(sub)) {
+    const all = stages.some(s => /^(?:docker|podman)$/.test(s.cmd) && plainWords(s.args).slice(0, 2).join(' ') === 'volume ls' && !has(s.args, /^(?:-f|--filter)/));
+    return remote || all && !stages.some(s => /^(?:grep|rg|awk|jq|sed)$/.test(s.cmd)) ? 'destructive-data' : null;
+  }
+  return remote && words[0] === 'compose' && words.includes('down') && has(args, /^(?:-\w*v|--volumes)$/) ? 'destructive-data' : null;
+}
+const FIND_FILTER = /^-(?:i?name|i?path|i?wholename|i?regex|newer\w*|[acm](?:min|time)|empty|size|user|group|perm|inum|samefile)$/;
+function findRule(args) {
+  if (!args.includes('-delete') || has(args, FIND_FILTER)) return null;
+  const end = args.findIndex(word => /^[-(!\\]/.test(word));
+  const roots = args.slice(0, end);
+  return !roots.length || roots.some(riskyRmTarget) ? 'destructive-file' : null;
+}
+// Dropping data counts when the command runs on a server or its text names production; a
+// database or table whose own name says test, tmp, rehearsal … is disposable.
+const SQL_CLIENT = /^(?:psql|mysql|mariadb|sqlite3|clickhouse-client)$/;
+const NAMES_PROD = /(?:^|[^a-z])prod(?:uction)?(?![a-z])/i;
+const DISPOSABLE = /(?:^|[_.-])(?:test|tests|unit|rehearsal|tmp|temp|scratch|e2e|qa|ci)(?:$|[_.\d-])/i;
+function sqlLoss(text, remote) {
+  if (!remote && !NAMES_PROD.test(text)) return false;
+  const drops = [...text.matchAll(/\b(?:drop\s+(?:table|database|schema)|truncate(?:\s+table)?)\s+(?:if\s+exists\s+)?(?:only\s+)?([^\s;,'()]+)/gi)];
+  return drops.some(m => !DISPOSABLE.test(m[1].replace(/["\\\x60]/g, ''))) || /\bdelete\s+from\s+[^\s;'"]+\s*(?:[;'"]|$)/i.test(text);
+}
+const PUBLISH_SUB = /^(?:npm )?(?:publish|unpublish|yank)\b/;
+const registry = (takes) => (args) => PUBLISH_SUB.test(plainWords(args, takes).join(' ')) ? 'publish' : null;
+const infra = (pattern, takes, category = 'destructive-data') => (args) => pattern.test(plainWords(args, takes).join(' ')) ? category : null;
+const terraform = infra(/^(?:apply|destroy)\b/);
+const fly = (args) => {
+  const sub = plainWords(args, /^(?:-a|--app|-c|--config)$/).join(' ');
+  return /\bdestroy\b/.test(sub) ? 'destructive-data' : /^deploy\b/.test(sub) && !has(args, NOT_PROD) ? 'deploy' : null;
+};
+const eas = (args) => /^(?:deploy|submit|update)\b/.test(plainWords(args).join(' ')) || has(args, /^--auto-submit/) ? 'publish' : null;
+const RULES = new Map(Object.entries({
+  gh: ghRule, git: gitRule, docker: dockerRule, podman: dockerRule, find: findRule,
+  'docker-compose': (args, context) => dockerRule(['compose', ...args], context),
+  npm: registry(/^(?:-w|--workspace|--prefix)$/), pnpm: registry(/^(?:-F|--filter|-C|--dir)$/), yarn: registry(/^--cwd$/), bun: registry(/^--cwd$/),
+  cargo: registry(/^--manifest-path$/), uv: registry(/^--directory$/), poetry: registry(/^(?:-C|--directory)$/),
+  twine: infra(/^upload\b/, undefined, 'publish'), gem: infra(/^(?:push|yank)\b/, undefined, 'publish'),
+  eas, 'eas-cli': eas,
+  fastlane: (args) => has(args, /^(?:release|deploy|beta|production|publish|testflight|appstore|app_store|pilot|deliver|supply)$|^(?:upload|submit)_?\w*$/) ? 'publish' : null,
+  altool: (args) => has(args, /^--upload-(?:app|package)$/) ? 'publish' : null,
+  vercel: (args) => has(args, /^--prod$|^--target=production$/) || optionValue(args, /^--target$/) === 'production' || plainWords(args)[0] === 'promote' ? 'deploy' : null,
+  netlify: (args) => plainWords(args)[0] === 'deploy' && has(args, /^(?:--prod|-p)$/) ? 'deploy' : null,
+  wrangler: (args) => /^(?:(?:pages |versions )?deploy|publish)\b/.test(plainWords(args, /^(?:-c|--config|-e|--env|--cwd)$/).join(' ')) && !has(args, NOT_PROD) ? 'deploy' : null,
+  fly, flyctl: fly,
+  railway: (args) => /^(?:up|redeploy)$/.test(plainWords(args)[0] ?? '') && !has(args, NOT_PROD) ? 'deploy' : null,
+  firebase: (args) => plainWords(args, /^(?:-P|--project)$/)[0] === 'deploy' && !has(args, NOT_PROD) ? 'deploy' : null,
+  gcloud: (args) => { const sub = plainWords(args).join(' '); return /^[\w -]*\bdelete\b/.test(sub) ? 'destructive-data' : /^(?:run|app|functions) deploy\b/.test(sub) && !has(args, NOT_PROD) ? 'deploy' : null; },
+  aws: (args) => {
+    const sub = plainWords(args, /^--(?:profile|region|endpoint-url|output)$/).join(' ');
+    return /^s3 rb\b|^[\w-]+ (?:delete|terminate)-/.test(sub) || /^s3 rm\b/.test(sub) && has(args, /^--recursive$/) ? 'destructive-data' : null;
+  },
+  terraform, tofu: terraform, terragrunt: terraform, pulumi: infra(/^(?:up|update|destroy)\b/),
+  // Deleting a pod only restarts it.
+  kubectl: infra(/^(?:drain|delete(?! (?:pods?|po)\b))\b/, /^(?:-n|--namespace|--context|--kubeconfig)$/),
+  helm: infra(/^(?:uninstall|un|delete|del)\b/, /^(?:-n|--namespace|--kube-context|--kubeconfig)$/),
+  'redis-cli': (args, { remote, text }) => has(args, /^flush(?:all|db)$/i) && (remote || NAMES_PROD.test(text)) ? 'destructive-data' : null,
+}));
+function reserved(part, unmask, remote) {
+  const stages = part.split(/\|&?|\$\(|\x60/).map(stage => stageCommand(stage, unmask)).filter(Boolean);
+  const context = { remote, stages, text: unmask(part) };
+  for (const { cmd, args } of stages) {
+    if (has(args, /^--?help$|^--dry-?run(?:=(?!none|false)|$)/)) continue;
+    const category = RULES.get(cmd)?.(args, context);
+    if (category) return category;
+    const client = SQL_CLIENT.test(cmd) || /^(?:docker|docker-compose|podman|kubectl)$/.test(cmd) && args.some(word => SQL_CLIENT.test(base(word)));
+    if (client && sqlLoss(context.text, remote)) return 'destructive-data';
+  }
+  return null;
+}
+// The user's own latest message can ask for a PR merge or a deploy, as it can for a main push
+// (megai#2491). Only the plain command qualifies: no --admin, branch delete, quotes or variables.
+const REPO_OPTION = String.raw`(?:-R|--repo)[ =][\w.-]+\/[\w.-]+`;
+const PLAIN_MERGE = new RegExp(String.raw`^gh (?:${REPO_OPTION} )?pr merge(?: (?:\d+|https:\/\/github\.com\/[\w.-]+\/[\w.-]+\/pull\/\d+|--merge|--squash|--rebase|-[msr]|--match-head-commit[ =][0-9a-f]{7,40}|${REPO_OPTION}))*$`);
+// "dev -> main" names dev only as the source of the merge, not as another target; "mainga
+// chiqarish kerak" is a request too.
+const DEV_TO_MAIN = /(?<![\p{L}\p{N}\/_-])dev(?:elop)?(?:\s*(?:-+>|=+>|→)\s*|\s*(?:'?dan|ni)\s+|\s+(?:to|into)\s+)(?=main(?:ga|ni)?(?![\w\/-]))/giu;
+const mergeRequest = (text) => requestText(text).replace(DEV_TO_MAIN, ' ').replace(/chiqarish\s+(?:kerak|lozim|zarur)(?!\p{L})/giu, 'chiqar');
+function requestedReserved(raw, category, userText) {
+  if (!userText) return false;
+  if (category === 'publish') return PLAIN_MERGE.test(raw) && userAsked(mergeRequest(userText), ['main']);
+  return category === 'deploy' && PLAIN_SEGMENT.test(raw) && userAsked(userText, ['prod']);
 }
 
 // Replace quoted text with placeholders so separators and keywords inside quotes are
@@ -338,13 +506,17 @@ function worse(a, b) {
 }
 function classifyShell(command, remote, depth, userText) {
   if (depth > 4) return { risk: 'approval', category: 'uninspectable-shell' };
-  let text = command.replace(DATA_HEREDOC, '$1');
+  let worst = { risk: 'normal', category: 'unclassified' };
+  let text = command.replace(DATA_HEREDOC, (whole, head) => {
+    // SQL fed to a database client is the one heredoc body that can lose production data.
+    if (head.split(/[\s;|&()]+/).some(word => SQL_CLIENT.test(base(bare(word)))) && sqlLoss(whole, remote || /(?:^|[\s;&|(])ssh\s/.test(head))) worst = { risk: 'approval', category: 'destructive-data' };
+    return head;
+  });
   const remoteScripts = [];
   text = text.replace(SSH_HEREDOC, (_, head, _q, _tag, body) => { remoteScripts.push(body); return head; });
   const split = splitRemote(text);
   const local = split ? split.local : text;
   const remotes = split ? [...split.remotes, ...remoteScripts] : remoteScripts;
-  let worst = { risk: 'normal', category: 'unclassified' };
   const { masked, inner, unmask } = mask(remote ? local.replace(REMOTE_SUDO, '$1') : local);
   for (const part of segments(masked)) {
     const raw = unmask(part);
@@ -353,6 +525,11 @@ function classifyShell(command, remote, depth, userText) {
     if (decision.risk === 'approval' && requestedProtected(raw, decision, userText)) decision = { risk: 'normal', category: 'requested-protected-push' };
     if (remote && REMOTE_ROUTINE.has(decision.category)) decision = { risk: 'normal', category: `remote-${decision.category === 'privilege' ? 'sudo' : 'process-stop'}` };
     worst = worse(worst, decision);
+  }
+  // `{owner}`, `{}` and `${x}` are words here, not a `{ …; }` group to split on.
+  for (const part of segments(masked.replace(/\{(\w*)\}/g, '$1'))) {
+    const category = reserved(part, unmask, remote);
+    if (category) worst = worse(worst, requestedReserved(unmask(part), category, userText) ? { risk: 'normal', category: `requested-${category}` } : { risk: 'approval', category });
   }
   for (const code of inner) worst = worse(worst, classifyShell(code, remote, depth + 1, userText));
   for (const code of remotes) worst = worse(worst, classifyShell(code, true, depth + 1, userText));

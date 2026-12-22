@@ -514,20 +514,30 @@ def parse_swap_usage(text):
     return values
 
 
-def vm_stat():
-    return parse_vm_stat(run(["vm_stat"]))
+# What Activity Monitor calls used memory. File cache is left out: macOS drops it on demand.
+USED_PAGES = ("Anonymous pages", "Pages wired down", "Pages occupied by compressor")
 
 
 def parse_vm_stat(text, *, default_page=4096):
     values, page = {}, default_page
-    for line in text.splitlines():
+    lines = text.splitlines()
+    if default_page is None:
+        page = os.sysconf("SC_PAGE_SIZE")
+        if not lines or lines.pop(0).strip() != f"Mach Virtual Memory Statistics: (page size of {page} bytes)":
+            return {}
+    for line in lines:
         if "page size of" in line:
+            if default_page is None:
+                return {}
             match = re.search(r"page size of (\d+)", line)
             if match:
                 page = int(match.group(1))
             continue
         key, _, rest = line.partition(":")
         number = re.fullmatch(r"\s*(\d+)\.?\s*", rest)
+        if default_page is None and key.strip() in USED_PAGES:
+            if not number or key.strip() in values:
+                return {}
         if key.strip() and number and page:
             values[key.strip()] = int(number[1]) * page
     return values
@@ -583,10 +593,47 @@ def linux_memory(*, require_data=False):
     }
 
 
+def mac_budget(total, stats, level):
+    # Counting file cache as used (total - free) refused every job on a Mac with 77% of its
+    # memory available. The kernel's pressure level still guards the real shortage.
+    gib = MEMORY_UNIT["G"]
+    limit = min(60 * gib, total * 15 // 16)
+    parts = [stats.get(name, -1) for name in USED_PAGES]
+    if total <= 0 or min(parts) < 0 or sum(parts) > total:
+        return {"capacity": 0, "reason": "incomplete-memory-data"}
+    used = sum(parts)
+    room = limit - used
+    capacity = 0
+    if room > 0 and level in (1, 2):
+        # Allow one near the limit, then budget 3 GiB per concurrent job.
+        capacity = 1 if level == 2 else min(heavy_slot_count(), max(1, room // (3 * gib)))
+    return {"capacity": capacity, "used_bytes": used, "limit_bytes": limit,
+            "headroom_bytes": max(0, room), "pressure_level": level}
+
+
+def mac_capacity(deadline):
+    def probe(*args):
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            raise Refused("Memory preflight timed out")
+        return run(list(args), timeout=remaining)
+
+    try:
+        total, level = probe("/usr/sbin/sysctl", "-n", "hw.memsize",
+                             "kern.memorystatus_vm_pressure_level").split()
+        stats = parse_vm_stat(probe("/usr/bin/vm_stat"), default_page=None)
+        return mac_budget(int(total), stats, int(level))["capacity"]
+    except (Refused, OSError, ValueError, subprocess.TimeoutExpired):
+        return 0
+
+
 def darwin_memory():
-    stats = vm_stat()
+    stats = parse_vm_stat(run(["/usr/bin/vm_stat"]), default_page=None)
+    total = int(system_value("hw.memsize") or 0)
+    level = int(system_value("kern.memorystatus_vm_pressure_level") or 0)
     return {
-        "total_bytes": int(system_value("hw.memsize") or 0),
+        "admission": mac_budget(total, stats, level),
+        "total_bytes": total,
         "swap": swap_usage(),
         "compressor_bytes": stats.get("Pages stored in compressor", 0),
         "compressor_occupied_bytes": stats.get("Pages occupied by compressor", 0),
@@ -669,7 +716,10 @@ def memory_report(top=10):
     if report["swap"]["used_bytes"] and report["swap"]["used_bytes"] * 2 >= report["swap"]["total_bytes"]:
         report["warnings"].append({"reason": "swap-pressure", "used_bytes": report["swap"]["used_bytes"],
                                    "total_bytes": report["swap"]["total_bytes"]})
-    if report["total_bytes"] and report["compressor_bytes"] * 5 >= report["total_bytes"]:
+    if "admission" in report:
+        if not report["admission"]["capacity"]:
+            report["warnings"].append({"reason": "mac-admission-paused"})
+    elif report["total_bytes"] and report["compressor_bytes"] * 5 >= report["total_bytes"]:
         report["warnings"].append({"reason": "compressor-pressure", "bytes": report["compressor_bytes"]})
     for row in rows:
         if heap_bytes(row["command"]) >= 6 * MEMORY_UNIT["G"]:
@@ -1207,22 +1257,41 @@ def heavy_slot_count():
         return 3
 
 
-def extra_slots_allowed(deadline):
-    def probe(*argv):
-        remaining = deadline - time.monotonic()
-        if remaining <= 0:
-            raise Refused("No time for memory preflight")
-        return run(list(argv), timeout=remaining)
-
+def mac_lease(lock_dir, count, deadline):
+    # Serialize selection, not execution. Count higher occupied slots too: a gap
+    # after an earlier job exits must not defeat a reduced memory budget.
+    gate = try_heavy_lock(lock_dir / ".mac-heavy-admission.lock")
+    if gate is None:
+        return None, set(), False
+    free, busy = {}, set()
     try:
-        if memory_platform() == "linux":
-            memory = linux_memory(require_data=True)
-            total, compressor = memory["total_bytes"], memory["compressor_bytes"]
-            swap = memory["swap"]
-        else:
-            capacity, usage = probe("/usr/sbin/sysctl", "-n", "hw.memsize", "vm.swapusage").split("\n", 1)
-            total, swap = int(capacity), parse_swap_usage(usage)
-            compressor = parse_vm_stat(probe("/usr/bin/vm_stat"), default_page=None)["Pages stored in compressor"]
+        cap = mac_capacity(deadline)
+        if not cap:
+            return None, busy, True
+        for slot in range(1, 7):
+            suffix = "" if slot == 1 else f".{slot}"
+            fd = try_heavy_lock(lock_dir / f".mac-heavy-test{suffix}.lock")
+            if fd is None:
+                busy.add(slot)
+            else:
+                free[slot] = fd
+        if len(busy) >= min(count, cap):
+            return None, busy, cap < count
+        slot = min(free)
+        return (slot, free.pop(slot)), busy, False
+    finally:
+        for fd in free.values():
+            os.close(fd)
+        os.close(gate)
+
+
+def extra_slots_allowed(deadline):
+    try:
+        if deadline <= time.monotonic():
+            return False
+        memory = linux_memory(require_data=True)
+        total, compressor = memory["total_bytes"], memory["compressor_bytes"]
+        swap = memory["swap"]
         return (total > 0 and compressor * 5 < total * 4
                 and swap["used_bytes"] * 5 <= swap["total_bytes"] * 4)
     except (Refused, OSError, ValueError, OverflowError, KeyError, subprocess.TimeoutExpired):
@@ -1313,7 +1382,13 @@ def run_in_heavy_slot(command, timeout):
                     return 128 + interrupted
                 if timeout and time.monotonic() >= deadline:
                     break
-                if slot == 2:
+                if memory_platform() == "darwin":
+                    until = time.monotonic() + 1
+                    lease, busy, restricted = mac_lease(lock_dir, count, min(until, deadline) if timeout else until)
+                    if lease is None:
+                        break
+                    slot, fd = lease
+                elif slot == 2:
                     probe_deadline = time.monotonic() + 0.25
                     if timeout:
                         probe_deadline = min(probe_deadline, deadline)
@@ -1323,11 +1398,12 @@ def run_in_heavy_slot(command, timeout):
                         break
                     if timeout and time.monotonic() >= deadline:
                         break
-                suffix = "" if slot == 1 else f".{slot}"
-                fd = try_heavy_lock(lock_dir / f".mac-heavy-test{suffix}.lock")
-                if fd is None:
-                    busy.add(slot)
-                    continue
+                if memory_platform() != "darwin":
+                    suffix = "" if slot == 1 else f".{slot}"
+                    fd = try_heavy_lock(lock_dir / f".mac-heavy-test{suffix}.lock")
+                    if fd is None:
+                        busy.add(slot)
+                        continue
                 busy.discard(slot)
                 try:
                     if interrupted is not None:
@@ -1363,10 +1439,10 @@ def run_in_heavy_slot(command, timeout):
             remaining = deadline - time.monotonic()
             if remaining <= 0:
                 break
-            time.sleep(min(0.25, remaining))
+            time.sleep(min(2 if restricted and memory_platform() == "darwin" else 0.25, remaining))
         if interrupted is not None:
             return 128 + interrupted
-        note = "; memory preflight restricted admission to slot 1" if restricted else ""
+        note = "; memory preflight restricted admission" if restricted else ""
         busy_slots = ", ".join(map(str, sorted(busy))) or "none"
         slot_notice(f"megai-task-resources: timed out; busy slots: {busy_slots}{note}")
         return 75
@@ -1394,6 +1470,9 @@ def slot_cli(argv):
 
 def main(argv=None):
     argv = sys.argv[1:] if argv is None else argv
+    if argv == ["capacity"]:
+        print(mac_capacity(time.monotonic() + 1) if memory_platform() == "darwin" else heavy_slot_count())
+        return 0
     if argv[:1] == ["slot"]:
         return slot_cli(argv[1:])
     parser = argparse.ArgumentParser(description=__doc__)
