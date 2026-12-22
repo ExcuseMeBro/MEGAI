@@ -69,8 +69,8 @@ Agents here work without a permission prompt for each command, so guards hold th
 
 | Guard | Covers | Where |
 | --- | --- | --- |
-| [`megai-action-boundary`](pi-config/agent/extensions/megai-action-boundary/README.md) | asks before main pushes and merges, releases, publishing, deploys, infrastructure or data destruction, and destructive file or Git cleanup. A push or plain merge the user just asked for runs without a second prompt | Pi and Claude Code ask; Codex refuses |
-| [`megai-test-guard`](pi-config/agent/extensions/megai-test-guard/README.md) | dev pushes that delete or weaken tests | Pi, Claude Code, Codex |
+| [`megai-action-boundary`](pi-config/agent/extensions/megai-action-boundary/README.md) | asks before main pushes and merges, releases, publishing, deploys, infrastructure or data destruction, and destructive file or Git cleanup. A push or plain merge the user just asked for runs without a second prompt | Pi, Claude Code and OpenCode ask; Codex refuses |
+| [`megai-test-guard`](pi-config/agent/extensions/megai-test-guard/README.md) | dev pushes that delete or weaken tests | Pi, Claude Code, Codex, OpenCode |
 | `megai-ci` | a global Git `pre-push` hook (Git 2.54+). A push to `dev`, `main` or `master` may not drop `CHECKS.md` lines without a stated reason, and changed CLI code needs a recorded run with 100% coverage of its changed lines | pushes made by Pi or Claude Code, in every repository; not your own terminal, not Codex |
 | `no-coauthor.sh` | AI attribution in commit and PR text | Claude Code, Codex |
 
@@ -217,7 +217,7 @@ project branches.
 [CHECKS.md](CHECKS.md) is the list of standing checks; run the lines that cover what you changed. The usual set:
 
 ```bash
-node --test tests/pi-action-boundary.test.mjs tests/pi-test-guard.test.mjs
+node --test tests/pi-action-boundary.test.mjs tests/pi-test-guard.test.mjs tests/opencode-guard.test.mjs
 /usr/bin/python3 -B tests/agent_sync.py
 /usr/bin/python3 -B tests/megai_ci.py
 /usr/bin/python3 -B tests/task_resources.py

@@ -20,6 +20,7 @@ HOOK = ROOT / "scripts/agent-hooks/test-guard.mjs"
 BOUNDARY_HOOK = ROOT / "scripts/agent-hooks/action-boundary.mjs"
 BOUNDARY = ROOT / "pi-defaults/extensions/megai-action-boundary/boundary.mjs"
 TGREP_HOOK = ROOT / "scripts/agent-hooks/tgrep-guard.mjs"
+OPENCODE_GUARD = ROOT / "scripts/agent-hooks/opencode-guard.js"
 TGREP_POLICY = ROOT / "pi-defaults/extensions/tgrep/search-policy.mjs"
 GUARD = ROOT / "pi-defaults/extensions/megai-test-guard/guard.mjs"
 BEGIN = "<!-- megai:task-resources:begin -->"
@@ -544,6 +545,7 @@ class AgentSyncTest(unittest.TestCase):
         self.assertEqual((home / ".local/share/megai-agent-hooks/action-boundary.mjs").read_bytes(),
                          BOUNDARY_HOOK.read_bytes())
         self.assertEqual((home / ".local/share/megai-agent-hooks/tgrep-guard.mjs").read_bytes(), TGREP_HOOK.read_bytes())
+        self.assertEqual((home / ".config/opencode/plugins/megai-guard.js").read_bytes(), OPENCODE_GUARD.read_bytes())
         for source, target in (("agent-hooks/no-coauthor.sh", ".claude/hooks/no-coauthor.sh"),
                                ("megai_ci.py", ".local/bin/megai-ci"),
                                ("megai-ci-pre-push", ".local/share/megai-ci/pre-push")):

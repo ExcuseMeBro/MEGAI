@@ -10,6 +10,8 @@ Installs `scripts/agent_sync.py` as `~/.local/bin/megai-agent-sync`,
 `scripts/agent-hooks/{test-guard,action-boundary,tgrep-guard}.mjs` into `~/.local/share/megai-agent-hooks/`,
 `scripts/agent-hooks/no-coauthor.sh` into `~/.claude/hooks/`, and the push gate: `scripts/megai_ci.py` as
 `~/.local/bin/megai-ci` with its `pre-push` shim, registered in the global Git config.
+`scripts/agent-hooks/opencode-guard.js` goes to `~/.config/opencode/plugins/megai-guard.js`, where
+OpenCode loads it without a config entry.
 """
 import argparse
 import os
@@ -29,6 +31,7 @@ FILES = (
     (SCRIPTS / "agent-hooks/no-coauthor.sh", ".claude/hooks/no-coauthor.sh", True),
     (SCRIPTS / "megai_ci.py", ".local/bin/megai-ci", True),
     (SCRIPTS / "megai-ci-pre-push", ".local/share/megai-ci/pre-push", True),
+    (SCRIPTS / "agent-hooks/opencode-guard.js", ".config/opencode/plugins/megai-guard.js", False),
 )
 GIT_HOOKS_SINCE = (2, 54)  # first Git that runs hooks named in its config
 
