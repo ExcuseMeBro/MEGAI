@@ -42,3 +42,4 @@
 - `python3 tests/pi_config_export.py` passes: a literal key in models.json or a single-quoted Codex token never reaches the snapshot, and a restore leaves out MCP servers whose program is missing (source: megai#2591)
 - `/usr/bin/python3 -B tests/agent_sync.py` passes: `--no-codex` and `--codex-home` never write the default Codex home, and Codex `cmd` and argv commits reach the attribution hook (source: megai#2591)
 - `/usr/bin/python3 -B tests/task_resources.py` passes: heavy-job slots count anonymous, wired and compressed memory, not the file cache; missing data gives 0 slots (source: megai#2591)
+- `node --test tests/opencode-guard.test.mjs` passes: a reserved action asks even when the OpenCode session allows everything and does not run when rejected, a broad process stop and a test-weakening dev push are refused, ordinary commands run without a prompt (source: megai#2593)
