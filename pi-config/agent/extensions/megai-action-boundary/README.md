@@ -38,8 +38,10 @@ prompt, also inside multi-line scripts, loops and `cd X && … 2>&1 | tail` chai
   version target, tag creation and protected deletes keep the prompt. It is a wording
   heuristic that fails toward asking.
 - a plain `gh pr merge` (no `--admin`) when that same message has a merge word and names main, also
-  in the "dev -> main PR" wording, and a production deploy when it asks for prod. "Deploy it" or
-  "release qil" alone never lets a merge through. Infrastructure
+  in the "dev -> main PR" wording, and a production deploy when it says deploy or names prod. "Deploy it"
+  or "release qil" alone never lets a merge through, and "push the release branch" allows no deploy. A
+  message that names a PR (`PR 12`, `#12`, `12-pr`, a link) covers that PR in that repository only, so the
+  command must name the same number (`megai#12` is a board card). Infrastructure
   destruction (`terraform destroy` and the like) never passes on message text.
 Quoted text is data: `rg 'git push|kill'`, commit messages and `echo "…"` never prompt.
 Code passed as a string (`bash -c '…'`, `sh -c`, `eval`, `trap`, `$(…)`, backticks) is

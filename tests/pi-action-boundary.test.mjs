@@ -399,8 +399,12 @@ test('production deploys need approval, previews do not (megai#2591)', () => {
     // Only an environment option or the target's own name makes a deploy non-production.
     'gcloud run deploy api --image us-docker.pkg.dev/prod/apps/api:v1', 'gcloud run deploy api --image gcr.io/x/test/api', 'fly deploy --image registry.dev/app:1', 'firebase deploy --only hosting -m "test"',
     'wrangler deploy --env production --config wrangler.dev.toml', 'gcloud run deploy api-staging --project shop-prod', 'gh workflow run deploy.yml -f environment=production', 'gh workflow run deploy.yml -f note=test',
+    // An option's value is never the service name, wherever the option stands.
+    'gcloud run deploy --image gcr.io/x/test/api api', 'gcloud run deploy --image gcr.io/x/test/api', 'gcloud run deploy --region us-test1 --image=gcr.io/x/test/api api', 'gcloud --project shop run deploy api --image gcr.io/x/dev/api',
+    'gcloud beta run deploy api --image x', 'gcloud --log-http run deploy api', 'gcloud run jobs deploy nightly --image gcr.io/x/test/job', 'gcloud functions deploy hook --source ./test', 'gcloud app deploy app.staging.yaml', 'fly deploy -e NAME=my-test',
     'vercel redeploy x --target production', 'vercel deploy --prebuilt --prod', 'vercel --cwd web --prod', 'vercel promote x']);
-  runs(['gcloud run deploy api-staging --image us-docker.pkg.dev/prod/apps/api:v1', 'gcloud run deploy api --project shop-dev --image x', 'fly deploy --app api-staging', 'fly deploy -c fly.staging.toml',
+  runs(['gcloud run deploy --image us-docker.pkg.dev/prod/apps/api:v1 api-staging', 'gcloud --quiet run deploy --no-traffic --allow-unauthenticated --region us-east1 api-staging', 'gcloud run services list',
+    'gcloud run deploy api-staging --image us-docker.pkg.dev/prod/apps/api:v1', 'gcloud run deploy api --project shop-dev --image x', 'fly deploy --app api-staging', 'fly deploy -c fly.staging.toml',
     'gh workflow run deploy.yml -f environment=staging', 'gh workflow run deploy-staging.yml', 'gh api -X POST repos/o/r/actions/workflows/deploy.yml/dispatches -f ref=dev', 'firebase deploy -P shop-staging', 'railway up -e staging',
     'vercel build --prod', 'vercel pull --yes --environment=production', 'vercel env ls production', 'vercel --cwd web build --prod', 'vercel deploy']);
   runs(['vercel', 'vercel ls', 'wrangler dev', 'wrangler deploy --env staging', 'wrangler deploy --dry-run', 'netlify deploy', 'firebase emulators:start', 'gh workflow run tests.yml', 'gh workflow list',
@@ -439,15 +443,49 @@ test('switching the pre-push gate off needs approval; reading or installing hook
 
 test('a PR merge or deploy the user asked for runs without a second prompt; unclear or stronger ones ask (megai#2591)', () => {
   const risk = (command, userText) => classify(bash(command), { userText }).risk;
-  for (const [command, text] of [['gh pr merge 12 --merge', 'PR ni mainga merge qil'], ['gh pr merge 12 --squash -R o/r', 'merge it to main'], ['fly deploy', 'prodga deploy qil'], ['vercel --prod', 'deploy it']]) {
+  for (const [command, text] of [['gh pr merge 12 --merge', 'PR ni mainga merge qil'], ['gh pr merge 12 --squash -R o/r', 'merge it to main'], ['fly deploy', 'prodga deploy qil'], ['vercel --prod', 'deploy it'],
+    ['gh pr merge 12 --merge', 'merge PR 12 into main'], ['gh pr merge --squash 12', 'PR #12 ni mainga merge qil'], ['gh pr merge 13 --merge', 'PR 12 va PR 13 ni mainga merge qil'], ['gh pr merge 12 --merge', '12-pr ni mainga merge qil'],
+    ['gh pr merge 12 -R o/r --merge', 'merge https://github.com/o/r/pull/12 into main'], ['gh pr merge 12 --merge', 'megai#2591 PR ni mainga merge qil'], ['fly deploy', 'prodga chiqar']]) {
     assert.equal(risk(command, text), 'normal', `${command} <- ${text}`);
   }
   for (const [command, text] of [['gh pr merge 12 --merge', 'fix the login bug'], ['gh pr merge 12 --merge', "don't merge to main"], ['gh pr merge 12 --admin --merge', 'merge it to main'],
     ['gh pr merge 12 --merge --delete-branch', 'merge it to main'], ['fly deploy', 'deploy to staging only'], ['fly deploy', 'mainga push qil'], ['terraform destroy', 'deploy it'],
     ['gh pr merge 12 --merge', 'deploy it'], ['gh pr merge 12 --merge', 'prodga deploy qil'], ['gh pr merge 12 --merge', 'release qil'], ['gh pr merge 12 --merge', 'PR ni merge qil'], ['gh pr merge 12 --merge', 'mainga push qil'],
+    ['gh pr merge 13 --merge', 'merge PR 12 into main'], ['gh pr merge --merge', 'merge PR 12 into main'], ['gh pr merge --merge --match-head-commit 1234567', 'merge PR 1234567 into main'], ['gh pr merge 13 --merge', '12-pr ni mainga merge qil'],
+    ['gh pr merge 12 -R o/other --merge', 'merge https://github.com/o/r/pull/12 into main'], ['gh pr merge https://github.com/o/other/pull/12 --merge', 'merge https://github.com/o/r/pull/12 into main'],
+    ['fly deploy', 'push the release branch'], ['vercel --prod', 'release branchni push qil'], ['fly deploy', 'release qil'],
     ['gh release create v1', 'merge it to main'], ['gh repo delete o/r', 'release qil'], ['git -c core.hooksPath=/dev/null push origin dev', 'push dev']]) {
     assert.equal(risk(command, text), 'approval', `${command} <- ${text}`);
   }
+});
+
+// One guarded form and one everyday form of every command the guard knows (megai#2591).
+test('every guarded command is recognised under its own name, and both shipped copies are the same', () => {
+  const table = {
+    gh: ['publish', 'pr merge 1', 'pr view 1'], git: ['destructive-file', 'checkout .', 'status'], find: ['destructive-file', '. -delete', '. -name x'],
+    docker: ['destructive-data', 'system prune -f', 'ps'], podman: ['destructive-data', 'system prune -f', 'ps'], 'docker-compose': ['publish', 'push', 'up -d'],
+    npm: ['publish', 'publish', 'ci'], pnpm: ['publish', 'publish', 'install'], yarn: ['publish', 'publish', 'install'], bun: ['publish', 'publish', 'test'],
+    cargo: ['publish', 'yank --version 1.0.0 x', 'build'], uv: ['publish', 'publish', 'sync'], poetry: ['publish', 'publish --build', 'install'],
+    twine: ['publish', 'upload dist/x', 'check dist/x'], gem: ['publish', 'yank x -v 1', 'list'],
+    eas: ['publish', 'submit -p ios', 'build:list'], 'eas-cli': ['publish', 'update --branch x', 'whoami'], fastlane: ['publish', 'ios beta', 'ios test'],
+    altool: ['publish', '--upload-package x', '--validate-app -f x'],
+    vercel: ['deploy', '--prod', 'ls'], netlify: ['deploy', 'deploy -p', 'status'], wrangler: ['deploy', 'publish', 'tail'], fly: ['deploy', 'deploy', 'status'], flyctl: ['deploy', 'deploy', 'logs'],
+    railway: ['deploy', 'redeploy', 'logs'], firebase: ['deploy', 'deploy', 'login:list'], gcloud: ['deploy', 'app deploy', 'config list'],
+    aws: ['destructive-data', 's3 rb s3://x', 'sts get-caller-identity'], terraform: ['destructive-data', 'destroy', 'validate'], tofu: ['destructive-data', 'destroy', 'plan'],
+    terragrunt: ['destructive-data', 'apply', 'plan'], pulumi: ['destructive-data', 'destroy', 'preview'], kubectl: ['destructive-data', 'drain node-1', 'delete pod x'],
+    helm: ['destructive-data', 'uninstall x', 'status x'], 'redis-cli': ['destructive-data', '-h prod-cache flushdb', 'flushall'],
+  };
+  for (const [name, [category, guarded, routine]] of Object.entries(table)) {
+    asks(category, [`${name} ${guarded}`]);
+    runs([`${name} ${routine}`]);
+  }
+  const copy = (root) => readFileSync(new URL(`../${root}/extensions/megai-action-boundary/boundary.mjs`, import.meta.url), 'utf8');
+  const source = copy('pi-defaults');
+  assert.equal(copy('pi-config/agent'), source);
+  const rules = source.slice(source.indexOf('const RULES = new Map('), source.indexOf('function reserved('));
+  const names = [...rules.matchAll(/(?:^  |, )(?:'([\w-]+)'|(\w+))(?=: (?:\(|\w+[,(])|, )/gm)].map(m => m[1] ?? m[2]).filter(name => name !== 'undefined');   // an argument, not a name
+  for (const name of names) assert.ok(name in table, `${name} has no row in this table`);
+  assert.ok(names.length >= 30, `the names were read from the source: ${names.length}`);
 });
 
 test('a command named like an Object property is classified, not a crash (megai#2591)', () => {

@@ -69,8 +69,9 @@ Credentials, sessions and trust decisions are never touched.
 7. 🧠 Engram (not installed by the script): put the `engram` binary at `~/.local/bin/engram`. Memories
    live in `~/.engram/engram.db` on the old Mac and are not copied.
 8. 🔌 Optional MCP servers, not installed by the script: `cargo install firecrawl-local` and
-   `npm install -g @swmansion/argent`. Until the program exists its entry is left out of Pi and Codex,
-   and the restore says so; install it and run the restore again.
+   `npm install -g @swmansion/argent`. The same rule holds for every local MCP server: while its program
+   is missing its entry is left out of Pi and Codex, and the restore names it; install the program and
+   run the restore again.
 9. 🔑 Optional, OpenCode Go: add its key to `~/.pi/agent/auth.json` as
    `"opencode-go": {"type": "api_key", "key": "..."}`.
 
@@ -142,7 +143,8 @@ bash pi-config/export.sh    # regenerates agent/, codex/, extras/ and versions.e
 ```
 
 🚨 It **refuses to finish** if a credential value from the live files, or a literal value under a key such as
-`apiKey` or `*_TOKEN`, ends up in the snapshot, and deletes that file from the working tree. The rules are in
+`apiKey` or `*_TOKEN`, ends up in the snapshot. The snapshot is built and checked in a private folder first,
+so a refused export leaves the working tree as it was. The rules are in
 [`export_filter.py`](export_filter.py), tested by `python3 tests/pi_config_export.py`. This
 repository is public, so also read the diff for private project names and hosts before you commit. Deliver
 the commit through `dev` like any other change.

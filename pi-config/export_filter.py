@@ -6,8 +6,8 @@
     export_filter.py check  AGENT_DIR SNAPSHOT CODEX_DIR refuse a snapshot that holds a credential
 
 A credential is recognised twice: by value (anything in the live auth files) and by key name
-(`apiKey`, `*_TOKEN`, `Authorization` ...) with a literal value. `check` deletes an offending
-file from the snapshot, so it cannot be committed by accident, and exits non-zero.
+(`apiKey`, `*_TOKEN`, `Authorization` ...) with a literal value of any length. export.sh runs
+`check` on a private copy and touches the repository only after it passes.
 """
 from __future__ import annotations
 
@@ -19,8 +19,11 @@ from pathlib import Path
 
 SECRET_NAME = re.compile(
     r"TOKEN(?!S)|SECRET|PASSWORD|PASSWD|CREDENTIAL|(?:API|ACCESS|PRIVATE)[_-]?KEY|AUTHORIZATION|(?:^|[_-])KEY$", re.I)
-# `env_key = "OPENAI_API_KEY"` names a variable; `${VAR}`, `$VAR` and `!command` are lookups.
-REFERENCE = re.compile(r"^(?:\$|!|(?:Bearer\s+)?\$\{|[A-Z][A-Z0-9]*(?:_[A-Z0-9]+)+$)")
+LOOKUP = re.compile(r"(?:Bearer\s+)?(?:\$\{[A-Za-z_]\w*\}|\$[A-Za-z_]\w*)")
+# A bare variable name is a reference only where the field holds one: Codex `env_key` and
+# `*_env_var`, and Pi's models.json, which also runs `!command`. Elsewhere it is somebody's token.
+VARIABLE = re.compile(r"[A-Z][A-Z0-9]*(?:_[A-Z0-9]+)+")
+NAMES_VARIABLE = re.compile(r"(?:^|_)env_(?:key|var)$")
 # Machine or app state, not configuration: project paths, trusted hashes, app-bundled tools.
 LOCAL_TABLES = (("projects",), ("hooks", "state"), ("marketplaces",), ("plugins",), ("desktop",),
                 ("mcp_servers", "node_repl"), ("mcp_servers", "openbot_context7"))
@@ -29,20 +32,23 @@ HEADER = re.compile(rf"^\s*\[\[?\s*({PART}(?:\s*\.\s*{PART})*)\s*\]\]?\s*(?:#.*)
 STRING_VALUE = re.compile(rf"""({PART})(\s*=\s*)("(?:[^"\\]|\\.)*"|'[^']*')""")
 
 
-def is_literal_secret(name, value, shortest=12):
-    return bool(isinstance(value, str) and SECRET_NAME.search(str(name)) and len(value) >= shortest
-                and not REFERENCE.match(value))
+def is_literal_secret(name, value, shortest=1, pi_models=False):
+    if not (isinstance(value, str) and SECRET_NAME.search(str(name)) and len(value) >= shortest):
+        return False
+    if LOOKUP.fullmatch(value) or pi_models and value.startswith("!"):
+        return False
+    return not ((pi_models or NAMES_VARIABLE.search(str(name))) and VARIABLE.fullmatch(value))
 
 
-def named_secrets(node, name="", shortest=12):
+def named_secrets(node, name="", **options):
     """(key, value) of every literal credential, found by key name anywhere in parsed config."""
     if isinstance(node, dict):
         for key, value in node.items():
-            yield from named_secrets(value, key, shortest)
+            yield from named_secrets(value, key, **options)
     elif isinstance(node, list):
         for value in node:
-            yield from named_secrets(value, name, shortest)
-    elif is_literal_secret(name, node, shortest):
+            yield from named_secrets(value, name, **options)
+    elif is_literal_secret(name, node, **options):
         yield name, node
 
 
@@ -75,9 +81,8 @@ def table_path(header):
 def codex_text(text, home):
     def hide(match):
         name = match.group(1).strip("\"'")
-        # Any non-empty literal counts here: a short one is still somebody's password.
         return (f'{match.group(1)}{match.group(2)}"{placeholder(name)}"'
-                if is_literal_secret(name, match.group(3)[1:-1], 1) else match.group(0))
+                if is_literal_secret(name, match.group(3)[1:-1]) else match.group(0))
 
     lines, skip, at_root, open_brackets = [], False, True, 0
     for line in text.splitlines():
@@ -99,18 +104,22 @@ def codex_text(text, home):
     result = "\n".join(lines).rstrip("\n") + "\n"
 
     # The line filter knows the usual spellings; the parser has the last word on the rest.
-    parsed = tomllib.loads(result)
-    left = sorted({name for name, _ in named_secrets(parsed, shortest=1)})
+    data = tomllib.loads(result)
+    left = sorted({name for name, _ in named_secrets(data)})
     for table in LOCAL_TABLES:
-        node = parsed
+        node = data
         for part in table:
             node = node.get(part) if isinstance(node, dict) else None
         if node is not None:
             left.append(".".join(table))
-    if left or "notify" in parsed:
+    if left or "notify" in data:
         raise SystemExit("export: Codex config.toml still holds " + ", ".join(left or ["notify"])
                          + " in a form the filter does not know; write it as a plain table or `key = \"value\"`")
     return result
+
+
+def parsed(path):
+    return (tomllib.loads if path.suffix == ".toml" else json.loads)(path.read_text())
 
 
 def live_values(agent, codex):
@@ -131,11 +140,9 @@ def live_values(agent, codex):
                  codex / "auth.json"):
         if path.exists():
             walk(json.loads(path.read_text()))
-    named = [json.loads(path.read_text()) for path in (agent / "models.json", agent / "mcp.json") if path.exists()]
-    if (codex / "config.toml").exists():
-        named.append(tomllib.loads((codex / "config.toml").read_text()))
-    for config in named:
-        found.update(value.split()[-1] for _, value in named_secrets(config))
+    for path in (agent / "models.json", agent / "mcp.json", codex / "config.toml"):
+        if path.exists():  # short values would match ordinary text; check() finds those by key name
+            found.update(value.split()[-1] for _, value in named_secrets(parsed(path), shortest=12, pi_models=path.name == "models.json"))
     for server in json.loads((agent / "mcp.json").read_text()).get("mcpServers", {}).values():
         for value in (*(server.get("env") or {}).values(), *(server.get("headers") or {}).values()):
             if isinstance(value, str) and len(value) >= 12 and not value.startswith("${"):
@@ -158,14 +165,11 @@ def check(agent, out, codex):
     for path in configs:
         if not path.is_file():
             continue
-        parse = tomllib.loads if path.suffix == ".toml" else json.loads
-        names = sorted({name for name, _ in named_secrets(parse(path.read_text()))})
+        names = sorted({name for name, _ in named_secrets(parsed(path), pi_models=path.name == "models.json")})
         if names:
             bad.setdefault(path, "a literal value for " + ", ".join(names))
-    for path in bad:
-        path.unlink()
     if bad:
-        raise SystemExit("refusing, and removed from the snapshot: " + "; ".join(
+        raise SystemExit("refusing this snapshot: " + "; ".join(
             f"{path.relative_to(out)} ({why})" for path, why in bad.items())
             + ". Use ${VAR} or auth.json in the live file and export again.")
     print(f"leak check ok ({len(values)} live credential values checked)")

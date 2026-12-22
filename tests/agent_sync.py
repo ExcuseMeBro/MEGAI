@@ -496,8 +496,24 @@ class AgentSyncTest(unittest.TestCase):
     def test_a_private_codex_home_of_the_calling_session_is_not_the_target(self):
         private = self.tmp / "private"
         private.mkdir()
-        self.run_sync("--check", extra_env={"CODEX_HOME": str(private)})
-        self.assertEqual(list(private.iterdir()), [])
+        # Its hooks carry the same commands, so reading them would leave the real home untrusted.
+        self.run_sync()
+        shutil.copy(self.home / ".codex/hooks.json", private / "hooks.json")
+        config = self.home / ".codex/config.toml"
+        trusted = config.read_text()
+        self.assertEqual(trusted.count('trusted_hash = "sha256:'), 4)
+        config.write_text(trusted.split("[hooks.state.")[0])
+        self.run_sync(extra_env={"CODEX_HOME": str(private)})
+        self.assertEqual(config.read_text().count(f'[hooks.state."{self.home}/.codex/hooks.json:'), 4)
+        self.assertEqual([path.name for path in private.iterdir()], ["hooks.json"])
+
+    def test_a_codex_home_behind_a_link_is_trusted(self):
+        real = self.tmp / "real codex"
+        shutil.copytree(self.home / ".codex", real)
+        link = self.tmp / "linked"
+        link.symlink_to(real)
+        self.run_sync("--codex-home", str(link))
+        self.assertIn('trusted_hash = "sha256:', (real / "config.toml").read_text())
 
     def test_installer_passes_the_codex_choice_on(self):
         for options, expected in (([], []), (["--no-codex"], ["--no-codex"]),

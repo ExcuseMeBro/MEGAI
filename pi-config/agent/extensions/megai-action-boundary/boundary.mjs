@@ -269,6 +269,7 @@ function notProd(args, ...names) {
     const option = at < 0 ? word : word.slice(0, at);
     if (!ENV_OPTION.test(option) || at < 0 && !word.startsWith('-')) return [];
     const value = at < 0 ? args[i + 1] ?? '' : word.slice(at + 1);
+    if (value.includes('=')) return [];   // `-e NAME=value` sets a variable, it picks no environment
     return [/^(?:-c|--config)$/.test(option) ? value.split('/').pop() : value];
   }).concat(names.filter(Boolean));
   return values.some(value => NOT_PROD.test(value)) && !values.some(value => NAMES_PROD.test(value));
@@ -366,6 +367,9 @@ const fly = (args) => {
   return /\bdestroy\b/.test(sub) ? 'destructive-data' : /^deploy\b/.test(sub) && !notProd(args) ? 'deploy' : null;
 };
 const eas = (args) => /^(?:deploy|submit|update)\b/.test(plainWords(args).join(' ')) || has(args, /^--auto-submit/) ? 'publish' : null;
+// Every other gcloud option is read as taking a value, so an image path is never the service name;
+// a flag missing here hides the name and the deploy asks.
+const GCLOUD_VALUE = /^--(?!(?:quiet|async|allow-unauthenticated|gen2|promote|use-http2|cpu-throttling|cpu-boost|session-affinity|log-http|no-[\w-]+)$)[\w-]+$/;
 const VERCEL_QUIET = /^(?:build|pull|env|ls|list|inspect|logs?|dev|link|whoami|init|help|projects?|teams?|switch|open|curl|metrics)$/;
 const RULES = new Map(Object.entries({
   gh: ghRule, git: gitRule, docker: dockerRule, podman: dockerRule, find: findRule,
@@ -388,9 +392,12 @@ const RULES = new Map(Object.entries({
   railway: (args) => /^(?:up|redeploy)$/.test(plainWords(args)[0] ?? '') && !notProd(args) ? 'deploy' : null,
   firebase: (args) => plainWords(args, /^(?:-P|--project)$/)[0] === 'deploy' && !notProd(args) ? 'deploy' : null,
   gcloud: (args) => {
-    const words = plainWords(args); const sub = words.join(' ');
-    if (/^[\w -]*\bdelete\b/.test(sub)) return 'destructive-data';
-    return /^(?:run|app|functions) deploy\b/.test(sub) && !notProd(args, words[0] === 'app' ? '' : words[2]) ? 'deploy' : null;
+    const words = plainWords(args);
+    if (/^[\w -]*\bdelete\b/.test(words.join(' '))) return 'destructive-data';
+    const kind = words.find((word, i) => /^(?:run|app|functions|jobs)$/.test(word) && words[i + 1] === 'deploy');
+    if (!kind) return null;
+    const named = plainWords(args, GCLOUD_VALUE);
+    return notProd(args, kind === 'app' ? '' : named[named.indexOf('deploy') + 1]) ? null : 'deploy';
   },
   aws: (args) => {
     const sub = plainWords(args, /^--(?:profile|region|endpoint-url|output)$/).join(' ');
@@ -424,14 +431,27 @@ const DEV_TO_MAIN = /(?<![\p{L}\p{N}\/_-])dev(?:elop)?(?:\s*(?:-+>|=+>|→)\s*|\
 const mergeRequest = (text) => requestText(text).replace(DEV_TO_MAIN, ' ').replace(/chiqarish\s+(?:kerak|lozim|zarur)(?!\p{L})/giu, 'chiqar');
 const MERGE_WORD = /(?<![\p{L}\p{N}])(?:merge|merj|birlashtir|chiqar)/iu;
 const MAIN_WORD = /(?<![\p{L}\p{N}\/_-])main(?:ga|ni|da|dan|gacha|ning|ka|qa|dagi)?(?![\p{L}\p{N}\/_-])/iu;
+// A message that names a PR (`PR 12`, `#12`, a link) covers that PR only; `megai#12` is a board card.
+const PR_NUMBER = /(?:(?<![\p{L}\p{N}_-])(?:#|pr\s*[#-]?\s*|pull[ -]?request\s*#?\s*)|\/pull\/)(\d+)|(?<![\p{L}\p{N}_-])(\d+)-pr(?!\p{L})/giu;
+const PR_REPO = /github\.com\/([\w.-]+\/[\w.-]+)\/pull\/\d+/gi;
+function samePullRequest(raw, text) {
+  const numbers = [...text.matchAll(PR_NUMBER)].map(m => m[1] ?? m[2]);
+  const repos = [...text.matchAll(PR_REPO)].map(m => m[1].toLowerCase());
+  const command = raw.replace(/ --match-head-commit[ =]\S+/g, '');
+  const number = /(?: |\/pull\/)(\d+)(?= |$)/.exec(command)?.[1];
+  const repo = /(?:github\.com\/|(?:-R|--repo)[ =])([\w.-]+\/[\w.-]+)/.exec(command)?.[1].toLowerCase();
+  return (!numbers.length || numbers.includes(number)) && (!repos.length || !repo || repos.includes(repo));
+}
+// "push the release branch" is not a deploy request: the message says deploy or names prod.
+const DEPLOY_WORD = /(?<![\p{L}\p{N}\/_-])(?:deploy|prod(?:uction)?(?:ga)?(?![\p{L}\p{N}\/_-]))/iu;
 function requestedReserved(raw, category, userText) {
   if (!userText) return false;
   if (category === 'publish') {
     // "deploy it" or "release qil" is not a request to merge: the message must name both.
     const text = mergeRequest(userText);
-    return PLAIN_MERGE.test(raw) && MERGE_WORD.test(text) && MAIN_WORD.test(text) && userAsked(text, ['main']);
+    return PLAIN_MERGE.test(raw) && MERGE_WORD.test(text) && MAIN_WORD.test(text) && samePullRequest(raw, text) && userAsked(text, ['main']);
   }
-  return category === 'deploy' && PLAIN_SEGMENT.test(raw) && userAsked(userText, ['prod']);
+  return category === 'deploy' && PLAIN_SEGMENT.test(raw) && DEPLOY_WORD.test(requestText(userText)) && userAsked(userText, ['prod']);
 }
 
 // Replace quoted text with placeholders so separators and keywords inside quotes are

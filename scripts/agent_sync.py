@@ -591,7 +591,11 @@ def codex_hooks_list() -> list[dict]:
     """Ask `codex app-server` for user hooks with their current hash and trust status."""
     import select
     import time
-    env = None if CODEX == HOME / ".codex" else {**os.environ, "CODEX_HOME": str(CODEX)}
+    # The home being synced, never the private one of the calling session. The default home stays
+    # unnamed, as in a normal run: Codex resolves a named one, and the hook keys carry its path.
+    env = {name: value for name, value in os.environ.items() if name != "CODEX_HOME"}
+    if CODEX != HOME / ".codex":
+        env["CODEX_HOME"] = str(CODEX)
     proc = subprocess.Popen(["codex", "app-server"], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                             stderr=subprocess.DEVNULL, text=True, env=env)
     try:
@@ -640,7 +644,7 @@ def trust_codex_hooks(receipt: Receipt):
     path = CODEX / "config.toml"
     text = path.read_text() if path.is_file() else ""
     for h in hooks:
-        ours = (h.get("sourcePath") == str(CODEX / "hooks.json")
+        ours = (os.path.realpath(h.get("sourcePath") or "/") == os.path.realpath(CODEX / "hooks.json")
                 and h.get("command") in MANAGED_CODEX_HOOKS | {codex_keep_going_cmd()})
         if not ours or h.get("trustStatus") == "trusted" or not h.get("currentHash"):
             continue

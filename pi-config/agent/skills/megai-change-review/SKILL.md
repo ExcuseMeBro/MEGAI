@@ -53,7 +53,7 @@ the reviewer checks the change against its trust boundaries, blessed primitives 
 
 Project checks: when the base or head commit has a root `CHECKS.md` (the project's standing pass/fail checks, one
 line per mistake caught once; see AGENTS.md Verification), the packet includes it (approved base first, a changed
-head after it; 8k chars each, redacted) and numbers every check as `C1`, `C2`, …. The reviewer must answer each one
+head after it; 16k chars each, redacted) and numbers every check as `C1`, `C2`, …. The reviewer must answer each one
 exactly once in `## Checks` as `- PASS|FAIL|N/A C<n> — <evidence or reason>`; default is no. A missing, duplicated,
 unknown or evidence-less answer makes the report malformed (exit `2`), and so does a cut or unreadable `CHECKS.md`.
 With `--fail-on`, a FAIL exits `3`, and so does a change that removes or rewrites a check, judged against the merge

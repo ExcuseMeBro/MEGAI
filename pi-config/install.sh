@@ -362,15 +362,14 @@ if ! skip skillruntime && [ -f "$BLAST/go.mod" ]; then
 	fi
 fi
 
-# ---------------------------------------------------------------- optional MCP servers
-# The snapshot lists servers whose programs this script does not install; without the program
-# each one fails in every session, so its entry is left out and named here.
-if ! skip config; then
-	codex_config="${CODEX_HOME:-$HOME/.codex}/config.toml"
-	! skip codex || codex_config=/nonexistent
-	left_out=$(PATH="$PATH:/opt/homebrew/bin:/usr/local/bin" python3 -I "$HERE/restore_mcp.py" "$A/mcp.json" "$codex_config") || die "optional MCP servers"
-	[ -z "$left_out" ] || while IFS= read -r line; do warn "MCP server left out, $line"; done <<<"$left_out"
-fi
+# ---------------------------------------------------------------- MCP servers without a program
+# Every server whose program is still missing after the steps above would fail in each session, so
+# its entry is left out and named here. Pi and Codex are filtered on their own: either can be skipped.
+pi_mcp="$A/mcp.json"; codex_config="${CODEX_HOME:-$HOME/.codex}/config.toml"
+! skip config || pi_mcp=/nonexistent
+! skip codex || codex_config=/nonexistent
+left_out=$(PATH="$PATH:$BIN:$HOME/.cargo/bin:/opt/homebrew/bin:/usr/local/bin" python3 -I "$HERE/restore_mcp.py" "$pi_mcp" "$codex_config") || die "MCP servers"
+[ -z "$left_out" ] || while IFS= read -r line; do warn "MCP server left out, $line"; done <<<"$left_out"
 
 # ---------------------------------------------------------------- megai-task-resources, megai-deliver
 if ! skip megai; then
@@ -379,7 +378,10 @@ if ! skip megai; then
 	# The tools of this same checkout; a config-only checkout takes them from the release branch.
 	if { [ -f "$HERE/../scripts/install_agent_sync.py" ] && ln -s "$(cd "$HERE/.." && pwd)" "$tmp/megai"; } ||
 		git clone -q --depth 1 -b main "$REPO_URL" "$tmp/megai" >>"$LOG" 2>&1; then
-		quiet python3 "$tmp/megai/scripts/install_task_resources.py" "$HOME" "$tmp/megai"
+		# A skipped or relocated Codex home stays skipped or relocated in both installers.
+		set -- --codex-home "${CODEX_HOME:-$HOME/.codex}"
+		! skip codex || set -- --no-codex
+		quiet python3 "$tmp/megai/scripts/install_task_resources.py" "$@" "$HOME" "$tmp/megai"
 		note "installed $BIN/megai-task-resources and $BIN/megai-deliver"
 		install -m 755 "$tmp/megai/scripts/megai_task_metrics.py" "$BIN/megai-task-metrics" 2>>"$LOG" &&
 			note "installed $BIN/megai-task-metrics" || warn "could not install megai-task-metrics (see log)"
@@ -391,9 +393,6 @@ if ! skip megai; then
 				warn "could not install megai-notify (see log)"
 		fi
 		# Rules, skills, MCP and guards for Claude Code and Codex, plus the megai-ci push gate.
-		# A skipped or relocated Codex home stays skipped or relocated here too.
-		set -- --codex-home "${CODEX_HOME:-$HOME/.codex}"
-		! skip codex || set -- --no-codex
 		if python3 "$tmp/megai/scripts/install_agent_sync.py" --sync "$@" "$HOME" >>"$LOG" 2>&1; then
 			note "synced the other agents from ~/.pi/agent ($*) and registered the megai-ci push gate"
 		else

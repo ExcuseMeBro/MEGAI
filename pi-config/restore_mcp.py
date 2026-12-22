@@ -1,11 +1,11 @@
 #!/usr/bin/env python3
 """Leave out the MCP servers whose program this Mac does not have.
 
-    restore_mcp.py PI_MCP_JSON CODEX_CONFIG_TOML
+    restore_mcp.py PI_MCP_JSON CODEX_CONFIG_TOML      (a missing file is skipped)
 
-install.sh does not install firecrawl-local or argent, so a new Mac would start with two servers
-that fail on every session. When the program is found elsewhere on PATH, Pi's entry points there
-and Codex gets it from Pi through megai-agent-sync. Prints one line per server left out.
+The snapshot names every server of the source Mac, but install.sh does not install all of their
+programs, and a step can be skipped or fail; such a server would fail in every session. A program
+found elsewhere on PATH is used from there. URL servers stay. Prints one line per server left out.
 """
 from __future__ import annotations
 
@@ -16,48 +16,68 @@ import shutil
 import sys
 from pathlib import Path
 
-OPTIONAL = {
-    "firecrawl": ("firecrawl-local", "cargo install firecrawl-local"),
-    "argent": ("argent", "npm install -g @swmansion/argent"),
+# server: (program on PATH, how to get it); every other server is looked up by its own command
+KNOWN = {
+    "firecrawl": ("firecrawl-local", "`cargo install firecrawl-local`"),
+    "argent": ("argent", "`npm install -g @swmansion/argent`"),
 }
 
 
-def runnable(spec):
-    """The command exists, and so does the script it runs (`node /path/cli.js mcp`)."""
-    scripts = [arg for arg in spec.get("args") or [] if arg.startswith("/") and arg.endswith((".js", ".mjs"))]
-    return bool(shutil.which(spec.get("command") or "")) and all(Path(arg).is_file() for arg in scripts)
+def missing_scripts(args):
+    return [arg for arg in args if arg.startswith("/") and arg.endswith((".js", ".mjs")) and not Path(arg).is_file()]
+
+
+def resolve(name, command, args):
+    """(command, args) that can run here, or None."""
+    lost = missing_scripts(args)
+    if shutil.which(command) and not lost:
+        return command, args
+    program = KNOWN[name][0] if name in KNOWN else None if lost else os.path.basename(command)
+    found = shutil.which(program) if program else None
+    return (found, [arg for arg in args if arg not in lost]) if found else None
 
 
 def restore_pi(path):
     data = json.loads(path.read_text())
     servers = data.get("mcpServers", {})
-    missing = []
-    for name, (program, _) in OPTIONAL.items():
-        if name not in servers or runnable(servers[name]):
+    left_out = []
+    for name, spec in list(servers.items()):
+        if not spec.get("command"):
             continue
-        found = shutil.which(program)
-        if found:
-            servers[name]["command"] = found
+        runs = resolve(name, spec["command"], spec.get("args") or [])
+        if runs:
+            spec["command"] = runs[0]
+            if "args" in spec:
+                spec["args"] = runs[1]
         else:
             del servers[name]
-            missing.append(name)
+            left_out.append(name)
     write(path, json.dumps(data, indent=2, ensure_ascii=False) + "\n")
-    return missing
+    return left_out
 
 
 def restore_codex(path):
-    # macOS python3 (3.9) has no tomllib: read the two plain tables the snapshot writes.
+    # macOS python3 (3.9) has no tomllib: read the plain tables the snapshot writes.
     text = path.read_text()
-    for name in OPTIONAL:
-        table = re.search(rf"(?m)^\[mcp_servers\.{name}\]\n((?:(?!\[).*\n?)*)", text)
-        if not table:
+    left_out = []
+    for name in re.findall(r"(?m)^\[mcp_servers\.([\w-]+)\]$", text):
+        table = re.search(rf"(?m)^\[mcp_servers\.{name}\]\n(?:(?!\[).*\n?)*", text)
+        command = re.search(r'(?m)^command = "([^"]*)"$', table.group(0))
+        if not command:
             continue
-        command = re.search(r'(?m)^command = "([^"]*)"', table.group(1))
-        args = re.search(r"(?m)^args = \[(.*)\]", table.group(1))
-        spec = {"command": command and command.group(1), "args": re.findall(r'"([^"]*)"', args.group(1)) if args else []}
-        if not runnable(spec):
+        line = re.search(r"(?m)^args = \[(.*)\]$", table.group(0))
+        args = re.findall(r'"([^"]*)"', line.group(1)) if line else []
+        runs = resolve(name, command.group(1), args)
+        if runs is None:
             text = re.sub(rf"(?m)^\[mcp_servers\.{name}(?:\.[^\]\n]*)?\]\n(?:(?!\[).*\n?)*", "", text)
+            left_out.append(name)
+        elif runs != (command.group(1), args):
+            fixed = table.group(0).replace(command.group(0), f"command = {json.dumps(runs[0])}")
+            if line:
+                fixed = fixed.replace(line.group(0), f"args = {json.dumps(runs[1])}")
+            text = text.replace(table.group(0), fixed)
     write(path, text)
+    return left_out
 
 
 def write(path, text):
@@ -71,11 +91,10 @@ def write(path, text):
 
 def main(argv):
     pi, codex = map(Path, argv)
-    missing = restore_pi(pi) if pi.is_file() else []
-    if codex.is_file():
-        restore_codex(codex)
-    for name in missing:
-        print(f"{name}: install it with `{OPTIONAL[name][1]}`, then run the restore again")
+    left_out = restore_pi(pi) if pi.is_file() else []
+    left_out += restore_codex(codex) if codex.is_file() else []
+    for name in dict.fromkeys(left_out):
+        print(f"{name}: install {KNOWN[name][1] if name in KNOWN else 'its program'}, then run the restore again")
 
 
 if __name__ == "__main__":

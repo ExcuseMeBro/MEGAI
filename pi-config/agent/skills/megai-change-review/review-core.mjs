@@ -11,7 +11,7 @@ export function reviewModel(env, settings = {}) {
   const level = session ? env.PI_REASONING_LEVEL : settings.modelThinkingLevels?.[key] ?? settings.defaultThinkingLevel;
   return level ? `${key}:${level}` : key;
 }
-export const LIMITS = Object.freeze({ total: 120_000, perFile: 20_000, context: 8_000, listed: 40, statLines: 120, packet: 140_000, security: 16_000, securityFiles: 3, checks: 8_000, impact: 8_000 });
+export const LIMITS = Object.freeze({ total: 120_000, perFile: 20_000, context: 8_000, listed: 40, statLines: 120, packet: 140_000, security: 16_000, securityFiles: 3, checks: 16_000, impact: 8_000 });
 
 export const LAYERS = [
   ['config & contracts', f => /(^|\/)(package\.json|tsconfig[^/]*\.json|[^/]*\.d\.ts|schema[^/]*|[^/]*\.proto|\.env\.example)$|(^|\/)(migrations?|schemas?|types?)\//i.test(f) || /\/config\.json$|^config\//i.test(f)],

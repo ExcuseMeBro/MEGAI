@@ -605,6 +605,23 @@ class LifecycleTests(unittest.TestCase):
             with self.assertRaises(installer.Refused):
                 installer.policy_block(repo / "docs/task-resources-policy.md")
 
+    def test_installer_keeps_to_the_chosen_codex_home(self):
+        script = ROOT / "scripts/install_task_resources.py"
+        with tempfile.TemporaryDirectory() as temp:
+            repo = Path(temp) / "repo"
+            for name in ("docs/task-resources-policy.md", "pi-config/agent/rules/task-resources.md", "pi-defaults/AGENTS.md"):
+                (repo / name).parent.mkdir(parents=True, exist_ok=True)
+                (repo / name).write_text((ROOT / name).read_text())
+            other = Path(temp) / "codex home"
+            for label, options, written in (("default", [], "default/.codex"), ("none", ["--no-codex"], None),
+                                            ("other", ["--codex-home", str(other)], "codex home")):
+                home = Path(temp) / label
+                subprocess.run([sys.executable, "-B", str(script), *options, str(home), str(repo)], check=True, capture_output=True)
+                self.assertTrue((home / ".claude/CLAUDE.md").is_file())
+                self.assertEqual((home / ".codex").exists(), label == "default")
+                if written:
+                    self.assertIn("megai:task-resources:begin", (Path(temp) / written / "AGENTS.md").read_text())
+
     def test_shared_policy_bytes(self):
         policy = (ROOT / "docs/task-resources-policy.md").read_text().strip()
         self.assertIn(policy, (ROOT / "pi-defaults/AGENTS.md").read_text())
