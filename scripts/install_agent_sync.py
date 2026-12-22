@@ -3,6 +3,7 @@
 
     python3 scripts/install_agent_sync.py          # install only
     python3 scripts/install_agent_sync.py --sync   # install, then run megai-agent-sync
+    ... --sync --codex-home DIR | --no-codex       # passed on to megai-agent-sync
 
 Installs `scripts/agent_sync.py` as `~/.local/bin/megai-agent-sync`,
 `scripts/megai_notify.py` as `~/.local/bin/megai-notify` (the hooks the sync adds call it),
@@ -10,6 +11,7 @@ Installs `scripts/agent_sync.py` as `~/.local/bin/megai-agent-sync`,
 `scripts/agent-hooks/no-coauthor.sh` into `~/.claude/hooks/`, and the push gate: `scripts/megai_ci.py` as
 `~/.local/bin/megai-ci` with its `pre-push` shim, registered in the global Git config.
 """
+import argparse
 import os
 import re
 import stat
@@ -75,10 +77,13 @@ def register_push_gate(home=None):
 
 
 def main(argv=None):
-    argv = list(sys.argv[1:] if argv is None else argv)
-    sync = "--sync" in argv
-    rest = [a for a in argv if a != "--sync"]
-    home = Path(rest[0]) if rest else Path.home()
+    ap = argparse.ArgumentParser(description=__doc__.split("\n", 1)[0])
+    ap.add_argument("home", nargs="?", type=Path, default=Path.home())
+    ap.add_argument("--sync", action="store_true", help="run megai-agent-sync afterwards")
+    ap.add_argument("--codex-home")
+    ap.add_argument("--no-codex", action="store_true")
+    args = ap.parse_args(argv)
+    home = args.home
     try:
         changed = install(home) + register_push_gate(home)
     except OSError as exc:
@@ -88,8 +93,9 @@ def main(argv=None):
         print(f"updated {path}")
     if not changed:
         print("megai-agent-sync already installed")
-    if sync:
-        return subprocess.run([sys.executable, str(home / ".local/bin/megai-agent-sync")], check=False).returncode
+    if args.sync:
+        options = ["--no-codex"] if args.no_codex else ["--codex-home", args.codex_home] if args.codex_home else []
+        return subprocess.run([sys.executable, str(home / ".local/bin/megai-agent-sync"), *options], check=False).returncode
     return 0
 
 

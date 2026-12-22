@@ -42,7 +42,7 @@ function pushTargets(raw) {
   if (w[i++] !== 'git') return null;
   for (; w[i] === '-C' || w[i] === '-c'; i += 2) {
     // A push that swaps the hooks path skips the pre-push gate (megai#2591).
-    if (w[i] === '-c' && /^core\.hookspath\b/i.test(bare(w[i + 1] ?? ''))) return null;
+    if (w[i] === '-c' && /^(?:core\.hookspath|hook\.megai-ci)\b/i.test(bare(w[i + 1] ?? ''))) return null;
   }
   if (w[i++] !== 'push') return null;
   while (PUSH_OK_FLAGS.has(w[i])) i += 1;
@@ -259,7 +259,20 @@ const optionValue = (args, name) => {
   const i = args.findIndex(word => name.test(word.split('=')[0]));
   return i < 0 ? undefined : args[i].includes('=') ? args[i].slice(args[i].indexOf('=') + 1) : args[i + 1];
 };
-const NOT_PROD = /(?:^|[=\/._-])(?:dev|development|staging|stage|preview|test|qa)(?:$|[\/._-])/i;
+// A deploy is silent only when an option that picks the environment (or the target's own name)
+// says it is not production. Free text such as an image path (`us-docker.pkg.dev/prod/…`) never does.
+const NOT_PROD = /(?:^|[\/._-])(?:dev|development|staging|stage|preview|test|qa)(?:$|[\/._-])/i;
+const ENV_OPTION = /^(?:--(?:env|environment|stage|project|app|service|branch|config|target|only|ref)|-[acePrs]|(?:env|environment|stage|target|ref|branch)|inputs\[\w+\])$/;
+function notProd(args, ...names) {
+  const values = args.flatMap((word, i) => {
+    const at = word.indexOf('=');
+    const option = at < 0 ? word : word.slice(0, at);
+    if (!ENV_OPTION.test(option) || at < 0 && !word.startsWith('-')) return [];
+    const value = at < 0 ? args[i + 1] ?? '' : word.slice(at + 1);
+    return [/^(?:-c|--config)$/.test(option) ? value.split('/').pop() : value];
+  }).concat(names.filter(Boolean));
+  return values.some(value => NOT_PROD.test(value)) && !values.some(value => NAMES_PROD.test(value));
+}
 const DEPLOY_NAME = /deploy|release|publish|prod|ship/i;
 const branchOf = (ref) => ref.replace(/^refs\/heads\//, '');
 
@@ -280,7 +293,7 @@ function ghApi(args) {
   // A contents write commits straight to a branch; without `branch=` that is the default one.
   if (/\/contents\//.test(path)) return PUSH_PROTECTED.test((args.find(word => /^branch=/.test(word)) ?? 'branch=main').slice(7)) ? 'publish' : null;
   const workflow = /\/actions\/workflows\/([^/]+)\/dispatches$/.exec(path)?.[1];
-  return workflow && DEPLOY_NAME.test(workflow) && !has(args, NOT_PROD) ? 'deploy' : null;
+  return workflow && DEPLOY_NAME.test(workflow) && !notProd(args, workflow) ? 'deploy' : null;
 }
 function ghRule(args) {
   const words = plainWords(args, /^(?:-R|--repo)$/); const sub = words.slice(0, 2).join(' ');
@@ -289,7 +302,7 @@ function ghRule(args) {
   if (/^release (?:create|delete|delete-asset|edit|upload)$|^repo (?:delete|archive|rename)$/.test(sub)) return 'publish';
   if (sub === 'repo edit') return optionValue(args, /^--visibility$/) === 'public' ? 'publish' : null;
   if (sub === 'repo create') return has(args, /^--public$/) ? 'publish' : null;
-  return sub === 'workflow run' && DEPLOY_NAME.test(words[2] ?? '') && !has(args, NOT_PROD) ? 'deploy' : null;
+  return sub === 'workflow run' && DEPLOY_NAME.test(words[2] ?? '') && !notProd(args, words[2]) ? 'deploy' : null;
 }
 function gitRule(args) {
   const words = plainWords(args, /^(?:-C|-c|--git-dir|--work-tree)$/); const [sub, ...rest] = words;
@@ -302,6 +315,13 @@ function gitRule(args) {
   if (sub === 'stash') return rest[0] === 'clear' ? 'destructive-file' : null;
   if (sub === 'update-ref') return has(args, /^(?:-d|--delete)$/) && /^refs\/heads\//.test(rest[0] ?? '') && DELETE_PROTECTED.test(branchOf(rest[0])) ? 'destructive-file' : null;
   if (sub !== 'config') return null;
+  // megai-ci is a hook named in the Git config: any write to its section can switch the gate off.
+  const gate = rest.findIndex(word => /^hook\.megai-ci(?:\.|$)/i.test(word));
+  if (gate >= 0) {
+    const reads = /^(?:get|list)$/.test(rest[0]) || has(args, /^--(?:get(?:-\w+)*|list)$/);
+    const bareKey = rest.length === 1 && !has(args, /^--(?:unset|remove|rename|add|replace)/);
+    return reads || bareKey ? null : 'guard-bypass';
+  }
   const at = rest.findIndex(word => /^core\.hookspath$/i.test(word));
   if (at < 0) return null;
   if (rest[0] === 'unset' || has(args, /^--unset(?:-all)?$/)) return 'guard-bypass';
@@ -343,9 +363,10 @@ const infra = (pattern, takes, category = 'destructive-data') => (args) => patte
 const terraform = infra(/^(?:apply|destroy)\b/);
 const fly = (args) => {
   const sub = plainWords(args, /^(?:-a|--app|-c|--config)$/).join(' ');
-  return /\bdestroy\b/.test(sub) ? 'destructive-data' : /^deploy\b/.test(sub) && !has(args, NOT_PROD) ? 'deploy' : null;
+  return /\bdestroy\b/.test(sub) ? 'destructive-data' : /^deploy\b/.test(sub) && !notProd(args) ? 'deploy' : null;
 };
 const eas = (args) => /^(?:deploy|submit|update)\b/.test(plainWords(args).join(' ')) || has(args, /^--auto-submit/) ? 'publish' : null;
+const VERCEL_QUIET = /^(?:build|pull|env|ls|list|inspect|logs?|dev|link|whoami|init|help|projects?|teams?|switch|open|curl|metrics)$/;
 const RULES = new Map(Object.entries({
   gh: ghRule, git: gitRule, docker: dockerRule, podman: dockerRule, find: findRule,
   'docker-compose': (args, context) => dockerRule(['compose', ...args], context),
@@ -355,13 +376,22 @@ const RULES = new Map(Object.entries({
   eas, 'eas-cli': eas,
   fastlane: (args) => has(args, /^(?:release|deploy|beta|production|publish|testflight|appstore|app_store|pilot|deliver|supply)$|^(?:upload|submit)_?\w*$/) ? 'publish' : null,
   altool: (args) => has(args, /^--upload-(?:app|package)$/) ? 'publish' : null,
-  vercel: (args) => has(args, /^--prod$|^--target=production$/) || optionValue(args, /^--target$/) === 'production' || plainWords(args)[0] === 'promote' ? 'deploy' : null,
+  // `vercel build --prod` or `vercel env pull --environment production` change nothing online.
+  vercel: (args) => {
+    const sub = plainWords(args, /^(?:--(?:cwd|scope|team|token|target|local-config|global-config|env|build-env|meta|regions|environment)|-[SATQebm])$/)[0] ?? '';
+    if (sub === 'promote') return 'deploy';
+    return !VERCEL_QUIET.test(sub) && (has(args, /^--prod$/) || optionValue(args, /^--target$/) === 'production') ? 'deploy' : null;
+  },
   netlify: (args) => plainWords(args)[0] === 'deploy' && has(args, /^(?:--prod|-p)$/) ? 'deploy' : null,
-  wrangler: (args) => /^(?:(?:pages |versions )?deploy|publish)\b/.test(plainWords(args, /^(?:-c|--config|-e|--env|--cwd)$/).join(' ')) && !has(args, NOT_PROD) ? 'deploy' : null,
+  wrangler: (args) => /^(?:(?:pages |versions )?deploy|publish)\b/.test(plainWords(args, /^(?:-c|--config|-e|--env|--cwd)$/).join(' ')) && !notProd(args) ? 'deploy' : null,
   fly, flyctl: fly,
-  railway: (args) => /^(?:up|redeploy)$/.test(plainWords(args)[0] ?? '') && !has(args, NOT_PROD) ? 'deploy' : null,
-  firebase: (args) => plainWords(args, /^(?:-P|--project)$/)[0] === 'deploy' && !has(args, NOT_PROD) ? 'deploy' : null,
-  gcloud: (args) => { const sub = plainWords(args).join(' '); return /^[\w -]*\bdelete\b/.test(sub) ? 'destructive-data' : /^(?:run|app|functions) deploy\b/.test(sub) && !has(args, NOT_PROD) ? 'deploy' : null; },
+  railway: (args) => /^(?:up|redeploy)$/.test(plainWords(args)[0] ?? '') && !notProd(args) ? 'deploy' : null,
+  firebase: (args) => plainWords(args, /^(?:-P|--project)$/)[0] === 'deploy' && !notProd(args) ? 'deploy' : null,
+  gcloud: (args) => {
+    const words = plainWords(args); const sub = words.join(' ');
+    if (/^[\w -]*\bdelete\b/.test(sub)) return 'destructive-data';
+    return /^(?:run|app|functions) deploy\b/.test(sub) && !notProd(args, words[0] === 'app' ? '' : words[2]) ? 'deploy' : null;
+  },
   aws: (args) => {
     const sub = plainWords(args, /^--(?:profile|region|endpoint-url|output)$/).join(' ');
     return /^s3 rb\b|^[\w-]+ (?:delete|terminate)-/.test(sub) || /^s3 rm\b/.test(sub) && has(args, /^--recursive$/) ? 'destructive-data' : null;
@@ -392,9 +422,15 @@ const PLAIN_MERGE = new RegExp(String.raw`^gh (?:${REPO_OPTION} )?pr merge(?: (?
 // chiqarish kerak" is a request too.
 const DEV_TO_MAIN = /(?<![\p{L}\p{N}\/_-])dev(?:elop)?(?:\s*(?:-+>|=+>|→)\s*|\s*(?:'?dan|ni)\s+|\s+(?:to|into)\s+)(?=main(?:ga|ni)?(?![\w\/-]))/giu;
 const mergeRequest = (text) => requestText(text).replace(DEV_TO_MAIN, ' ').replace(/chiqarish\s+(?:kerak|lozim|zarur)(?!\p{L})/giu, 'chiqar');
+const MERGE_WORD = /(?<![\p{L}\p{N}])(?:merge|merj|birlashtir|chiqar)/iu;
+const MAIN_WORD = /(?<![\p{L}\p{N}\/_-])main(?:ga|ni|da|dan|gacha|ning|ka|qa|dagi)?(?![\p{L}\p{N}\/_-])/iu;
 function requestedReserved(raw, category, userText) {
   if (!userText) return false;
-  if (category === 'publish') return PLAIN_MERGE.test(raw) && userAsked(mergeRequest(userText), ['main']);
+  if (category === 'publish') {
+    // "deploy it" or "release qil" is not a request to merge: the message must name both.
+    const text = mergeRequest(userText);
+    return PLAIN_MERGE.test(raw) && MERGE_WORD.test(text) && MAIN_WORD.test(text) && userAsked(text, ['main']);
+  }
   return category === 'deploy' && PLAIN_SEGMENT.test(raw) && userAsked(userText, ['prod']);
 }
 

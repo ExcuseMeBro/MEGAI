@@ -395,7 +395,14 @@ test('merging a PR, releasing, publishing and exposing a repo need approval (meg
 test('production deploys need approval, previews do not (megai#2591)', () => {
   asks('deploy', ['vercel --prod', 'vercel deploy --prod --yes', 'npx vercel --prod', 'wrangler deploy', 'pnpm dlx wrangler pages deploy dist', 'fly deploy', 'netlify deploy --prod',
     'railway up', 'firebase deploy --only hosting', 'gcloud run deploy api --image x', 'gh workflow run deploy.yml', 'gh workflow run "Release app"',
-    'gh api -X POST repos/o/r/actions/workflows/deploy.yml/dispatches -f ref=main']);
+    'gh api -X POST repos/o/r/actions/workflows/deploy.yml/dispatches -f ref=main',
+    // Only an environment option or the target's own name makes a deploy non-production.
+    'gcloud run deploy api --image us-docker.pkg.dev/prod/apps/api:v1', 'gcloud run deploy api --image gcr.io/x/test/api', 'fly deploy --image registry.dev/app:1', 'firebase deploy --only hosting -m "test"',
+    'wrangler deploy --env production --config wrangler.dev.toml', 'gcloud run deploy api-staging --project shop-prod', 'gh workflow run deploy.yml -f environment=production', 'gh workflow run deploy.yml -f note=test',
+    'vercel redeploy x --target production', 'vercel deploy --prebuilt --prod', 'vercel --cwd web --prod', 'vercel promote x']);
+  runs(['gcloud run deploy api-staging --image us-docker.pkg.dev/prod/apps/api:v1', 'gcloud run deploy api --project shop-dev --image x', 'fly deploy --app api-staging', 'fly deploy -c fly.staging.toml',
+    'gh workflow run deploy.yml -f environment=staging', 'gh workflow run deploy-staging.yml', 'gh api -X POST repos/o/r/actions/workflows/deploy.yml/dispatches -f ref=dev', 'firebase deploy -P shop-staging', 'railway up -e staging',
+    'vercel build --prod', 'vercel pull --yes --environment=production', 'vercel env ls production', 'vercel --cwd web build --prod', 'vercel deploy']);
   runs(['vercel', 'vercel ls', 'wrangler dev', 'wrangler deploy --env staging', 'wrangler deploy --dry-run', 'netlify deploy', 'firebase emulators:start', 'gh workflow run tests.yml', 'gh workflow list',
     'grep -n "vercel --prod" README.md', 'which wrangler flyctl']);
 });
@@ -423,6 +430,10 @@ test('discarding all local work, a project folder or a protected ref needs appro
 test('switching the pre-push gate off needs approval; reading or installing hooks does not (megai#2591)', () => {
   asks('guard-bypass', ['git config core.hooksPath /dev/null', 'git config --global core.hooksPath ""', 'git config --unset core.hooksPath', 'gh api -X DELETE repos/o/r/branches/main/protection']);
   asks('publish', ['git -c core.hooksPath=/dev/null push origin dev', 'git -C /repo -c "core.hooksPath=/dev/null" push origin HEAD:refs/heads/dev', 'git push --no-verify origin dev']);
+  asks('guard-bypass', ['git config --global hook.megai-ci.command /usr/bin/true', 'git config --global --unset-all hook.megai-ci.command', 'git config unset --global hook.megai-ci.event',
+    'git config set --global hook.megai-ci.enabled false', 'git config --global --remove-section hook.megai-ci', 'git config --global --rename-section hook.megai-ci hook.off', 'git config --global --replace-all hook.megai-ci.event post-commit']);
+  asks('publish', ['git -c hook.megai-ci.command=true push origin dev', 'git -C /repo -c hook.megai-ci.enabled=false push origin dev']);
+  runs(['git config --global --get-all hook.megai-ci.command', 'git config get hook.megai-ci.event', 'git config --global hook.megai-ci.command', 'git config --global --list', 'git config --global hook.other.command x']);
   runs(['git config --get core.hooksPath', 'git config core.hooksPath .githooks', 'git -c core.hooksPath=/dev/null commit -q --no-edit', 'git -c user.name=x push origin dev']);
 });
 
@@ -433,6 +444,7 @@ test('a PR merge or deploy the user asked for runs without a second prompt; uncl
   }
   for (const [command, text] of [['gh pr merge 12 --merge', 'fix the login bug'], ['gh pr merge 12 --merge', "don't merge to main"], ['gh pr merge 12 --admin --merge', 'merge it to main'],
     ['gh pr merge 12 --merge --delete-branch', 'merge it to main'], ['fly deploy', 'deploy to staging only'], ['fly deploy', 'mainga push qil'], ['terraform destroy', 'deploy it'],
+    ['gh pr merge 12 --merge', 'deploy it'], ['gh pr merge 12 --merge', 'prodga deploy qil'], ['gh pr merge 12 --merge', 'release qil'], ['gh pr merge 12 --merge', 'PR ni merge qil'], ['gh pr merge 12 --merge', 'mainga push qil'],
     ['gh release create v1', 'merge it to main'], ['gh repo delete o/r', 'release qil'], ['git -c core.hooksPath=/dev/null push origin dev', 'push dev']]) {
     assert.equal(risk(command, text), 'approval', `${command} <- ${text}`);
   }

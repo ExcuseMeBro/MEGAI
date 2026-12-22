@@ -129,7 +129,7 @@ test('decide: bounded budget, repeat and no-progress stops, Factory segments', (
 const root = piPackageRoot();
 const native = { timeout: 60000 };
 
-async function session(t, respond, judge = () => '{"verdict":"done","missing":""}') {
+async function session(t, respond, judge = () => '{"verdict":"done","missing":""}', judgeOn = true) {
   const { createAgentSession, DefaultResourceLoader, ModelRuntime, SessionManager, SettingsManager } =
     await import(pathToFileURL(join(root, 'dist/index.js')));
   const { fauxProvider, fauxAssistantMessage, InMemoryCredentialStore } =
@@ -137,7 +137,7 @@ async function session(t, respond, judge = () => '{"verdict":"done","missing":""
   const base = realpathSync(mkdtempSync(join(tmpdir(), 'pi-keep-going-')));
   const cwd = join(base, 'cwd'), agentDir = join(base, 'agent');
   mkdirSync(cwd); mkdirSync(agentDir);
-  const priorDir = process.env.PI_CODING_AGENT_DIR, priorMode = process.env.MEGAI_KEEP_GOING;
+  const priorDir = process.env.PI_CODING_AGENT_DIR, priorMode = process.env.MEGAI_KEEP_GOING, priorJudge = process.env.MEGAI_KEEP_GOING_JUDGE;
   process.env.PI_CODING_AGENT_DIR = agentDir;
   process.env.MEGAI_KEEP_GOING = 'all'; // The faux model is not a GPT model.
   const settingsManager = SettingsManager.inMemory({ compaction: { enabled: false } }, { projectTrusted: true });
@@ -149,6 +149,7 @@ async function session(t, respond, judge = () => '{"verdict":"done","missing":""
     modelsPath: null, modelsStorePath: join(base, 'models-cache.json'), refreshOnCreate: false });
   const faux = fauxProvider({ models: [{ id: 'fixture', reasoning: true }, { id: 'gpt-6-luna', reasoning: true }] });
   modelRuntime.registerNativeProvider(faux.provider);
+  if (judgeOn) process.env.MEGAI_KEEP_GOING_JUDGE = `${faux.getModel().provider}/gpt-6-luna`; else delete process.env.MEGAI_KEEP_GOING_JUDGE;
   const { session: s } = await createAgentSession({ cwd, agentDir, resourceLoader, settingsManager, modelRuntime,
     model: faux.getModel(), thinkingLevel: 'low', sessionManager: SessionManager.inMemory(cwd), noTools: 'all' });
   await s.bindExtensions({ mode: 'rpc', uiContext: { notify: () => {}, setStatus: () => {} },
@@ -165,6 +166,7 @@ async function session(t, respond, judge = () => '{"verdict":"done","missing":""
     s.dispose();
     if (priorDir === undefined) delete process.env.PI_CODING_AGENT_DIR; else process.env.PI_CODING_AGENT_DIR = priorDir;
     if (priorMode === undefined) delete process.env.MEGAI_KEEP_GOING; else process.env.MEGAI_KEEP_GOING = priorMode;
+    if (priorJudge === undefined) delete process.env.MEGAI_KEEP_GOING_JUDGE; else process.env.MEGAI_KEEP_GOING_JUDGE = priorJudge;
     rmSync(base, { recursive: true, force: true });
   });
   return { s, calls, judged };
@@ -193,7 +195,10 @@ test('native Pi: a finished report and a question prompt get no nudge', native, 
   assert.equal(calls.length, 2);
 });
 
-test('judge: input is bounded, verdicts parse strictly, model stays on the session provider', () => {
+// The judge is off unless the user names its model (megai#2591): it costs an extra call per run.
+const JUDGE_ON = { MEGAI_KEEP_GOING_JUDGE: 'openai/gpt-6-luna' };
+
+test('judge: input is bounded, verdicts parse strictly, only an explicit model is used', () => {
   const input = buildJudgeInput({ request: 'Add export', reply: 'x'.repeat(9000), edited: true,
     calls: Array.from({ length: 50 }, (_, i) => ({ name: 'bash', arguments: { command: `step ${i} ` + 'y'.repeat(500) } })) });
   assert.ok(input.length < 16000);
@@ -204,12 +209,13 @@ test('judge: input is bounded, verdicts parse strictly, model stays on the sessi
   assert.equal(parseVerdict('not json'), null);
   const models = { 'openai/gpt-6-luna': { provider: 'openai', id: 'gpt-6-luna' }, 'opencode-go/claude-haiku-5-5': { provider: 'opencode-go', id: 'claude-haiku-5-5' } };
   const registry = { find: (p, id) => models[`${p}/${id}`], hasConfiguredAuth: () => true };
-  assert.equal(pickJudge(registry, { provider: 'openai', id: 'gpt-6.1-sol' }, {}).id, 'gpt-6-luna');
-  assert.equal(pickJudge(registry, { provider: 'antigravity', id: 'x' }, {}), undefined, 'no cross-provider default');
+  assert.equal(pickJudge(registry, { provider: 'openai', id: 'gpt-6.1-sol' }, {}), undefined, 'off by default');
+  assert.equal(pickJudge(registry, { provider: 'openai', id: 'gpt-6.1-sol' }, JUDGE_ON).id, 'gpt-6-luna');
+  for (const bad of ['gpt-6-luna', '/gpt-6-luna', 'openai/', 'openai/unknown']) assert.equal(pickJudge(registry, { provider: 'openai', id: 'x' }, { MEGAI_KEEP_GOING_JUDGE: bad }), undefined, bad);
   assert.equal(pickJudge(registry, { provider: 'openai', id: 'x' }, { MEGAI_KEEP_GOING_JUDGE: 'off' }), undefined);
   assert.equal(pickJudge(registry, { provider: 'openai', id: 'x' }, { MEGAI_KEEP_GOING_JUDGE: 'opencode-go/claude-haiku-5-5' }).provider, 'opencode-go');
   const noAuth = { ...registry, hasConfiguredAuth: () => false };
-  assert.equal(pickJudge(noAuth, { provider: 'openai', id: 'x' }, {}).id, 'gpt-6-luna', 'session provider is already authenticated');
+  assert.equal(pickJudge(noAuth, { provider: 'openai', id: 'x' }, JUDGE_ON).id, 'gpt-6-luna', 'session provider is already authenticated');
   assert.equal(pickJudge(noAuth, { provider: 'openai', id: 'x' }, { MEGAI_KEEP_GOING_JUDGE: 'opencode-go/claude-haiku-5-5' }), undefined);
 });
 
@@ -225,7 +231,7 @@ test('judge: files written through shell tools are not reported as "no edits" (m
   const ctx = { model: gpt, modelRegistry: registry };
   const judged = async (name, args) => {
     input = null;
-    await decideWithJudge(settle([user('Create fizzbuzz.py'), { ...tool(name), content: [{ type: 'toolCall', id: 'c1', name, arguments: args }] }, said('DONE')]), ctx, {});
+    await decideWithJudge(settle([user('Create fizzbuzz.py'), { ...tool(name), content: [{ type: 'toolCall', id: 'c1', name, arguments: args }] }, said('DONE')]), ctx, JUDGE_ON);
     assert.notEqual(input, null, `judge not asked for ${JSON.stringify(args)}`);
     return input;
   };
@@ -277,9 +283,10 @@ test('keep-going: pi-config snapshot and pi-defaults copies are identical (megai
   for (const n of names) assert.equal(readFileSync(join(b, n), 'utf8'), readFileSync(join(a, n), 'utf8'), n);
 });
 
-test('billion-context snapshot keeps the pi inline lane (megai#1684)', () => {
+// Pi reaches billion-context in process, or through the one loopback daemon all agents share.
+test('billion-context snapshot never makes a nested pi start its own proxy (megai#1684, megai#2591)', () => {
   const cfg = JSON.parse(readFileSync(fileURLToPath(new URL('../pi-config/extras/config/billion-context/billion-context.json', import.meta.url)), 'utf8'));
-  assert.equal(cfg.pi?.inline, true);
+  assert.ok(cfg.pi?.inline === true || /^http:\/\/(?:127\.0\.0\.1|localhost):\d+\/?$/.test(cfg.native?.attachUrl ?? ''), JSON.stringify(cfg.native));
 });
 
 test('judge: skipped for regex hits, reserved blockers, Factory markers and question prompts', async () => {
@@ -287,17 +294,19 @@ test('judge: skipped for regex hits, reserved blockers, Factory markers and ques
   const registry = { find: () => ({ provider: 'openai', id: 'gpt-6-luna' }), hasConfiguredAuth: () => true,
     streamSimple: () => { asked++; return { result: async () => ({ stopReason: 'stop', content: [{ type: 'text', text: '{"verdict":"continue","missing":"wire the CLI"}' }] }) }; } };
   const ctx = { model: gpt, modelRegistry: registry };
-  const run = (final, prompt = 'Build the export') => decideWithJudge(settle([user(prompt), tool('edit'), said(final)]), ctx, {});
+  const run = (final, prompt = 'Build the export', env = JUDGE_ON) => decideWithJudge(settle([user(prompt), tool('edit'), said(final)]), ctx, env);
   assert.equal((await run('I will now run the tests.')).reason, 'announce');
   assert.equal(asked, 0);
   assert.equal(await run('Need the Stripe API key from you to finish.'), null);
   assert.equal(await run('Paused.\nFACTORY_PAUSE'), null);
   assert.equal(await run('It is fine.', 'Is this fine?'), null);
   assert.equal(asked, 0);
+  assert.equal(await run('Exporter added.', undefined, {}), null);
+  assert.equal(asked, 0, 'no model call without an explicit judge');
   assert.deepEqual(await run('Exporter added.'), { reason: 'judge', round: 1, max: 3, missing: 'wire the CLI' });
   assert.equal(asked, 1);
   const failing = { ...ctx, modelRegistry: { ...registry, streamSimple: () => ({ result: async () => { throw new Error('offline'); } }) } };
-  assert.equal(await decideWithJudge(settle([user('Build it'), tool('edit'), said('Exporter added.')]), failing, {}), null);
+  assert.equal(await decideWithJudge(settle([user('Build it'), tool('edit'), said('Exporter added.')]), failing, JUDGE_ON), null);
 });
 
 test('native Pi: the judge continues an unfinished run and names the missing item', native, async (t) => {
@@ -316,4 +325,11 @@ test('native Pi: judge failure or "done" never continues', native, async (t) => 
   await s.prompt('Fix the footer');
   assert.equal(calls.length, 1);
   assert.equal(judged.length, 1);
+});
+
+test('native Pi: without an explicit judge a finished run makes no extra model call', native, async (t) => {
+  const { s, calls, judged } = await session(t, () => 'Added the exporter module.', undefined, false);
+  await s.prompt('Add a CSV exporter');
+  assert.equal(calls.length, 1);
+  assert.equal(judged.length, 0);
 });

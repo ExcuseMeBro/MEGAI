@@ -218,7 +218,15 @@ if ! skip codex && [ -f "$HERE/codex/config.toml" ]; then
 	done
 	[ -d "$cbackup" ] && note "previous Codex config backed up to $cbackup"
 	cp "$HERE/codex/AGENTS.md" "$CX/AGENTS.md"
-	[ -f "$HERE/codex/hooks.json" ] && cp "$HERE/codex/hooks.json" "$CX/hooks.json"
+	# hooks.json names ~/.codex; a custom CODEX_HOME runs its own copy of the hook.
+	if [ -f "$HERE/codex/hooks.json" ]; then
+		python3 -I - "$HERE/codex/hooks.json" "$CX" "$HOME/.codex" <<'PY'
+import pathlib, sys
+src, home, default = sys.argv[1:4]
+text = pathlib.Path(src).read_text()
+pathlib.Path(home, "hooks.json").write_text(text if home == default else text.replace("$HOME/.codex/", home + "/"))
+PY
+	fi
 	cp "$HERE"/codex/hooks/*.mjs "$CX/hooks/" 2>/dev/null || true
 	missing=$(python3 -I - "$HERE/codex/config.toml" "$CX/config.toml" "$HOME" "$NODE" <<'PY'
 import os, re, sys, pathlib
@@ -354,6 +362,16 @@ if ! skip skillruntime && [ -f "$BLAST/go.mod" ]; then
 	fi
 fi
 
+# ---------------------------------------------------------------- optional MCP servers
+# The snapshot lists servers whose programs this script does not install; without the program
+# each one fails in every session, so its entry is left out and named here.
+if ! skip config; then
+	codex_config="${CODEX_HOME:-$HOME/.codex}/config.toml"
+	! skip codex || codex_config=/nonexistent
+	left_out=$(PATH="$PATH:/opt/homebrew/bin:/usr/local/bin" python3 -I "$HERE/restore_mcp.py" "$A/mcp.json" "$codex_config") || die "optional MCP servers"
+	[ -z "$left_out" ] || while IFS= read -r line; do warn "MCP server left out, $line"; done <<<"$left_out"
+fi
+
 # ---------------------------------------------------------------- megai-task-resources, megai-deliver
 if ! skip megai; then
 	step "megai-task-resources, megai-deliver, megai-task-metrics, megai-agent-sync, megai-ci"
@@ -373,8 +391,11 @@ if ! skip megai; then
 				warn "could not install megai-notify (see log)"
 		fi
 		# Rules, skills, MCP and guards for Claude Code and Codex, plus the megai-ci push gate.
-		if python3 "$tmp/megai/scripts/install_agent_sync.py" --sync "$HOME" >>"$LOG" 2>&1; then
-			note "synced Claude Code and Codex from ~/.pi/agent and registered the megai-ci push gate"
+		# A skipped or relocated Codex home stays skipped or relocated here too.
+		set -- --codex-home "${CODEX_HOME:-$HOME/.codex}"
+		! skip codex || set -- --no-codex
+		if python3 "$tmp/megai/scripts/install_agent_sync.py" --sync "$@" "$HOME" >>"$LOG" 2>&1; then
+			note "synced the other agents from ~/.pi/agent ($*) and registered the megai-ci push gate"
 		else
 			warn "megai-agent-sync did not finish (see log); run it again with: megai-agent-sync"
 		fi

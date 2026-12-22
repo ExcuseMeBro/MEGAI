@@ -45,6 +45,8 @@ From a checkout, run `bash pi-config/install.sh`. `PI_RESTORE_BRANCH` picks anot
 | `skillruntime` | runtimes some skills need, and `megai-blast` for change reviews (Go 1.26+, optional) |
 | `megai` | `megai-task-resources`, `megai-deliver`, `megai-task-metrics`, `megai-context`, `megai-notify`, `megai-agent-sync` and `megai-ci` from the same checkout; then syncs Claude Code and Codex and registers the push gate in the global Git config |
 
+Codex goes to `$CODEX_HOME` when that is set. With `codex` skipped, the `megai` step leaves Codex alone too.
+
 Skip steps by name:
 
 ```sh
@@ -66,7 +68,10 @@ Credentials, sessions and trust decisions are never touched.
 6. 🤖 Codex CLI: `codex login`. Its config has no approvals and no sandbox, so use it in Git repos.
 7. 🧠 Engram (not installed by the script): put the `engram` binary at `~/.local/bin/engram`. Memories
    live in `~/.engram/engram.db` on the old Mac and are not copied.
-8. 🔑 Optional, OpenCode Go: add its key to `~/.pi/agent/auth.json` as
+8. 🔌 Optional MCP servers, not installed by the script: `cargo install firecrawl-local` and
+   `npm install -g @swmansion/argent`. Until the program exists its entry is left out of Pi and Codex,
+   and the restore says so; install it and run the restore again.
+9. 🔑 Optional, OpenCode Go: add its key to `~/.pi/agent/auth.json` as
    `"opencode-go": {"type": "api_key", "key": "..."}`.
 
 ## 🗂️ What is inside
@@ -136,7 +141,9 @@ Secret values are stored as `${VAR}` placeholders. `__HOME__` and `__NODE__` are
 bash pi-config/export.sh    # regenerates agent/, codex/, extras/ and versions.env from the live setup
 ```
 
-🚨 It **refuses to finish** if a credential value from the live auth files ends up in the snapshot. This
+🚨 It **refuses to finish** if a credential value from the live files, or a literal value under a key such as
+`apiKey` or `*_TOKEN`, ends up in the snapshot, and deletes that file from the working tree. The rules are in
+[`export_filter.py`](export_filter.py), tested by `python3 tests/pi_config_export.py`. This
 repository is public, so also read the diff for private project names and hosts before you commit. Deliver
 the commit through `dev` like any other change.
 

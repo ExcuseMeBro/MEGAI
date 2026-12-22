@@ -6,6 +6,8 @@ APPEND_SYSTEM.md, prompts, skills list or mcp.json:
 
     megai-agent-sync            # apply
     megai-agent-sync --check    # show what would change, write nothing
+    megai-agent-sync --codex-home DIR   # Codex lives outside ~/.codex
+    megai-agent-sync --no-codex         # leave Codex alone
 
 What it syncs:
   - instructions: ~/.claude/CLAUDE.md and ~/.codex/AGENTS.md are generated from
@@ -272,6 +274,8 @@ def render_codex_skill(path: Path) -> str:
 def sync_prompts(receipt: Receipt):
     for p in sorted((PI / "prompts").glob("*.md")):
         write(CLAUDE / "commands" / p.name, render_prompt(p), receipt)
+        if not CODEX:
+            continue
         write(CODEX / "skills" / p.stem / "SKILL.md", render_codex_skill(p), receipt)
         # Older runs wrote ~/.codex/prompts, which this Codex no longer reads.
         old = CODEX / "prompts" / p.name
@@ -437,7 +441,11 @@ def sync_claude_mcp(receipt: Receipt):
 # ---------------------------------------------------------------- hooks + Claude settings
 
 HOOK_PATH = 'PATH="/opt/homebrew/bin:/usr/local/bin:$PATH"'
-CODEX_KEEP_GOING_CMD = f'{HOOK_PATH} node "$HOME/.codex/hooks/megai-keep-going.mjs"'
+
+
+def codex_keep_going_cmd() -> str:
+    home = "$HOME/.codex" if CODEX == HOME / ".codex" else CODEX
+    return f'{HOOK_PATH} node "{home}/hooks/megai-keep-going.mjs"'
 
 
 def hook_cmd(script: str) -> str:
@@ -473,7 +481,7 @@ def notify_cmd(agent: str, event: str) -> str:
 
 CODEX_NOTIFY_START_CMD = notify_cmd("codex", "start")
 # Codex hooks this script may trust: exact commands only, never a substring match.
-MANAGED_CODEX_HOOKS = {hook_cmd("test-guard.mjs"), CODEX_BOUNDARY_CMD, CODEX_TGREP_CMD, CODEX_KEEP_GOING_CMD,
+MANAGED_CODEX_HOOKS = {hook_cmd("test-guard.mjs"), CODEX_BOUNDARY_CMD, CODEX_TGREP_CMD,
                        CODEX_NOTIFY_START_CMD, COMMIT_HOOK_CMD}
 
 
@@ -583,8 +591,9 @@ def codex_hooks_list() -> list[dict]:
     """Ask `codex app-server` for user hooks with their current hash and trust status."""
     import select
     import time
+    env = None if CODEX == HOME / ".codex" else {**os.environ, "CODEX_HOME": str(CODEX)}
     proc = subprocess.Popen(["codex", "app-server"], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
-                            stderr=subprocess.DEVNULL, text=True)
+                            stderr=subprocess.DEVNULL, text=True, env=env)
     try:
         def send(msg):
             proc.stdin.write(json.dumps(msg) + "\n")
@@ -631,7 +640,8 @@ def trust_codex_hooks(receipt: Receipt):
     path = CODEX / "config.toml"
     text = path.read_text() if path.is_file() else ""
     for h in hooks:
-        ours = h.get("sourcePath") == str(CODEX / "hooks.json") and h.get("command") in MANAGED_CODEX_HOOKS
+        ours = (h.get("sourcePath") == str(CODEX / "hooks.json")
+                and h.get("command") in MANAGED_CODEX_HOOKS | {codex_keep_going_cmd()})
         if not ours or h.get("trustStatus") == "trusted" or not h.get("currentHash"):
             continue
         if receipt.check:
@@ -670,7 +680,13 @@ def sync_codex_hooks(receipt: Receipt):
 def main(argv=None):
     ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     ap.add_argument("--check", action="store_true", help="show changes, write nothing")
+    where = ap.add_mutually_exclusive_group()
+    # $CODEX_HOME is not read on purpose: an agent session can carry a private one.
+    where.add_argument("--codex-home", type=Path, help="Codex home (default ~/.codex)")
+    where.add_argument("--no-codex", action="store_true", help="leave Codex alone")
     args = ap.parse_args(argv)
+    global CODEX
+    CODEX = None if args.no_codex else (args.codex_home or CODEX).expanduser().absolute()
     names: list[str] = []
     for need in (PI / "AGENTS.md", PI / "APPEND_SYSTEM.md", PI / "settings.json", HOOKS_SRC / "test-guard.mjs",
                  HOOKS_SRC / "action-boundary.mjs", HOOKS_SRC / "tgrep-guard.mjs"):
@@ -679,15 +695,19 @@ def main(argv=None):
     receipt = Receipt(args.check)
     try:
         write(CLAUDE / "CLAUDE.md", render_instructions("claude"), receipt)
-        write(CODEX / "AGENTS.md", render_instructions("codex"), receipt)
+        if CODEX:
+            write(CODEX / "AGENTS.md", render_instructions("codex"), receipt)
         names = enabled_skills()
         sync_skills(CLAUDE / "skills", names, receipt)
-        sync_skills(CODEX / "skills", names, receipt)
+        if CODEX:
+            sync_skills(CODEX / "skills", names, receipt)
         sync_prompts(receipt)
-        sync_codex_config(receipt)
+        if CODEX:
+            sync_codex_config(receipt)
         sync_claude_mcp(receipt)
         sync_claude_settings(receipt)
-        sync_codex_hooks(receipt)
+        if CODEX:
+            sync_codex_hooks(receipt)
     finally:
         receipt.finish()
     print("\n".join(changes) if changes else "in sync")

@@ -11,7 +11,12 @@ new `pi-config/agent/rules/*.md` files there first.
 python3 scripts/install_agent_sync.py --sync   # install from this repo and sync
 megai-agent-sync --check                        # list pending changes, write nothing
 megai-agent-sync                                # apply
+megai-agent-sync --codex-home DIR               # Codex lives outside ~/.codex
+megai-agent-sync --no-codex                     # leave Codex alone
 ```
+
+`$CODEX_HOME` is not read, because an agent session can carry a private one; name the folder instead.
+`install_agent_sync.py --sync` passes both options on.
 
 The installer copies `scripts/agent_sync.py` to `~/.local/bin/megai-agent-sync`,
 `scripts/megai_notify.py` to `~/.local/bin/megai-notify`
@@ -97,7 +102,7 @@ Details:
   exhaustive coverage, `rg --version`, and any `rg` when no tgrep is on PATH. A missing
   or broken policy passes silently: search is not a safety boundary.
 - `no-coauthor.sh` denies a `git commit|merge|tag|notes` or `gh pr|issue|api|release` command whose
-  text carries AI attribution. It needs `jq`, reads only the command line (not a `-F` file), and is
+  text carries AI attribution (Claude's `command`, Codex's `cmd` or `script`, string or argv). It needs `jq`, reads only the command line (not a `-F` file), and is
   registered only where the file is installed. The extra Claude homes link `hooks` to `~/.claude`.
 - `megai-ci pre-push` runs for pushes made by Pi or Claude Code (their environment variables select
   it; a plain terminal or Codex push is not gated). For dev/main/master it keeps `CHECKS.md` lines and

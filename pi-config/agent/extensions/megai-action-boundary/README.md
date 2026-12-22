@@ -37,8 +37,9 @@ prompt, also inside multi-line scripts, loops and `cd X && … 2>&1 | tail` chai
   a message over 20k chars, a brace anywhere in the command, `tag <name>`, force, `--tags`/`--all`/`--mirror`, gh-pages or a
   version target, tag creation and protected deletes keep the prompt. It is a wording
   heuristic that fails toward asking.
-- a plain `gh pr merge` (no `--admin`) when that same message asks for a main merge, also in the
-  "dev -> main PR" wording, and a production deploy when it asks for prod. Infrastructure
+- a plain `gh pr merge` (no `--admin`) when that same message has a merge word and names main, also
+  in the "dev -> main PR" wording, and a production deploy when it asks for prod. "Deploy it" or
+  "release qil" alone never lets a merge through. Infrastructure
   destruction (`terraform destroy` and the like) never passes on message text.
 Quoted text is data: `rg 'git push|kill'`, commit messages and `echo "…"` never prompt.
 Code passed as a string (`bash -c '…'`, `sh -c`, `eval`, `trap`, `$(…)`, backticks) is
@@ -51,13 +52,13 @@ Commands that ask since megai#2591 (Codex denies them):
 | Category | Asks | Stays silent |
 | --- | --- | --- |
 | `publish` | `gh pr merge`, `gh release` writes, `npm`/`pnpm`/`yarn`/`bun`/`cargo`/`uv publish` | `gh pr create`, `gh pr view` |
-| `deploy` | production deploy CLIs, deploy workflows started with `gh workflow run` | builds and previews |
+| `deploy` | production deploy CLIs, deploy workflows started with `gh workflow run` | builds and previews; a deploy whose environment option, project, app or service name says dev, staging, preview or test (an image path never counts) |
 | `destructive-data` | `gh repo delete`/`archive`/`rename`, `terraform`/`kubectl`/`helm` destruction, unfiltered Docker prune, volume removal over ssh, destructive SQL over ssh or naming prod | volumes of a local task stack, build cache prune with a keep-storage bound |
 | `destructive-file` | `git checkout -- .`, `git restore .`, `git stash clear`, deleting a protected branch ref | `rm -rf ./src`, `git stash drop` |
-| `guard-bypass` | pointing `core.hooksPath` at nothing | — |
+| `guard-bypass` | pointing `core.hooksPath` at nothing; changing or removing `hook.megai-ci.*` in the Git config | reading either key |
 
-Replayed on 92,216 distinct commands from 14 days of real sessions: 41 ask that did not
-before (29 publish, 8 destructive-file, 4 destructive-data), none became looser.
+Replayed on 92,216 distinct commands from 14 days of real sessions: 42 ask that did not
+before (29 publish, 8 destructive-file, 4 destructive-data, 1 guard-bypass), none became looser.
 
 Other recognized categories: recursive destructive file and Git cleanup, push/tag/release,
 remote script piping, privilege escalation, secret upload (`secret-exfil`: a network
