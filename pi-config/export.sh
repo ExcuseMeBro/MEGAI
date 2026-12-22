@@ -23,20 +23,25 @@ done
 FLEET_BIN="$fleet_stage/fleet" WORKER_BIN="$fleet_stage/worker" "$fleet_stage/fleet.test.sh" </dev/null >/dev/null 2>&1 ||
 	{ echo "export: the installed fleet/worker pair fails fleet.test.sh; fix it and export again (snapshot left as it was)" >&2; exit 1; }
 
-# The billion-context pi inline lane must survive an export (megai#1684).
+# Pi must reach billion-context one of two ways: in process (pi.inline, megai#1684) or through
+# the one loopback daemon every agent shares (native.attachUrl, megai#2591). With neither, each
+# nested pi starts its own proxy, which is slow; do not export that.
 bc="$HOME/.config/billion-context/billion-context.json"
 if [ -f "$bc" ]; then
 	rc=0; python3 -I - "$bc" <<'PY' || rc=$?
-import json, sys
+import json, re, sys
 try:
     cfg = json.load(open(sys.argv[1]))
 except Exception as e:
     print(f"export: cannot read {sys.argv[1]}: {e} (snapshot left as it was)", file=sys.stderr); sys.exit(2)
 pi = cfg.get("pi") if isinstance(cfg, dict) else None
-sys.exit(0 if isinstance(pi, dict) and pi.get("inline") is True else 1)
+native = cfg.get("native") if isinstance(cfg, dict) else None
+url = str(native.get("attachUrl") or "") if isinstance(native, dict) else ""
+shared = re.fullmatch(r"http://(?:127\.0\.0\.1|localhost):\d+/?", url)
+sys.exit(0 if shared or isinstance(pi, dict) and pi.get("inline") is True else 1)
 PY
 	[ "$rc" = 0 ] || {
-		[ "$rc" = 1 ] && echo "export: $bc needs \"pi\": {\"inline\": true}; add it and export again (snapshot left as it was)" >&2
+		[ "$rc" = 1 ] && echo "export: $bc needs \"pi\": {\"inline\": true} or a loopback \"native\": {\"attachUrl\": ...}; add one and export again (snapshot left as it was)" >&2
 		exit 1
 	}
 fi
@@ -58,8 +63,7 @@ for d in figma-console-mcp; do
 done
 
 # Package config homes outside ~/.pi/agent that change Pi's behaviour.
-# billion-context.json: subagents (acp_delegate tools) off, no auto-update, pi.inline on so a
-# pi started inside pi (it inherits BILLION_CONTEXT_PROXY) skips the slow attach/spawn (megai#1684).
+# billion-context.json: one loopback daemon for Pi, Claude and Codex, plus acp_delegate limits.
 for f in billion-context/billion-context.json; do
 	if [ -f "$HOME/.config/$f" ]; then
 		mkdir -p "extras/config/$(dirname "$f")"
