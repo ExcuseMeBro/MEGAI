@@ -1,6 +1,6 @@
 ---
 name: diff-security
-description: Fast security review of your own code diff before delivery. Use for every agent-authored code change; escalates to security-audit only for high-risk diffs.
+description: Review the full diff once for dependency additions/upgrades, auth, permissions, secrets/crypto or untrusted-input parsing. Otherwise use normal self-review.
 ---
 
 # Diff security review
@@ -57,6 +57,8 @@ CORS/CSP/cookie flags, dependency additions, CI/release scripts.
   package and version (`get_security_context`, or `search_security_context` for a batch): a known
   critical/high advisory or KEV/public exploit on that version is a blocking finding unless a fixed version
   is used; unavailable means "deps: unverified", never "clean". No call when no dependency changed.
+  The lookup must not slow delivery: no `create_security_context` scans, no retries; a missing,
+  failed or slow (>20 s) answer is recorded as "deps: unverified" and work continues.
 
 ## 3. Act
 

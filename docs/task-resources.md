@@ -14,7 +14,7 @@ It copies the helper to `~/.local/bin`, makes it executable, and replaces the
 `~/.codex/AGENTS.md` and `~/.claude/CLAUDE.md` with the exact bytes of
 `docs/task-resources-policy.md`; it is idempotent and refuses a policy file whose
 markers are missing. For an existing Mac, also refresh the slot guidance in
-`~/.pi/agent/AGENTS.md`, `~/.pi/agent/rules/local-heavy-jobs.md` and the RPC hold
+`~/.pi/agent/AGENTS.md`, `~/.pi/agent/rules/fleet.md` and the RPC hold
 extension from `pi-config/agent/`, preserving local overrides, then run
 `python3 scripts/install_agent_sync.py --sync` to regenerate Claude/Codex rules.
 Keep the existing lock files. Run bounded foreground jobs; do not daemonize.

@@ -15,7 +15,7 @@ cd "$HERE"
 # The fleet switch ships only as a verified pair (megai#1665): copy the live pair and its test
 # into a private dir, test those copies, and export exactly them; check before anything in the
 # snapshot is deleted.
-fleet_stage=$(mktemp -d); trap 'rm -rf "$fleet_stage"' EXIT
+fleet_stage=$(mktemp -d); KEEP=$(mktemp -d); trap 'rm -rf "$fleet_stage" "$KEEP"' EXIT
 for f in "$HOME/.local/bin/fleet" "$HOME/.local/bin/worker" "$HOME/.local/share/fleet/fleet.test.sh"; do
 	[ -f "$f" ] || { echo "export: $f is missing; the fleet pair cannot be exported (snapshot left as it was)" >&2; exit 1; }
 	install -m 755 "$f" "$fleet_stage/"
@@ -45,12 +45,17 @@ PY
 		exit 1
 	}
 fi
+# The model router is off on every host, but root CHECKS.md still tests its source: keep it.
+ROUTER=agent/extensions/megai-model-router
+[ ! -d "$ROUTER" ] || cp -R "$ROUTER" "$KEEP/router"
 rm -rf agent extras codex
 mkdir -p agent/npm extras
 
+# skills/ego-browser is a link into the ego lite app; install.sh links it where the app exists.
 (cd "$A" && rsync -a --exclude node_modules --exclude .DS_Store --exclude __pycache__ \
-	--exclude /skills/ui-taste/library/screens \
+	--exclude /skills/ui-taste/library/screens --exclude /skills/ego-browser \
 	AGENTS.md APPEND_SYSTEM.md models.json defaults extensions prompts rules skills local-packages "$HERE/agent/")
+[ ! -d "$KEEP/router" ] || [ -d "$ROUTER" ] || cp -R "$KEEP/router" "$ROUTER"
 # Factory review gate settings (reviewer model, fail level); no secrets.
 [ -f "$A/factory.json" ] && cp "$A/factory.json" agent/factory.json
 cp "$A/npm/package.json" "$A/npm/package-lock.json" agent/npm/
@@ -112,7 +117,14 @@ if [ -f "$C/config.toml" ]; then
 import re, sys, pathlib
 src, out, home = pathlib.Path(sys.argv[1]), pathlib.Path(sys.argv[2]), sys.argv[3]
 lines = []
+# Machine or app state, not configuration: project paths, trusted hashes, app-bundled tools.
+LOCAL = re.compile(r'\[+(?:projects|hooks\.state|marketplaces|plugins|desktop|mcp_servers\.(?:node_repl|openbot_context7))(?:[.\]])')
+skip = False
 for line in src.read_text().splitlines():
+    if line.startswith("["):
+        skip = bool(LOCAL.match(line))
+    if skip or re.match(r"notify\s*=", line):
+        continue
     m = re.match(r'^(\s*)([A-Za-z0-9_]*(?:TOKEN|KEY|SECRET|PASSWORD)[A-Za-z0-9_]*)\s*=\s*"(.*)"\s*$', line, re.I)
     if m and not m.group(3).startswith("${"):
         line = '%s%s = "${%s}"' % (m.group(1), m.group(2), m.group(2).upper())

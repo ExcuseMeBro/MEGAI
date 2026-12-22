@@ -16,6 +16,10 @@ megai-agent-sync                                # apply
 The installer copies `scripts/agent_sync.py` to `~/.local/bin/megai-agent-sync`,
 `scripts/megai_notify.py` to `~/.local/bin/megai-notify`
 and `scripts/agent-hooks/{test-guard,action-boundary,tgrep-guard}.mjs` to `~/.local/share/megai-agent-hooks/`.
+It also installs `scripts/agent-hooks/no-coauthor.sh` as `~/.claude/hooks/no-coauthor.sh` and the push
+gate: `scripts/megai_ci.py` as `~/.local/bin/megai-ci`, its shim as `~/.local/share/megai-ci/pre-push`,
+and the two `hook.megai-ci.*` keys in the global Git config (Git 2.54+ runs hooks named there; older
+Git ignores them, and the installer says so).
 Both commands are idempotent; a second run prints `in sync`.
 
 ## What is synced
@@ -29,6 +33,7 @@ Both commands are idempotent; a second run prints `in sync`.
 | `megai-test-guard` extension | `PreToolUse` hook (`Bash`) | `PreToolUse` hook, trusted |
 | `megai-action-boundary` extension | `PreToolUse` hook (`Bash`, Brokan deletes): `ask` | `PreToolUse` hook, trusted: `deny` |
 | `tgrep` extension (search policy) | `PreToolUse` hook (`Bash`, `Grep`, `Glob`): `deny` | `PreToolUse` hook, trusted: `deny` |
+| — | `PreToolUse` hook (`Bash`) `no-coauthor.sh`: `deny` | the same file, trusted: `deny` |
 | — | `permissions.deny`: `Read(~/.ssh/id_*)` | — |
 | `megai-keep-going` core | — (Pi applies it to GPT only) | refreshed `~/.codex/hooks/keep-going-core.mjs` |
 | `megai-notify` extension | `UserPromptSubmit`, `Stop`, `Notification` hooks | `UserPromptSubmit` hook, trusted, and `notify = [...]` |
@@ -79,8 +84,8 @@ Details:
 - The action-boundary adapter imports
   `~/.pi/agent/extensions/megai-action-boundary/boundary.mjs` live, so the three agents
   share one rule set (deny wins, then ask, then allow; standing-approved dev delivery
-  passes silently). A reserved call (force/main/tag push, `git reset --hard`, risky
-  `rm -rf`, secret upload, `sudo`, Brokan deletion) gets `ask` in Claude, which also
+  passes silently). A reserved call (force/main/tag push, PR merge, publish, production
+  deploy, `git reset --hard`, risky `rm -rf`, remote data deletion, secret upload, `sudo`, Brokan deletion) gets `ask` in Claude, which also
   holds in `bypassPermissions` mode (headless `claude -p` reports it as a permission
   denial). Codex rejects `ask`, so it gets `deny` with a reason. Broad `pkill`/`killall`
   is denied in both. If the boundary module cannot load, Claude asks and Codex denies;
@@ -91,6 +96,12 @@ Details:
   pipe filters, `tgrep ... || rg ...` fallbacks, `rg -uuu`/`--hidden`/`--no-ignore` for
   exhaustive coverage, `rg --version`, and any `rg` when no tgrep is on PATH. A missing
   or broken policy passes silently: search is not a safety boundary.
+- `no-coauthor.sh` denies a `git commit|merge|tag|notes` or `gh pr|issue|api|release` command whose
+  text carries AI attribution. It needs `jq`, reads only the command line (not a `-F` file), and is
+  registered only where the file is installed. The extra Claude homes link `hooks` to `~/.claude`.
+- `megai-ci pre-push` runs for pushes made by Pi or Claude Code (their environment variables select
+  it; a plain terminal or Codex push is not gated). For dev/main/master it keeps `CHECKS.md` lines and
+  asks for 100% coverage of changed CLI lines, recorded with `megai-ci run BASE -- COMMAND`.
 - Claude's `permissions.deny` gains `Read(~/.ssh/id_*)`; existing rules are kept.
 - Codex runs a hook only after its hash is trusted (`[hooks.state."<key>"]
   trusted_hash` in `config.toml`). The sync reads the current hashes from
@@ -111,6 +122,7 @@ copying them back; `--check` never writes a receipt.
 
 ```bash
 PYTHONDONTWRITEBYTECODE=1 python3 tests/agent_sync.py
+PYTHONDONTWRITEBYTECODE=1 python3 tests/megai_ci.py
 ```
 
 The tests use a temporary `HOME` with fake `claude` and `codex` CLIs and a local

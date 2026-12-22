@@ -1,7 +1,7 @@
 {
-  "lastChangelogVersion": "1.7.0",
-  "defaultProvider": "opencode-go",
-  "defaultModel": "deepseek-v4.1-flash",
+  "lastChangelogVersion": "1.10.0",
+  "defaultProvider": "openai-codex",
+  "defaultModel": "gpt-6.3-astra",
   "defaultThinkingLevel": "high",
   "modelThinkingLevels": {
     "openai/gpt-6.1-sol": "xhigh"
@@ -40,7 +40,9 @@
     "+skills/designer-me/SKILL.md",
     "+skills/tdd/SKILL.md",
     "+skills/diagnosing-bugs/SKILL.md",
-    "+skills/variant-analysis/SKILL.md"
+    "+skills/variant-analysis/SKILL.md",
+    "+skills/refactor-tests/SKILL.md",
+    "+skills/ego-browser/SKILL.md"
   ],
   "packages": [
     {
@@ -62,7 +64,7 @@
     "local-packages/pi-agy-acp-0.2.0/index.ts"
   ],
   "retry": {
-    "maxRetries": 8
+    "maxRetries": 3
   },
   "notices": {
     "cacheMisses": true
@@ -70,6 +72,7 @@
   "enabledModels": [
     "opencode-go/deepseek-v4.1-flash",
     "openai-codex/gpt-6.2-sol",
-    "openai-codex/gpt-6.1-terra"
+    "openai-codex/gpt-6.1-terra",
+    "openai-codex/gpt-6.3-astra"
   ]
 }

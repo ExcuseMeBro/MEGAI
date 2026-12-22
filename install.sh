@@ -4,8 +4,8 @@
 set -euo pipefail
 
 MEGAI_REPO="${MEGAI_REPO:-ExcuseMeBro/MEGAI}"
-# This installer belongs to the persistent pi branch.
-MEGAI_REF="${MEGAI_REF:-pi}"
+# main holds the released profile; the old pi branch has no pi-defaults/.
+MEGAI_REF="${MEGAI_REF:-main}"
 MEGAI_HOME="${MEGAI_HOME:-$HOME/.megai}"
 MEGAI_TARBALL="https://codeload.github.com/${MEGAI_REPO}/tar.gz/refs/heads/${MEGAI_REF}"
 
@@ -42,11 +42,11 @@ say "fetching $MEGAI_TARBALL"
 curl -fsSL "$MEGAI_TARBALL" | tar -xz -C "$tmp" --strip-components=1
 ok "source extracted -> $tmp"
 
-# 2. The pi branch installs the clean profile without legacy recovery/wiring.
+# 2. Install the clean profile without legacy recovery/wiring.
 # Reset is explicit because it destroys Pi authentication and session history.
 export PYTHONDONTWRITEBYTECODE=1
 args=()
 [ "${MEGAI_PI_RESET:-0}" != 1 ] || args+=(--reset)
 [ "${MEGAI_REMOVE_OMP:-0}" != 1 ] || args+=(--remove-omp)
-python3 "$tmp/pi-defaults/install.py" "${args[@]}"
+python3 "$tmp/pi-defaults/install.py" ${args[@]+"${args[@]}"}  # bash 3.2 + set -u: an empty array is "unbound"
 ok "Pi defaults installed (no backups)"

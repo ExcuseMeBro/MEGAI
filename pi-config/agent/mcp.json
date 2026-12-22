@@ -33,19 +33,23 @@
     "securitycontext": {
       "url": "https://mcp.securitycontext.com"
     },
-    "beacon": {
-      "command": "/opt/homebrew/bin/beacon",
+    "firecrawl": {
+      "command": "__HOME__/.cargo/bin/firecrawl-local",
       "args": [
         "mcp",
-        "serve",
-        "--transport",
-        "stdio"
+        "--public-only"
       ],
-      "env": {
-        "BEACON_TELEMETRY": "0",
-        "BEACON_INTEL": "0"
-      },
-      "description": "Local, read-only agent session history (Beacon) across Pi, Claude Code and Codex: search_activity and summarize_activity show what earlier sessions did (prompts, tools, commands, files, tokens). Durable facts and decisions live in engram, not here.",
+      "description": "Firecrawl Local: scrape, crawl, map and batch-scrape web pages into clean markdown on this Mac (search/blocked pages fall back to Firecrawl Cloud).",
+      "timeout": 120,
+      "exposure": "deferred"
+    },
+    "argent": {
+      "command": "/opt/homebrew/bin/argent",
+      "args": [
+        "mcp"
+      ],
+      "description": "Argent (Software Mansion): drive and test apps on iOS simulators, Android emulators, devices, web and desktop: boot, tap, type, UI tree, screenshots, network, profiling, E2E flows; get-skill gives its usage guides.",
+      "timeout": 600,
       "exposure": "deferred"
     }
   }

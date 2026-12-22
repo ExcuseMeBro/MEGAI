@@ -17,7 +17,7 @@ prompt, also inside multi-line scripts, loops and `cd X && … 2>&1 | tail` chai
   remote (`git push origin --delete a b`); one protected name keeps the prompt;
 - `git worktree remove [--force] <path>`, `git clean -fd <build-subdir>`, `git clean -fdX`;
 - `rm -rf` of temp dirs, variables (`"$scratch"`, `${tmp}/out`), relative build output and
-  deep absolute paths; root, home, `~/X`, `..`, `*`, `.git`, `$(…)` and `"$x"/*` still prompt;
+  deep absolute paths; root, home, `~/X`, `~/X/Y` (a whole project), `..`, `*`, `.git`, `$(…)` and `"$x"/*` still prompt;
 - `kill [-TERM|-9|-USR2…] <PID>|"$pid"|$!|-<PGID>|"$(< pidfile)"`, `kill -0` checks and
   `launchctl bootout gui/$(id -u)/<label>` (one job). `pkill`/`killall` and a whole
   launchd domain stay blocked;
@@ -37,13 +37,29 @@ prompt, also inside multi-line scripts, loops and `cd X && … 2>&1 | tail` chai
   a message over 20k chars, a brace anywhere in the command, `tag <name>`, force, `--tags`/`--all`/`--mirror`, gh-pages or a
   version target, tag creation and protected deletes keep the prompt. It is a wording
   heuristic that fails toward asking.
+- a plain `gh pr merge` (no `--admin`) when that same message asks for a main merge, also in the
+  "dev -> main PR" wording, and a production deploy when it asks for prod. Infrastructure
+  destruction (`terraform destroy` and the like) never passes on message text.
 Quoted text is data: `rg 'git push|kill'`, commit messages and `echo "…"` never prompt.
 Code passed as a string (`bash -c '…'`, `sh -c`, `eval`, `trap`, `$(…)`, backticks) is
 extracted and checked. Heredoc bodies fed to python/node/psql/cat/… are not parsed as
 shell; shell heredocs are. `git reset --hard`, a worktree-wide `git clean -fd/-fdx`,
 creating tags, local `sudo` and remote-script piping still need a prompt.
 
-Recognized categories: recursive destructive file and Git cleanup, push/tag/release,
+Commands that ask since megai#2591 (Codex denies them):
+
+| Category | Asks | Stays silent |
+| --- | --- | --- |
+| `publish` | `gh pr merge`, `gh release` writes, `npm`/`pnpm`/`yarn`/`bun`/`cargo`/`uv publish` | `gh pr create`, `gh pr view` |
+| `deploy` | production deploy CLIs, deploy workflows started with `gh workflow run` | builds and previews |
+| `destructive-data` | `gh repo delete`/`archive`/`rename`, `terraform`/`kubectl`/`helm` destruction, unfiltered Docker prune, volume removal over ssh, destructive SQL over ssh or naming prod | volumes of a local task stack, build cache prune with a keep-storage bound |
+| `destructive-file` | `git checkout -- .`, `git restore .`, `git stash clear`, deleting a protected branch ref | `rm -rf ./src`, `git stash drop` |
+| `guard-bypass` | pointing `core.hooksPath` at nothing | — |
+
+Replayed on 92,216 distinct commands from 14 days of real sessions: 41 ask that did not
+before (29 publish, 8 destructive-file, 4 destructive-data), none became looser.
+
+Other recognized categories: recursive destructive file and Git cleanup, push/tag/release,
 remote script piping, privilege escalation, secret upload (`secret-exfil`: a network
 tool such as curl/wget/nc/scp/rsync in the same step as `.env*`, `id_rsa`/`id_ed25519`,
 `*.pem`/`*.key` or another `~/.ssh/` private file; `.env.example`-style templates, `.pub`

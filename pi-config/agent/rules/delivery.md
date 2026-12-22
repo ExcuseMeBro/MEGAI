@@ -1,15 +1,15 @@
 # Autonomous dev delivery: exact steps
 
 Read before the first delivery step of a session (isolating, syncing, merging to dev,
-cleaning up) and whenever uncommitted work or a busy checkout is in the way. The
-STANDING APPROVAL and the CLOSED reserved list in AGENTS.md apply to every step here.
+cleaning up) and whenever uncommitted work or a busy checkout is in the way. The STANDING
+APPROVAL and the CLOSED reserved list in AGENTS.md apply to every step here.
 
-1. Isolate: work in a task-owned worktree on `task/<slug>` from the newest dev
-   (`git fetch <remote>`, `git coworktree add -b task/<slug> <path> <remote>/dev`; if
-   `git coworktree` is missing or fails, or before any `.worktreeinclude`, read
+1. Isolate: a task-owned worktree on `task/<slug>` from the newest dev (`git fetch
+   <remote>`, `git coworktree add -b task/<slug> <path> <remote>/dev`; if `git coworktree`
+   is missing or fails, or before any `.worktreeinclude`, read
    `~/.pi/agent/rules/coworktree.md`). Never edit source in the dev/main checkout or in
    another task's worktree.
-2. Verify per Verification, fix failures at their cause, commit on the task branch.
+2. Verify per AGENTS.md, fix failures at their cause, commit on the task branch.
 3. Sync: `git fetch <remote>`, bring local dev up to `<remote>/dev`, then `git rebase dev`
    in the task worktree (`git merge dev` if a rebase is impractical). Other tasks' commits,
    divergence and conflicts are NOT blockers: resolve them keeping both sides' intent and
@@ -22,11 +22,10 @@ STANDING APPROVAL and the CLOSED reserved list in AGENTS.md apply to every step 
 6. Clean up: leave the worktree, `git worktree remove <path>`, `git branch -d task/<slug>`,
    `git push <remote> --delete task/<slug>` if pushed (`--force` removal is fine for
    disposable build output once merged).
-7. One Brokan note (SHA, push, cleanup, proof), status `review`, report once and stop.
+7. One Brokan note when a task exists (SHA, push, cleanup, proof), status `review`, report
+   once and stop.
 
-Other branches the user asks to merge get the same flow. Unrelated commits on dev are normal.
-Up to five task sessions may run in parallel in their own worktrees on disjoint resources;
-one owner integrates each repository's `dev` at a time.
+Branches the user asks to merge get the same flow. Unrelated commits on dev are normal.
 
 ## Harness or Factory (dev only)
 

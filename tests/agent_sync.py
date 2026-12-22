@@ -478,9 +478,48 @@ class AgentSyncTest(unittest.TestCase):
         self.assertEqual((home / ".local/share/megai-agent-hooks/action-boundary.mjs").read_bytes(),
                          BOUNDARY_HOOK.read_bytes())
         self.assertEqual((home / ".local/share/megai-agent-hooks/tgrep-guard.mjs").read_bytes(), TGREP_HOOK.read_bytes())
+        for source, target in (("agent-hooks/no-coauthor.sh", ".claude/hooks/no-coauthor.sh"),
+                               ("megai_ci.py", ".local/bin/megai-ci"),
+                               ("megai-ci-pre-push", ".local/share/megai-ci/pre-push")):
+            self.assertEqual((home / target).read_bytes(), (ROOT / "scripts" / source).read_bytes(), target)
+            self.assertTrue(os.access(home / target, os.X_OK), target)
+        gate = subprocess.run(["git", "config", "--file", str(home / ".gitconfig"), "--get-regexp", "^hook"],
+                              capture_output=True, text=True, check=True).stdout.splitlines()
+        self.assertEqual(gate, [f"hook.megai-ci.command {home}/.local/share/megai-ci/pre-push",
+                                "hook.megai-ci.event pre-push"])
         second = subprocess.run([sys.executable, str(INSTALL), str(home)], env=env, capture_output=True,
                                 text=True, check=True).stdout
         self.assertIn("already installed", second)
+
+    def test_commit_hook_is_registered_once_and_trusted_where_it_is_installed(self):
+        command = 'bash "$HOME/.claude/hooks/no-coauthor.sh"'
+        self.run_sync()
+        self.assertNotIn("no-coauthor", (self.home / ".codex/hooks.json").read_text())
+        write(self.home / ".claude/hooks/no-coauthor.sh", "#!/bin/bash\n")
+        self.run_sync()
+        self.run_sync()
+        for path in (".claude/settings.json", ".codex/hooks.json"):
+            groups = json.loads((self.home / path).read_text())["hooks"]["PreToolUse"]
+            self.assertEqual([h["command"] for g in groups for h in g["hooks"]].count(command), 1, path)
+        self.assertEqual((self.home / ".codex/config.toml").read_text().count("trusted_hash"), 5)
+
+
+@unittest.skipUnless(shutil.which("jq"), "jq required")
+class CommitHookTest(unittest.TestCase):
+    def decision(self, command):
+        done = subprocess.run(["bash", str(ROOT / "scripts/agent-hooks/no-coauthor.sh")], text=True,
+                              input=json.dumps({"tool_input": {"command": command}}), capture_output=True, check=True)
+        return json.loads(done.stdout)["hookSpecificOutput"]["permissionDecision"] if done.stdout else None
+
+    def test_attribution_is_denied_in_commit_and_pr_text_only(self):
+        for command in ('git commit -m "fix" -m "Co-Authored-By: X <x@example.invalid>"',
+                        'git -C /tmp/repo commit -m "Generated with [Claude Code](https://example.invalid)"',
+                        'gh pr create --title t --body "generated with claude code"',
+                        'git tag -a v1 -m "noreply@anthropic.com"'):
+            self.assertEqual(self.decision(command), "deny", command)
+        for command in ('git commit -m "fix: plain message"', 'git log --grep "Co-Authored-By:"',
+                        'gh pr create --title t --body "plain"', "ls"):
+            self.assertIsNone(self.decision(command), command)
 
 
 @unittest.skipUnless(shutil.which("node") and shutil.which("git"), "node and git required")

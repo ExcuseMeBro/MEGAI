@@ -118,10 +118,10 @@ export function assess(event: any, model: any, env: NodeJS.ProcessEnv = process.
 
   const calls = assistants.flatMap(toolCalls);
   const edited = calls.some((c: any) => EDIT_TOOLS.has(String(c.name ?? '').toLowerCase()));
-  const shell = calls.some(shellWrite);
   const reason = classifyFinal(finalText, { edited, toolsRan: calls.length > 0 });
   if (reason) return { reason, round: nudges + 1, max };
-  if (!finalText.trim() || isReservedBlock(finalText) || FACTORY_MARKER.test(finalText)) return null;
+  if (!env.MEGAI_KEEP_GOING_JUDGE?.includes('/') || !finalText.trim() || isReservedBlock(finalText) || FACTORY_MARKER.test(finalText)) return null;
+  const shell = calls.some(shellWrite);
   return { judge: { request: textOf(messages[start].content), reply: finalText, calls, edited, shell, round: nudges + 1, max } };
 }
 
