@@ -97,6 +97,9 @@ test("the permissions OpenCode asks on its own are left alone", async () => {
     await hooks.evaluate(event);
     assert.equal(event.effect, 'allow');
   }
+  const denied = { metadata: { megaiGuard: 'publish' }, effect: 'deny' };
+  await hooks.evaluate(denied);
+  assert.equal(denied.effect, 'deny');
 });
 
 test('a push to dev that skips a test is refused, one that does not passes', async () => {

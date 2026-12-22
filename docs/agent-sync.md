@@ -32,7 +32,8 @@ Both commands are idempotent; a second run prints `in sync`.
 
 OpenCode gets the guards only, not the rules, skills or MCP sync.
 `scripts/agent-hooks/opencode-guard.js` is installed as
-`~/.config/opencode/plugins/megai-guard.js`, a folder OpenCode loads on its own. It imports
+`~/.config/opencode/plugins/megai-guard.js` (always `~/.config`, not `XDG_CONFIG_HOME`), a folder
+OpenCode loads on its own. It imports
 the same live `megai-action-boundary` and `megai-test-guard` as the other agents:
 
 - A reserved action asks through an OpenCode permission request, also in a session that allows

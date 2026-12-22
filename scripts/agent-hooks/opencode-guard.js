@@ -61,7 +61,7 @@ export default {
   async setup(ctx) {
     await ctx.permission.hook('evaluate', (event) => {
       const category = event.metadata?.[MARK];
-      if (!category) return;
+      if (!category || event.effect === 'deny') return;
       event.effect = 'ask';
       event.message = category === 'boundary-unavailable'
         ? 'MEGAI action boundary unavailable; this call is not checked. Approve only if you asked for exactly this.'
