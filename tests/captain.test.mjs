@@ -31,7 +31,7 @@ test('launchd owns an on-demand locked consumer, not a network daemon or timer l
 });
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { capacity, pi as invokePi } from '../scripts/captain/process.mjs';
+import { capacity, pi as invokePi, run } from '../scripts/captain/process.mjs';
 import { Queue, digest } from '../scripts/captain/queue.mjs';
 import { Board } from '../scripts/captain/board.mjs';
 import { execFileSync, spawnSync } from 'node:child_process';
@@ -58,6 +58,16 @@ test('Mac board: recover a lost create receipt, reject drift, deliver once, neve
   const task = await board.call('get_task', { id: job.card });
   assert.match(task, /status: review,/);
   assert.equal(task.split(job.head).length, 2);
+
+  const other = { id: '9'.repeat(24), project: 'demo', plan, goal: 'Keep the user decision', head: job.head };
+  await board.begin(other, () => {});
+  const note = board.note.bind(board);
+  board.note = async (...args) => {
+    await note(...args);
+    await board.call('update_task', { id: other.card, status: 'todo' });
+  };
+  await assert.rejects(board.finish(other), /changed/);
+  assert.match(await board.call('get_task', { id: other.card }), /status: todo,/);
 });
 import { validatePlan, edit, schedule } from '../scripts/captain/engine.mjs';
 
@@ -268,6 +278,46 @@ test('crash recovery never overwrites ignored dev data after a remote push', asy
   assert.equal(readFileSync(join(root, 'lib/new.mjs'), 'utf8'), 'keep me');
 });
 
+test('an unexpired claim survives restart and only dependent writers receive private handoffs', async t => {
+  const { q, id, io, calls } = fixture(t);
+  const initial = { ...q.load(id), status: 'running', phase: 'work', plan,
+    claims: { 0: { host: 'worker', until: Date.now() + 300000 } } };
+  q.save(initial);
+  const propose = io.pi;
+  io.pi = async (...args) => {
+    const { task, handoffs } = args[3];
+    const idx = plan.findIndex(p => p.name === task.name);
+    const lease = q.status(id).tasks[idx];
+    assert.ok(Date.parse(lease.reservedUntil) > Date.now());
+    assert.equal(lease.host, args[1]);
+    assert.deepEqual(handoffs, idx === 2 ? { 0: 'left hint', 1: 'right hint' } : {});
+    return { ...await propose(...args), note: task.name + ' hint' };
+  };
+  await drain(q, io);
+  assert.equal(q.status(id).status, 'waiting');
+  assert.match(q.status(id).reason, /claim/);
+  assert.deepEqual(calls, ['mac:right']);
+  const job = q.load(id);
+  job.claims[0].until = Date.now() - 1;
+  q.save(job);
+  await drain(q, io);
+  assert.deepEqual(calls, ['mac:right', 'mac:left', 'mac:test', 'push', 'cleanup', 'board']);
+  assert.equal(q.status(id).status, 'delivered');
+  assert.deepEqual(q.load(id).claims, {});
+});
+
+test('Mac memory sizing learns only from local measurements under the same policy', t => {
+  const { dir, q } = fixture(t);
+  const key = digest('demo');
+  assert.equal(q.budget(key), 3072);
+  for (const peak of [200, 300, 320]) q.observe(key, peak);
+  const next = new Queue(dir);
+  assert.equal(next.budget(key), 2048);
+  assert.equal(next.budget(digest('other')), 3072);
+  next.observe(key, 1900);
+  assert.equal(next.budget(key), 3072);
+});
+
 test('a lost last-writer checkpoint jumps to integration without replay', async t => {
   const { q, id, io, calls } = fixture(t);
   q.save({ ...q.load(id), plan, results: { 0: {}, 1: {}, 2: {} }, phase: 'work', status: 'running' });
@@ -322,6 +372,101 @@ test('fleet mac excludes a reachable host; auto routing refusal runs only the ou
   io.pi = (...args) => args[1] === 'worker' ? invokePi(...args) : local(...args);
   await drain(q, io);
   assert.deepEqual(calls, ['mac:left', 'mac:right', 'mac:test', 'push', 'cleanup', 'board']);
+});
+
+test('commit blocked review before remote notification; an unavailable board cannot eat a resume', async t => {
+  const { q, id, git, io } = fixture(t);
+  let snapshot;
+  git.review = async () => { throw Error('rejected'); };
+  io.board.note = async () => {
+    snapshot = q.status(id);
+    q.control(id, 'resume');
+    throw Error('offline');
+  };
+  await drain(q, io);
+  assert.equal(snapshot.status, 'blocked');
+  assert.equal(snapshot.reason, 'rejected');
+  assert.ok(q.resuming(q.load(id)));
+});
+
+test('a cancelled goal is terminal even without profile or board access', async t => {
+  const { q, id, io, calls } = fixture(t);
+  q.save({ ...q.load(id), status: 'blocked', card: 'demo#1' });
+  io.profiles = () => ({});
+  io.board.note = async () => { throw Error('offline'); };
+  q.control(id, 'cancel');
+  await drain(q, io);
+  assert.equal(q.status(id).status, 'cancelled');
+  assert.match(q.status(id).boardNotice, /unable/);
+  assert.deepEqual(calls, []);
+});
+
+test('a text edit keeps a leading UTF-8 BOM and unchanged bytes', async t => {
+  const { git, job, project, root } = repo(t);
+  const path = 'lib/a.mjs', original = '\ufeffexport const a = 1;\r\n';
+  writeFileSync(join(root, path), original);
+  git('commit', '-qam', 'BOM');
+  git('push', 'origin', 'dev');
+  job.base = await project.base();
+  const output = edit(plan[0], await project.sources([path]), [{ path, before: '1', after: '2' }]);
+  assert.equal(output[path], original.replace('1', '2'));
+});
+
+test('cleanup refuses both hidden tracked changes and ignored files in the retained task worktree', async t => {
+  const { git, job, project, root, dir } = repo(t);
+  job.base = await project.base();
+  job.results = { 0: { output: { 'lib/new.mjs': 'incoming' } } };
+  job.head = await project.candidate();
+  await project.checkout();
+  git('merge', '--ff-only', job.head);
+  const old = process.env.PATH;
+  t.after(() => { process.env.PATH = old; });
+  process.env.PATH = dir + ':' + old;
+  writeFileSync(join(dir, 'megai-task-resources'), '#!/bin/sh\nexit 0\n', { mode: 0o700 });
+  writeFileSync(join(root, '.git/info/exclude'), 'sentinel\n');
+  const sentinel = join(project.tree, 'sentinel');
+  writeFileSync(sentinel, 'local');
+  await assert.rejects(project.cleanup(), /checkout changed/);
+  assert.equal(readFileSync(sentinel, 'utf8'), 'local');
+  rmSync(sentinel);
+  git('-C', project.tree, 'update-index', '--assume-unchanged', 'lib/new.mjs');
+  writeFileSync(join(project.tree, 'lib/new.mjs'), 'private');
+  await assert.rejects(project.cleanup(), /checkout changed/);
+  assert.equal(readFileSync(join(project.tree, 'lib/new.mjs'), 'utf8'), 'private');
+});
+
+test('a stuck proposal dies as a group, not just its launcher, and the next request runs', { timeout: 6500 }, async t => {
+  const dir = temp(t);
+  const child = join(dir, 'child');
+  const script = 'trap "" TERM; sleep 3 & echo $! > child; wait';
+  const started = Date.now();
+  await assert.rejects(run('/bin/sh', ['-c', script], { cwd: dir, timeout: 300, group: true }), /timeout/);
+  assert.ok(Date.now() - started < 2500);
+  const pid = Number(readFileSync(child, 'utf8'));
+  assert.throws(() => process.kill(pid, 0), { code: 'ESRCH' });
+  assert.equal((await run('/bin/echo', ['ok'], { group: true })).stdout.trim(), 'ok');
+});
+
+test('Factory owns the slot directly and a policy revoked during admission stops the real verifier', async t => {
+  const { dir, job, project } = repo(t);
+  job.base = await project.base();
+  job.results = { 0: { output: { 'lib/b.mjs': 'text' } } };
+  job.head = job.review = await project.candidate();
+  const profileFile = join(dir, 'projects.json');
+  writeFileSync(profileFile, JSON.stringify({ demo: project.profile }), { mode: 0o600 });
+  job.policy = digest(JSON.stringify(project.profile));
+  const old = process.env.PATH;
+  t.after(() => { process.env.PATH = old; });
+  process.env.PATH = dir + ':' + old;
+  const stub = (name, script) => writeFileSync(join(dir, name), '#!/bin/sh\nset -e\n' + script, { mode: 0o700 });
+  await project.checkout();
+  stub('megai-deliver', 'while test "$1" != --verify; do shift; done; shift; echo "$1" > ../launcher; cd "' + project.tree + '"; exec "$@"');
+  stub('megai-task-resources', 'shift 4; echo "{}" > "' + profileFile + '"; exec "$@"');
+  stub('megai-ci', 'touch "' + join(dir, 'started') + '"');
+  await assert.rejects(project.deliver({}, () => {}, profileFile), /Factory refused/);
+  assert.equal(readFileSync(join(dir, 'launcher'), 'utf8').trim(), 'megai-task-resources');
+  assert.throws(() => readFileSync(join(dir, 'started')), { code: 'ENOENT' });
+  assert.match(readFileSync(join(dir, 'factory.log'), 'utf8'), /profile revoked/);
 });
 
 test('the single integrator builds a pinned candidate, without changing dev or following links', async t => {

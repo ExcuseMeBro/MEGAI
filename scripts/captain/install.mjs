@@ -49,7 +49,7 @@ function install() {
   const guard = 'extensions/megai-test-guard/index.ts';
   requireThat(git('rev-parse', 'HEAD:pi-config/agent/' + guard) === git('hash-object', join(home, '.pi/agent', guard)) &&
     git('hook', 'list', 'pre-push').split('\n').includes('megai-ci') &&
-    execFileSync(join(home, '.local/bin/megai-deliver'), ['--help'], { encoding: 'utf8' }).includes('--factory-origin'),
+    execFileSync(join(home, '.local/bin/megai-deliver'), ['--help'], { encoding: 'utf8' }).includes('--factory-base'),
   'install the delivered Pi test guard, megai-ci hook and megai-deliver before Captain');
   const spec = launchSpec(home, process.execPath);
   const plist = join(home, 'Library/LaunchAgents', label + '.plist');
@@ -61,6 +61,11 @@ function install() {
   const target = join(app, 'current/main.mjs');
   const old = lstatSync(exe, { throwIfNoEntry: false });
   requireThat(!old || (old.isSymbolicLink() && readlinkSync(exe) === target), 'unmanaged executable');
+  const protectedPi = join(home, '.local/bin/pi-takt');
+  const launcher = join(app, 'current/pi-takt');
+  const previous = lstatSync(protectedPi, { throwIfNoEntry: false });
+  requireThat(!previous || previous.isSymbolicLink() && readlinkSync(protectedPi) === launcher, 'unmanaged pi-takt');
+  execFileSync(join(home, '.local/bin/takt'), ['agent', '--help'], { stdio: 'ignore' });
   const settings = join(home, '.pi/agent/settings.json');
   const pi = read(settings);
   const config = join(privateDir(join(home, '.config/megai-captain')), 'projects.json');
@@ -71,13 +76,14 @@ function install() {
   if (existsSync(plist)) copyFileSync(plist, join(backup, label + '.plist'));
   if (existsSync(config)) copyFileSync(config, join(backup, 'projects.json'));
   const next = mkdtempSync(join(app, version.slice(0, 12) + '-'));
-  for (const file of ['captain.md', 'main.mjs', 'consume.mjs', 'board.mjs', 'process.mjs', 'queue.mjs',
+  for (const file of ['captain.md', 'pi-takt', 'main.mjs', 'consume.mjs', 'board.mjs', 'process.mjs', 'queue.mjs',
     'engine.mjs', 'service.mjs', 'project.mjs', 'verify.mjs', 'megai-check.sh']) {
     const source = join(import.meta.dirname, file);
     requireThat(git('rev-parse', 'HEAD:scripts/captain/' + file) === git('hash-object', source), 'unverified installer input');
     writeFileSync(join(next, file), readFileSync(source), { mode: 0o600 });
   }
   chmodSync(join(next, 'main.mjs'), 0o700);
+  chmodSync(join(next, 'pi-takt'), 0o700);
   const destination = join(app, 'current');
   const domain = 'gui/' + process.getuid();
   const launch = (...args) => execFileSync('launchctl', args, { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] });
@@ -90,6 +96,7 @@ function install() {
   symlinkSync(next, next + '.link');
   renameSync(next + '.link', destination);
   if (!old) symlinkSync(target, exe);
+  if (!previous) symlinkSync(launcher, protectedPi);
   const profile = { root: repo, origin: digest(git('remote', 'get-url', 'origin')), worker: true,
     scope: ['lib/', 'tests/', 'docs/', 'README.md'],
     verify: ['/bin/bash', join(destination, 'megai-check.sh')] };

@@ -2,7 +2,7 @@ import { Board } from './board.mjs';
 import { profiles, projectFile as defaultFile } from './main.mjs';
 import { capacity, defaultPi, pi, RoutingRefusal } from './process.mjs';
 import { Project } from './project.mjs';
-import { digest, requireThat, terminal } from './queue.mjs';
+import { digest, limited, requireThat, terminal } from './queue.mjs';
 import { edit, planner, schedule, validatePlan, writer } from './engine.mjs';
 
 export function runtime(projectFile = defaultFile, board = new Board()) {
@@ -10,7 +10,25 @@ export function runtime(projectFile = defaultFile, board = new Board()) {
     project: (profile, job, dir) => new Project(profile, job, dir) };
 }
 
+async function checkpoint(q, io, job, status) {
+  job.status = status;
+  if (status !== 'blocked') delete job.reason;
+  q.save(job);
+  if (!job.card || job.phase === 'finish' || status === 'paused') return;
+  try {
+    if (status === 'cancelled') await io.board.note(job, 'cancel', 'Stopped before delivery; existing work retained.');
+    else await io.board.note(job, 'blocked-' + job.phase, 'Blocked in ' + job.phase + '; see private Captain status.');
+  } catch {
+    job.boardNotice = 'unable to post ' + status + ' notification';
+    q.save(job, { noticeOnly: true });
+  }
+}
+
 async function advance(q, io, j) {
+  const pending = q.hold(j.id);
+  if (pending === 'cancel' || pending === 'pause') {
+    return checkpoint(q, io, j, pending === 'pause' ? 'paused' : 'cancelled');
+  }
   const save = () => q.save(j);
   function authorize() {
     const projects = io.profiles();
@@ -35,22 +53,22 @@ async function advance(q, io, j) {
   delete j.reason;
   j.policy ??= digest(JSON.stringify(profile));
   j.model ??= io.model();
+  j.claims ??= {};
+  const key = digest(JSON.stringify([j.project, j.policy, j.model]));
   save();
   for (;;) {
     const control = q.hold(j.id);
     if (control === 'pause' || control === 'cancel') {
-      if (control === 'cancel' && j.card) await board.note(j, 'cancel', 'Stopped before delivery; existing work retained.');
-      j.status = control === 'pause' ? 'paused' : 'cancelled';
-      save();
-      return;
+      return checkpoint(q, io, j, control === 'pause' ? 'paused' : 'cancelled');
     }
     authorize();
     if (j.phase === 'work' && j.plan.every((_, i) => j.results[i])) {
-      delete j.hosts;
+      j.claims = {};
       j.phase = 'combine';
     }
     if (j.phase === 'plan' || j.phase === 'work' || j.phase === 'review') {
       j.resources = await io.capacity(profile.worker && j.phase === 'work' && !j.localOnly);
+      j.resources.limitMiB = q.budget(key);
       if (!(j.resources.mac || j.resources.worker)) {
         j.status = 'waiting';
         j.reason = 'No eligible slots. The supervisor will retry.';
@@ -63,7 +81,9 @@ async function advance(q, io, j) {
         j.base = await project.base();
         const manifest = await project.manifest();
         authorize();
-        const { tasks } = await io.pi(j.model, 'mac', planner, { goal: j.goal, scope: profile.scope, manifest });
+        const usage = { limitMiB: j.resources.limitMiB };
+        const { tasks } = await io.pi(j.model, 'mac', planner, { goal: j.goal, scope: profile.scope, manifest }, usage);
+        q.observe(key, usage.peakMiB);
         validatePlan(tasks, profile.scope);
         j.plan = tasks;
         j.phase = 'track';
@@ -75,22 +95,40 @@ async function advance(q, io, j) {
         break;
       case 'work': {
         await board.fence(j);
-        const hosts = schedule(j.plan, j.results, j.resources.mac, j.resources.worker);
-        requireThat(Object.keys(hosts).length, 'no eligible step');
-        j.hosts = hosts;
+        const now = Date.now();
+        const hosts = schedule(j.plan, j.results, j.resources.mac, j.resources.worker, j.claims, now);
+        if (!Object.keys(hosts).length) {
+          requireThat(Object.values(j.claims).some(c => c.until > now), 'no eligible step');
+          j.status = 'waiting';
+          j.reason = 'Waiting for an interrupted writer claim to expire.';
+          save();
+          return;
+        }
+        // One consumer grants per-step leases longer than both process deadlines.
+        for (const [i, host] of Object.entries(hosts)) j.claims[i] = { host, until: now + 16 * 60000 };
         save();
         // Wait for every in-flight writer. A rejected sibling must not cause a
         // checkpoint to be lost or a still-running writer to outlive its lease.
         const batch = await Promise.allSettled(Object.entries(hosts).map(async ([index, host]) => {
           const task = j.plan[index];
           const files = await project.sources([...task.files, ...task.read]);
-          for (const parent of task.after) Object.assign(files, j.results[parent].output);
+          const handoffs = {};
+          for (const parent of task.after) {
+            const result = j.results[parent];
+            Object.assign(files, result.output);
+            if (result.note) handoffs[parent] = result.note;
+          }
           authorize();
-          const response = await io.pi(j.model, host, writer, { goal: j.goal, plan: j.plan, task, files });
-          j.results[index] = { host, output: edit(task, files, response.edits) };
+          const usage = { limitMiB: host === 'mac' ? j.resources.limitMiB : 3072 };
+          const response = await io.pi(j.model, host, writer, { goal: j.goal, plan: j.plan, task, files, handoffs }, usage);
+          requireThat(Date.now() < j.claims[index].until, 'writer lease expired');
+          const note = limited(response.note, 500) ? response.note : undefined;
+          j.results[index] = { host, output: edit(task, files, response.edits), note, peakMiB: usage.peakMiB };
+          delete j.claims[index];
+          if (host === 'mac') q.observe(key, usage.peakMiB);
           save();
         }));
-        delete j.hosts;
+        for (const i of Object.keys(hosts)) delete j.claims[i];
         for (const item of batch) if (item.status === 'rejected') {
           if (!(item.reason instanceof RoutingRefusal)) throw item.reason;
           j.localOnly = true; // Re-admit unfinished work under the Mac's current budget.
@@ -133,7 +171,10 @@ async function advance(q, io, j) {
         requireThat(await project.landed(), 'lost remote ancestry');
         await project.cleanup();
         await board.finish(j);
-        for (const result of Object.values(j.results)) delete result.output;
+        for (const result of Object.values(j.results)) {
+          delete result.output;
+          delete result.note;
+        }
         j.status = 'delivered';
         j.phase = 'reviewed-dev';
         save();
@@ -154,13 +195,8 @@ export async function drain(q, io) {
     if (!terminal(job.status) && !stopped) {
       try { await advance(q, io, job); }
       catch (e) {
-        job.status = 'blocked';
         job.reason = e instanceof SyntaxError || e.code ? 'invalid response or local I/O error' : e.message.slice(0, 180);
-        if (job.card && job.phase !== 'finish') {
-          try { await io.board.note(job, 'blocked-' + job.phase, 'Blocked in ' + job.phase + '; see private Captain status.'); }
-          catch { job.boardNotice = 'unable to post blocker'; }
-        }
-        q.save(job);
+        await checkpoint(q, io, job, q.hold(id) === 'cancel' ? 'cancelled' : 'blocked');
       }
     }
     if (job.status !== 'waiting') q.sleep(id);

@@ -1,0 +1,9 @@
+#!/bin/sh
+# One protected Pi session, not a second fleet or a provider switch.
+set -eu
+agent=pi
+if [ "${1:-}" = --bolt ]; then
+  shift
+  agent=pi-bolt
+fi
+exec "$HOME/.local/bin/takt" agent --mem-max 12G -- "$agent" "$@"

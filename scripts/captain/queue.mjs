@@ -38,13 +38,30 @@ export class Queue {
     this.wake = privateDir(join(root, 'wake'));
     this.tickets = [];
   }
+  history(key) {
+    requireThat(/^[0-9a-f]{64}$/.test(key), 'invalid history key');
+    const file = join(this.root, 'memory-' + key);
+    return { file, peaks: existsSync(file) ? read(file) : [] };
+  }
+  budget(key) {
+    // One Mac slot budgets 3 GiB. Right-size text-only Pi subprocesses, never
+    // increase this ceiling or use proposal measurements to limit test suites.
+    const { peaks } = this.history(key);
+    return peaks.length >= 3 && Math.max(...peaks) <= 1024 ? 2048 : 3072;
+  }
+  observe(key, peak) {
+    if (!Number.isSafeInteger(peak) || peak <= 0) return;
+    const { file, peaks } = this.history(key);
+    atomic(file, [...peaks.slice(-15), peak]);
+  }
   dir(id) {
     requireThat(valid(id), 'expected a 24-character goal ID');
     return join(this.jobs, id);
   }
   load(id) { return read(join(this.dir(id), 'state')); }
-  save(job) {
-    job.updated = Math.max(Date.now(), job.updated + 1);
+  save(job, { noticeOnly = false } = {}) {
+    // An operator can already have issued resume while a notification was pending.
+    if (!noticeOnly) job.updated = Math.max(Date.now(), job.updated + 1);
     atomic(join(this.dir(job.id), 'state'), job);
   }
   start(project, goal, key, profile) {
@@ -113,9 +130,11 @@ export class Queue {
     this.signal(id);
   }
   status(id) {
-    const { project, goal, status, phase, reason, card, base, head, plan, results, hosts, updated, review, resources, boardNotice } = this.load(id);
+    const { project, goal, status, phase, reason, card, base, head, plan, results, claims, updated, review, resources, boardNotice } = this.load(id);
     const tasks = plan?.map(({ name, after, files }, index) => ({ name, after, files,
-      host: results[index]?.host ?? hosts?.[index], complete: !!results[index] }));
+      host: results[index]?.host ?? claims?.[index]?.host, complete: !!results[index],
+      reservedUntil: claims?.[index] && new Date(claims[index].until).toISOString(),
+      peakMiB: results[index]?.peakMiB }));
     return { id, project, goal, card, status, phase, reason, tasks, base, head, review, resources, boardNotice,
       control: terminal(status) ? undefined : this.hold(id), updated: new Date(updated).toISOString() };
   }

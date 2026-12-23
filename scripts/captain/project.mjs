@@ -9,7 +9,7 @@ import { run } from './process.mjs';
 
 const ref = 'refs/remotes/origin/dev';
 const sha = /^[0-9a-f]{40}(?:[0-9a-f]{24})?$/;
-const text = buf => new TextDecoder('utf-8', { fatal: true }).decode(buf);
+const text = buf => new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(buf);
 
 // Pi processes have no repository or write tools. Only this Mac integrator
 // materializes their disjoint outputs, via a private index and one task tree.
@@ -107,10 +107,15 @@ export class Project {
       const args = prior ? [this.tree, this.branch] : ['-b', this.branch, this.tree, this.job.head];
       await this.git(['coworktree', 'add', ...args]);
     }
+    await this.pristine();
+  }
+  async pristine() {
     const local = (...a) => this.git(a, { cwd: this.tree });
     requireThat(await local('rev-parse', 'HEAD') === this.job.head &&
       await local('symbolic-ref', '--short', 'HEAD') === this.branch &&
-      !await local('status', '--porcelain'), 'candidate checkout changed');
+      !await local('status', '--porcelain', '-z', '--untracked-files=all', '--ignored') &&
+      !(await local('ls-files', '-v', '-z')).split('\0').some(p => /^[a-zS]/.test(p)),
+    'candidate checkout changed or contains local files');
   }
   async review(authorize) {
     await this.current();
@@ -121,7 +126,7 @@ export class Project {
     const command = join(homedir(), '.pi/agent/skills/megai-change-review/review.mjs');
     authorize();
     const { code, stdout } = await run(process.execPath, [command, '--base', job.base, '--model', job.model,
-      '--goal-file', file, '--fail-on', 'high'], { cwd: this.tree, timeout: 2100000, allow: [2, 3, 4] });
+      '--goal-file', file, '--fail-on', 'high'], { cwd: this.tree, group: true, timeout: 2100000, allow: [2, 3, 4] });
     const report = /^report: (.+)$/m.exec(stdout)?.[1];
     if (report) writeFileSync(join(this.dir, 'review.md'), readFileSync(report), { mode: 0o600 });
     requireThat(!code && report && stdout.includes('; base ' + job.base + '; head ' + job.head) &&
@@ -140,7 +145,8 @@ export class Project {
       project: j.project, projectFile, policy: j.policy, boardHome: board.home, verify });
     const verifier = fileURLToPath(new URL('./verify.mjs', import.meta.url));
     const { code, stdout, stderr } = await run('megai-deliver', ['--keep', '--factory-origin', this.profile.origin,
-      '--factory', j.head, this.branch, '--verify', process.execPath, verifier, gate],
+      '--factory', j.head, '--factory-base', j.base, this.branch, '--verify',
+      'megai-task-resources', 'slot', '-t', '3600', '--', process.execPath, verifier, gate],
     { cwd: this.root, timeout: 7800000, env: { PI_CODING_AGENT: 'true' }, maxBuffer: 16 << 20, allow: [1, 2, 3, 4, 5] });
     writeFileSync(join(this.dir, 'factory.log'), stdout + '\n' + stderr, { mode: 0o600, flush: true });
     requireThat(!code && stdout.includes('delivered ' + j.head + ' dev '), 'Factory refused or interrupted; see private factory.log');
@@ -162,10 +168,11 @@ export class Project {
     const head = await this.git(['rev-parse', '--verify', '--quiet', branch], { allow: [1] });
     requireThat(!head || head === this.job.head, 'candidate branch changed');
     if (existsSync(this.tree)) {
-      await this.checkout();
+      await this.pristine();
       const args = ['cleanup', '--repo', this.tree, '--task', this.slug, '--context', 'kiri', '--commit', this.job.head];
       await run('megai-task-resources', args);
       await run('megai-task-resources', [...args, '--apply']);
+      await this.pristine();
       await this.git(['worktree', 'remove', this.tree]);
     }
     if (head) await this.git(['branch', '-d', this.branch]);

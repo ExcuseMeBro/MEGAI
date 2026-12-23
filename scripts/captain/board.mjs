@@ -67,6 +67,9 @@ export class Board {
     if (task.split('\n')[1].startsWith('status: doing,')) {
       await this.note(job, 'delivery', 'PASS independent Pi review + Factory verification + origin/dev ancestry + cleanup — ' +
         job.head + '. NOT CHECKED: main (dev only).');
+      // Brokan 0.2 has no conditional update. Re-read after the external
+      // comment request and stop on any observed conflict; never force/retry.
+      await this.fence(job);
       await this.call('update_task', { id: job.card, status: 'review' });
     }
     const final = await this.fence(job, ['review']);

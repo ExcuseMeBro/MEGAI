@@ -228,7 +228,7 @@ def verify_candidate(checkout, task, sha, command, lock_fd):
     log(f"Factory check passed: {sha}")
 
 
-def deliver_dev(task, task_checkout, dev_checkout, remote, reviewed, verify, lock_fd, origin):
+def deliver_dev(task, task_checkout, dev_checkout, remote, reviewed, verify, lock_fd, origin, reviewed_base):
     """Push a pinned SHA. Only ordinary deliveries may rebase or retry."""
     for attempt in (1, 2):
         upstream = f"refs/remotes/{remote}/dev"
@@ -243,7 +243,7 @@ def deliver_dev(task, task_checkout, dev_checkout, remote, reviewed, verify, loc
             rebase(task_checkout, task, remote)
         sha = sha_of(dev_checkout, f"refs/heads/{task}")
         if reviewed is not None:
-            if not sha or sha != reviewed or not is_ancestor(dev_checkout, base, sha):
+            if (reviewed_base is not None and base != reviewed_base) or not sha or sha != reviewed or not is_ancestor(dev_checkout, base, sha):
                 raise Stop(2, f"stale Factory candidate: sync {task} with {remote}/dev, review the new SHA and requeue")
             verify_candidate(task_checkout, task, sha, verify, lock_fd)
             if (out(dev_checkout, "symbolic-ref", "-q", "HEAD", check=False) != "refs/heads/dev" or
@@ -374,7 +374,7 @@ def deliver_locked(args, lock_fd):
 
     pre_tip = sha_of(dev_checkout, f"refs/heads/{args.task}")
     sha = deliver_dev(args.task, task_checkout, dev_checkout, args.remote, args.factory, args.verify, lock_fd,
-                      args.factory_origin)
+                      args.factory_origin, args.factory_base)
     log(f"pushed {sha} to {args.remote}/dev")
     targets = ["dev"]
     if args.main:
@@ -410,9 +410,12 @@ def main(argv=None):
     parser.add_argument("--keep", action="store_true", help="keep the task worktree and branches")
     parser.add_argument("task", help="task branch, e.g. task/<slug>")
     parser.add_argument("--factory", metavar="REVIEWED_SHA", help="require exact reviewed task tip on current dev")
+    parser.add_argument("--factory-base", metavar="SHA", help="require the exact reviewed dev base under the lock")
     parser.add_argument("--factory-origin", metavar="SHA256", help="pin the authorized Factory push URL digest")
     parser.add_argument("--verify", nargs=argparse.REMAINDER, help="final test argv in task worktree (must come last)")
     args = parser.parse_args(argv)
+    if args.factory_base is not None and not args.factory:
+        parser.error("--factory-base requires --factory")
     if args.factory_origin is not None and (not args.factory or len(args.factory_origin) != 64 or
                                             any(c not in "0123456789abcdef" for c in args.factory_origin)):
         parser.error("--factory-origin requires --factory and a lowercase SHA-256 digest")

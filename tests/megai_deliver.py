@@ -266,6 +266,33 @@ time.sleep(2)
         self.assertEqual(self.git(self.remote, "ls-tree", "--name-only", "dev"), "app.txt\nother-1.txt")
         self.assertTrue(self.wt.exists())
 
+    def test_factory_rejects_rollback_of_exact_reviewed_base_while_queued(self):
+        previous = self.remote_sha("dev")
+        self.git(self.wt, "push", "-q", "origin", "HEAD:dev")
+        base = self.remote_sha("dev")
+        self.git(self.wt, "commit", "--allow-empty", "-qm", "reviewed")
+        tip = self.git(self.wt, "rev-parse", "HEAD")
+        marker = self.base / "ran"
+        with (self.repo / ".git/megai-deliver.lock").open("a") as lock:
+            fcntl.flock(lock, fcntl.LOCK_EX)
+            with subprocess.Popen([sys.executable, str(SCRIPT), "--factory", tip, "--factory-base", base,
+                                   TASK, "--verify", "touch", str(marker)], cwd=self.wt, env=self.env,
+                                  stderr=subprocess.PIPE, text=True) as proc:
+                try:
+                    self.assertTrue(select.select([proc.stderr], [], [], 10)[0])
+                    self.assertIn("waiting", proc.stderr.readline())
+                    self.git(self.remote, "update-ref", "refs/heads/dev", previous, base)
+                    # Another checkout fetched the rollback before our queued verifier.
+                    self.git(self.repo, "fetch", "-q", "origin")
+                    self.assertEqual(self.git(self.repo, "rev-parse", "origin/dev"), previous)
+                finally:
+                    fcntl.flock(lock, fcntl.LOCK_UN)
+                _, err = proc.communicate(timeout=30)
+                self.assertEqual(proc.returncode, 2, err)
+                self.assertIn("stale Factory", err)
+                self.assertFalse(marker.exists())
+                self.assertEqual(self.remote_sha("dev"), previous)
+
     def test_waiting_factory_fetches_after_other_delivery(self):
         reviewed = self.git(self.wt, "rev-parse", "HEAD")
         with (self.repo / ".git/megai-deliver.lock").open("a") as lock:

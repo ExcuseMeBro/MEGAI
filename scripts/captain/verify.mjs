@@ -15,8 +15,8 @@ function authorized() {
 const tip = async () => (await run('git', ['rev-parse', 'HEAD'])).stdout.trim();
 requireThat(await tip() === gate.head, 'wrong checkout');
 authorized();
-const job = spawnSync('megai-task-resources', ['slot', '-t', '3600', '--',
-  'megai-ci', 'run', gate.base, '--', ...gate.verify],
+// The outer slot guardian inherited Factory's lock and admitted us before this check.
+const job = spawnSync('megai-ci', ['run', gate.base, '--', ...gate.verify],
   { stdio: 'inherit' });
 if (job.status !== 0) process.exit(job.status || 1);
 requireThat(await tip() === gate.head, 'suite changed checkout');
