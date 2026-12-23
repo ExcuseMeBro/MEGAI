@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { constants as fsFlags, mkdirSync, lstatSync, openSync, writeSync, closeSync } from 'node:fs';
-import { homedir } from 'node:os';
-import { join } from 'node:path';
+import { homedir, tmpdir } from 'node:os';
+import { isAbsolute, join, normalize } from 'node:path';
 
 // A visible, best-effort Pi tool-call approval boundary, NOT an OS sandbox or a
 // shell interpreter. Keep classifications conservative and report uncovered paths.
@@ -215,9 +215,37 @@ function heavyLock(masked, unmask) {
   }
   return false;
 }
+// Task worktrees belong under ~/.t3 (megai#2605): agents kept adding them beside the project,
+// filling the user's projects folder. Temp directories are fine too. A relative path is refused
+// (the cwd is unknown here); a path built from a variable this command does not set passes.
+const WORKTREE_HOMES = [join(homedir(), '.t3'), '/tmp', '/private/tmp', tmpdir(), '/var/folders', '/private/var/folders'];
+function strayTarget(word, vars) {
+  let path = bare(word).replace(/\$(\w+)/g, (all, name) => vars.get(name) ?? (name === 'HOME' ? homedir() : name === 'TMPDIR' ? tmpdir() : all));
+  path = path.replace(/^~(?=\/|$)/, homedir());
+  if (/[$\x60]/.test(path)) return false;
+  return !isAbsolute(path) || !WORKTREE_HOMES.some(home => normalize(path).startsWith(join(home, '/')));
+}
+function strayWorktree(masked, unmask) {
+  const vars = new Map();
+  for (const part of segments(masked.replace(/\$\{(\w+)\}/g, '$$$1'))) {
+    const assigned = /^(?:export\s+)?([A-Za-z_]\w*)=(\S*)$/.exec(part);
+    if (assigned) { vars.set(assigned[1], bare(unmask(assigned[2]))); continue; }
+    const found = stageCommand(part.split(/\|&?/)[0], unmask);
+    if (found?.cmd !== 'git') continue;
+    let args = found.args;
+    while (/^-[Cc]$/.test(args[0] ?? '')) args = args.slice(2);
+    const [group, action] = args;
+    if (!/^(?:co)?worktree$/.test(group ?? '') || (action !== 'add' && action !== 'move')) continue;
+    const paths = plainWords(args.slice(2), /^(?:-[bB]|--reason)$/);
+    const target = paths[action === 'add' ? 0 : 1];
+    if (target && strayTarget(target, vars)) return true;
+  }
+  return false;
+}
 const BLOCKED = new Set(['session-stop', 'heavy-lock']);
 const BLOCK_REASONS = {
   'heavy-lock': 'Direct lockf on a heavy-job slot lock blocked: it takes slot 1 outside the slot helper and fails while another session holds it. Run the job as `~/.local/bin/megai-task-resources slot -t 3600 -- CMD [ARGS...]` (it waits for a free slot and rechecks memory); see ~/.pi/agent/rules/fleet.md.',
+  'worktree-location': 'Worktree outside ~/.t3 blocked: it would litter the user\'s projects folder. Use an absolute path `~/.t3/worktrees/<repo>/<slug>` (see ~/.pi/agent/rules/delivery.md), then run the command again.',
   'session-stop': 'Broad process stop blocked: pkill/killall/launchctl/systemctl can stop every session, including this one. Stop only the exact blocking process with `kill <PID>`; do not retry this tool call.',
 };
 export function blockReason(category) { return BLOCK_REASONS[category] ?? BLOCK_REASONS['session-stop']; }
@@ -592,6 +620,7 @@ function classifyShell(command, remote, depth, userText) {
   // A remote host's own slot locks are its business (worker.md), not this Mac's. A session stop
   // found in the same command keeps its own (block) verdict and reason.
   if (!remote && worst.risk !== 'block' && heavyLock(masked, unmask)) worst = { risk: 'block', category: 'heavy-lock' };
+  if (!remote && worst.risk !== 'block' && strayWorktree(masked, unmask)) worst = { risk: 'block', category: 'worktree-location' };
   return worst;
 }
 

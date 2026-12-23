@@ -29,7 +29,7 @@ async function judge(toolName, input) {
     const verdict = boundary.classify({ toolName, input });
     if (verdict.risk === 'approval') return { category: verdict.category };
     if (verdict.risk !== 'block') return null;
-    const why = verdict.category === 'heavy-lock'
+    const why = verdict.category !== 'session-stop'
       ? boundary.blockReason(verdict.category)
       : 'broad process stop blocked (pkill/killall/launchctl/systemctl can stop every session, including this one). Stop only the exact blocking process with `kill <PID>`; do not retry this call.';
     return { category: verdict.category, block: `MEGAI action boundary: ${why}` };

@@ -105,7 +105,7 @@ try {
 }
 
 if (verdict.risk === 'block') {
-  if (verdict.category === 'heavy-lock' && typeof blockReason === 'function') decide('deny', `MEGAI action boundary: ${blockReason(verdict.category)}`);
+  if (verdict.category !== 'session-stop' && typeof blockReason === 'function') decide('deny', `MEGAI action boundary: ${blockReason(verdict.category)}`);
   decide('deny', 'MEGAI action boundary: broad process stop blocked (pkill/killall/launchctl/systemctl can stop every session, including this one). Stop only the exact blocking process with `kill <PID>`; do not retry this call.');
 }
 if (verdict.risk === 'approval') {

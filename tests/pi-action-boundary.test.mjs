@@ -505,3 +505,28 @@ test('"dev -> main" names dev as the source of a requested PR merge (megai#2591)
   assert.equal(merge('dev -> main merge qil', 'gh pr merge 12 --merge --admin'), 'approval');
   assert.equal(merge('dev -> main merge qil', 'git push --force origin main'), 'approval');
 });
+
+test('a worktree outside ~/.t3 is blocked, with the place to use', () => {
+  const bash = (command) => ({ toolName: 'bash', input: { command } });
+  const blocked = { risk: 'block', category: 'worktree-location' };
+  for (const command of [
+    'git worktree add ../monetaryai-admin-ui origin/dev',
+    'git -C ~/PROJECTS/app coworktree add -b task/x ~/PROJECTS/app-x origin/dev',
+    'cd /tmp && git worktree add --detach .worktrees/dev-merge',
+    'git worktree add ~/.t3/../PROJECTS/x',
+    'P=$HOME/PROJECTS; git worktree add "$P/x" origin/dev',
+    'git worktree move ~/.t3/worktrees/app/x ~/PROJECTS/x',
+    "bash -c 'git worktree add ../x'",
+  ]) assert.deepEqual(classify(bash(command)), blocked, command);
+  for (const command of [
+    'git coworktree add -b task/x ~/.t3/worktrees/app/x origin/dev',
+    'git worktree add "${HOME}/.t3/worktrees/app/x" origin/dev',
+    'W=~/.t3/worktrees/app/x; git worktree add -b task/x "$W" origin/dev',
+    'git worktree add /tmp/review HEAD',
+    'git worktree add "$SOMEWHERE/x"',
+    'git worktree move ~/PROJECTS/x ~/.t3/worktrees/app/x',
+    'git worktree remove ../x',
+    'git worktree list',
+    'rg "git worktree add ../x" docs',
+  ]) assert.notEqual(classify(bash(command)).category, 'worktree-location', command);
+});
