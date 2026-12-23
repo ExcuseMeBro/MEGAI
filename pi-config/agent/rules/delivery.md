@@ -8,7 +8,10 @@ APPROVAL and the CLOSED reserved list in AGENTS.md apply to every step here.
    <remote>`, `git coworktree add -b task/<slug> <path> <remote>/dev`; if `git coworktree`
    is missing or fails, or before any `.worktreeinclude`, read
    `~/.pi/agent/rules/coworktree.md`). Never edit source in the dev/main checkout or in
-   another task's worktree.
+   another task's worktree. `<path>` is always `~/.t3/worktrees/<repo>/<slug>`, where
+   `<repo>` is the main checkout's folder name. Extra clones and backups go under
+   `~/.t3/worktrees/` and `~/.t3/backups/` too. Never create any of them beside or inside
+   a project folder: they clutter the user's projects directory.
 2. Verify per AGENTS.md, fix failures at their cause, commit on the task branch.
 3. Sync: `git fetch <remote>`, bring local dev up to `<remote>/dev`, then `git rebase dev`
    in the task worktree (`git merge dev` if a rebase is impractical). Other tasks' commits,

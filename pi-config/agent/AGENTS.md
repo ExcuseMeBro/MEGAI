@@ -52,7 +52,7 @@ safety rules win. Read referenced rules fully only when their trigger applies.
   user owns `done`. Otherwise proceed without a task and say so once. No Plane sync.
   New formal frozen contracts only on explicit request.
 - Git: standing approval. Before isolation read `~/.pi/agent/rules/delivery.md` and follow it
-  through cleanup: own `task/<slug>` worktree from newest remote dev → verify and commit →
+  through cleanup: own `task/<slug>` worktree under `~/.t3/worktrees/` from newest remote dev → verify and commit →
   sync/rebase → ff-only merge and push dev → verify remote ancestry → clean up.
   Never edit dev/main directly. Commit uncommitted work; never discard, reset or stash it.
   Resolve conflicts. Only stop processes holding that checkout by exact PID, never your
