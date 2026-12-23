@@ -352,6 +352,8 @@ def sync_codex_config(receipt: Receipt):
     # Codex Computer Use keeps an earlier notify program behind --previous-notify.
     new = re.sub(r'(?m)^(notify\s*=\s*\[[^\n]*?),\s*"--previous-notify",\s*"[^\n]*megai-notify[^\n]*"(\s*\])$', r"\1\2", new)
     new = re.sub(r'(?m)^(exclude\s*=\s*\[[^\n]*?),\s*"BILI_CODEX_PROXIED"', r"\1", new)
+    # bili routed Codex through itself; its default upstream is Codex's own default.
+    new = re.sub(r'(?m)^openai_base_url\s*=\s*"[^"\n]*/bili/https://chatgpt\.com/backend-api/codex"\n', "", new)
     for name in RETIRED_MCP:
         new = drop_toml_tables(new, f"mcp_servers.{toml_key(name)}")
     for name, cfg in pi_mcp().items():
