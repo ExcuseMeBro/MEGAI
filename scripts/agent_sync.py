@@ -312,6 +312,9 @@ RETIRED_HOOKS = re.compile(r"megai-agent-hooks/action-boundary\.mjs|/megai-notif
 RETIRED_FILES = (".local/bin/megai-notify", ".local/share/megai-agent-hooks/action-boundary.mjs")
 
 
+BILI_URL = re.compile(r"https?://(?:127\.0\.0\.1|localhost|\[::1\]):\d+/bili/(?:[a-z][a-z0-9-]*/)?(https?://.+)$")
+
+
 TOML_TABLE = re.compile(r"^[ \t]*\[\[?([^\[\]\n]+)\]\]?[ \t]*(?:#.*)?$")
 
 
@@ -547,6 +550,33 @@ def sync_claude_marketplaces(receipt: Receipt):
                 print(f"warn: claude plugin marketplace remove {name}{label} failed: exit {done.returncode}")
 
 
+def drop_bili_env(env: dict):
+    """The retired bili proxy wrapped Claude's upstreams and switched native compaction off."""
+    wrapped = False
+    for key in ("ANTHROPIC_BASE_URL", "ANTHROPIC_VERTEX_BASE_URL"):
+        match = BILI_URL.match(str(env.get(key, "")))
+        if not match:
+            continue
+        wrapped = True
+        if match[1].rstrip("/") == "https://api.anthropic.com":
+            del env[key]
+        else:
+            env[key] = match[1]  # the upstream bili was wrapping, e.g. the user's gateway
+    if wrapped:
+        env.pop("DISABLE_AUTO_COMPACT", None)
+
+
+def drop_bili_command(path: Path, receipt: Receipt):
+    """bili's installer added /acp-cache; a command of the same name the user wrote stays."""
+    if not path.is_file():
+        return
+    text = path.read_text(errors="replace")
+    if "acp_cache" in text and "bili" in text:
+        changes.append(f"remove {path}")
+        if not receipt.check:
+            receipt.move_aside(path)
+
+
 def sync_claude_settings_file(path: Path, receipt: Receipt):
     data = read_json(path, {})
     # Pi exposes figma-console (deferred); Claude defers MCP tools too, so allow it.
@@ -566,10 +596,8 @@ def sync_claude_settings_file(path: Path, receipt: Receipt):
     deny = data.setdefault("permissions", {}).setdefault("deny", [])
     deny += [rule for rule in CLAUDE_DENY if rule not in deny]
     env = data.setdefault("env", {})
-    # The retired bili proxy routed Claude through itself and switched native compaction off.
-    if re.match(r"https?://(127\.0\.0\.1|localhost):\d+/bili/", str(env.get("ANTHROPIC_BASE_URL", ""))):
-        del env["ANTHROPIC_BASE_URL"]
-        env.pop("DISABLE_AUTO_COMPACT", None)
+    drop_bili_env(env)
+    drop_bili_command(path.parent / "commands/acp-cache.md", receipt)
     for key, value in CLAUDE_ENV.items():
         env.setdefault(key, value)
     markets = data.get("extraKnownMarketplaces")

@@ -463,6 +463,28 @@ class AgentSyncTest(unittest.TestCase):
         self.assertFalse((h / ".local/share/megai-agent-hooks/action-boundary.mjs").exists())
         self.assertIn("in sync", self.run_sync())
 
+    def test_bili_wrapped_upstreams_and_command_are_restored_or_removed(self):
+        """megai#2619 review: a gateway bili wrapped comes back, Vertex and /acp-cache go."""
+        proxy = "http://127.0.0.1:60829/bili/"
+        bili_command = "Run the `acp_cache` tool provided by the `bili` MCP server now.\n"
+        write(self.home / ".claude/settings.json", json.dumps(
+            {"env": {"ANTHROPIC_BASE_URL": proxy + "https://gateway.example/v1", "DISABLE_AUTO_COMPACT": "1"}}))
+        write(self.home / ".claude-2/settings.json", json.dumps(
+            {"env": {"ANTHROPIC_VERTEX_BASE_URL": proxy + "anthropic/https://aiplatform.googleapis.com/v1",
+                     "DISABLE_AUTO_COMPACT": "1"}}))
+        write(self.home / ".claude/commands/acp-cache.md", bili_command)
+        write(self.home / ".claude-2/commands/acp-cache.md", "my own command\n")
+        self.run_sync()
+        first = json.loads((self.home / ".claude/settings.json").read_text())["env"]
+        self.assertEqual(first["ANTHROPIC_BASE_URL"], "https://gateway.example/v1")
+        self.assertNotIn("DISABLE_AUTO_COMPACT", first)
+        second = json.loads((self.home / ".claude-2/settings.json").read_text())["env"]
+        self.assertEqual(second["ANTHROPIC_VERTEX_BASE_URL"], "https://aiplatform.googleapis.com/v1")
+        self.assertNotIn("DISABLE_AUTO_COMPACT", second)
+        self.assertFalse((self.home / ".claude/commands/acp-cache.md").exists())
+        self.assertTrue((self.home / ".claude-2/commands/acp-cache.md").exists())
+        self.assertIn("in sync", self.run_sync())
+
     def test_a_users_own_notify_program_and_proxy_are_kept(self):
         config = self.home / ".codex/config.toml"
         config.write_text('notify = ["/usr/local/bin/mine"]\n' + config.read_text())
