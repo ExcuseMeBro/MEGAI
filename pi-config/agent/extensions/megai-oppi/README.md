@@ -62,4 +62,4 @@ the default Pi home; the full snapshot installer is Mac-only. Before upgrading,
 move any existing `megai-oppi` or `megai-image-label` directory outside
 `extensions/` into a private backup. To roll back, move the new directory out
 and restore the backup, then reload Pi. Tests also need the adjacent MEGAI
-`megai-rpc-hold` and `megai-budget-guard` extensions.
+`megai-budget-guard` extension.

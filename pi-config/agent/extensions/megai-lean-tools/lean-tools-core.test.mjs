@@ -2,12 +2,12 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { HOOK_TOOL, deferredSection, planLoadout, shortDocs } from './lean-tools-core.mjs';
 
-const CONFIG = { defer: ['web_search', 'codemode', 'absent'], descriptions: { acp_delegate: ' Short. ', web_search: 'x', bash: '  ' } };
+const CONFIG = { defer: ['web_search', 'codemode', 'absent'], descriptions: { subagent: ' Short. ', web_search: 'x', bash: '  ' } };
 
 test('defers only while codemode is declared, and always hides the hook tool', () => {
-  const withCodemode = planLoadout([HOOK_TOOL, 'bash', 'web_search', 'codemode', 'acp_delegate'], CONFIG);
+  const withCodemode = planLoadout([HOOK_TOOL, 'bash', 'web_search', 'codemode', 'subagent'], CONFIG);
   assert.deepEqual(withCodemode.hiddenDeclarations, [HOOK_TOOL, 'web_search']);
-  assert.deepEqual(withCodemode.descriptions, { acp_delegate: 'Short.' });
+  assert.deepEqual(withCodemode.descriptions, { subagent: 'Short.' });
   const without = planLoadout([HOOK_TOOL, 'bash', 'web_search'], CONFIG);
   assert.deepEqual(without.hiddenDeclarations, [HOOK_TOOL]);
   assert.deepEqual(without.descriptions, { web_search: 'x' });

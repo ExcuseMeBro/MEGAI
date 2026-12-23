@@ -12,6 +12,5 @@ payload, Anthropic count_tokens) tools were 9,771 of 18,010 input tokens; tools 
 - Mechanism: the `prepareLoadout` hook of an internal, hidden, model-only tool `megai_lean_tools`.
 - `MEGAI_LEAN_TOOLS=0` disables it at startup. Errors fail open.
 
-Measured (same probe): 18,010 → 13,992 tokens; with the shorter billion-context delegate
-prompt (`pi.subagents.prompt` in ~/.config/billion-context/billion-context.json) 13,482.
+Measured (same probe): 18,010 → 13,992 tokens.
 Test: `node --test lean-tools-core.test.mjs`.

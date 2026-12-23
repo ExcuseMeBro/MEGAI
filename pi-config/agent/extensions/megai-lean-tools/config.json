@@ -5,14 +5,10 @@
     "source_check",
     "get_search_content",
     "read_url_content",
-    "generate_image",
-    "acp_cache",
-    "acp_read_original_image"
+    "generate_image"
   ],
   "notes": [
     "Image results: pass them to image() inside the script to see them."
   ],
-  "descriptions": {
-    "acp_delegate": "Start a sub-agent in a fresh pi process (no access to this chat) for independent work. agent: reviewer (read-only review), researcher (read-only investigation), worker (edits), planner (plan only), oracle (advice). task must be self-contained: goal, paths, constraints. Returns a runId at once; fetch the result with acp_delegate_wait (blocking, no status tool). Results go to a file; read it. A failed or cancelled run keeps its files and can continue with resumeFrom: \"<runId>\"."
-  }
+  "descriptions": {}
 }

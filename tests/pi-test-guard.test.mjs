@@ -90,7 +90,7 @@ test('ipython cells: shell commands visible in the source are checked like bash'
   assert.deepEqual(devPushes('# git push origin dev\nprint(1)'), []);
   assert.deepEqual(devPushes("bash('git push origin task/x')"), []);
   assert.deepEqual(devPushes("print('push the button')"), []);
-  // Computed strings are not visible (same limit as the ipython action-boundary bridge).
+  // Computed strings are not visible (a documented limit).
   assert.deepEqual(devPushes("b = 'dev'\nbash(f'git push origin {b}')"), []);
   assert.deepEqual(toolCommands({ toolName: 'bash', input: { command: 'git push origin dev' } }), ['git push origin dev']);
   assert.deepEqual(toolCommands({ toolName: 'ipython', input: { code: "bash('ls')" } }), ['ls']);

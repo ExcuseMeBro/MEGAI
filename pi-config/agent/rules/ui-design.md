@@ -8,21 +8,18 @@ in `design/reference/`, and a table of specialist skills. Skip it for non-UI tas
 - Start with the user's brief/reference and the project's DESIGN.md, theme tokens and
   reusable components. Reuse existing patterns and scales, not one-off styling. For
   screenshot/Figma matching the reference is the spec; do not redesign an unrelated area.
-- Load at most one or two specialists, and only when the task matches a row of
-  `designer-me`'s "On demand only" table; read them by path. For an Expo/React Native
-  project read `~/.pi/agent/skills/expo-overview/SKILL.md` first, then the ones it names.
+- Load a specialist only when the task matches a row of `designer-me`'s "On demand only"
+  table; read it by path. For an Expo/React Native project read
+  `~/.pi/agent/skills/expo-overview/SKILL.md` first, then the ones it names.
 - `ui-taste` supplies measured references when the user gave none or asks for a look
   ("like Linear"): run its `scripts/find_refs.py` (1-3 references, name the one used) and
   read only what you need. References are evidence, not a template: never copy a brand's
   logo, copy, illustrations or exact layout; the project's system wins. `shot.py` may render
   the project's local dev server headless (not a `/rwbrowser` review); `capture.py` and
   `find_art.py` reach third-party sites, so use them only when the user asks.
-- Run these automatically, scoped to what the task changed: `break-ui` when a UI change
-  renders variable data (names, emails, counts, lists, tables, badges, labels from data);
-  `fix-layout-shift` when a web change adds or touches async content, images, fonts,
-  skeletons, banners, changing labels or counters, or the user mentions jumping, flicker or
-  CLS (`fix-layout-shift` may run its preinstalled headless Playwright script against the
-  local dev server; that is not a `/rwbrowser` review). Skip both for non-web or data-free UI.
+- Run `break-ui` automatically, scoped to what the task changed, when a UI change renders
+  variable data (names, emails, counts, lists, tables, badges, labels from data). Skip it
+  for data-free UI.
 - Use only free design aids that need no account, API key or paid service.
 
 ## Verify UI changes by state

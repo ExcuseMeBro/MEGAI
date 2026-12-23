@@ -1,11 +1,10 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import install from './index.ts';
-import { mkdtempSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { mkdtempSync, rmSync } from 'node:fs';
 import { execFileSync } from 'node:child_process';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { delegateProgress } from '../megai-rpc-hold/index.ts';
 import { capPlan, resolveConfig } from '../megai-budget-guard/core.mjs';
 
 function hooks() {
@@ -111,19 +110,10 @@ function transform(name, args, stopReason = 'toolUse') {
   return message_end({ message })?.message ?? message;
 }
 
-test('the session exposes the 10 minute default to the delegate stall guard', t => {
-  const dir = mkdtempSync(join(tmpdir(), 'oppi-rpc-'));
-  t.after(() => rmSync(dir, { recursive: true, force: true }));
-  const file = join(dir, 'del_test.session.jsonl');
-  for (const reason of ['toolUse', 'stop']) {
-    for (const args of [{ command: 'pwd' }, { command: 'pwd', timeout: null }]) {
-      const message = transform('bash', args, reason);
-      writeFileSync(file, JSON.stringify({ type: 'message', message }) + '\n');
-      const last = statSync(file).mtimeMs;
-      assert.equal(delegateProgress('del_test', last, dir).budgetMs, 720000);
-      assert.equal(delegateProgress('del_test', last + 720001, dir).stuck, true);
-    }
-  }
+test('stop reasons other than a tool call translate only completed messages', () => {
+  for (const reason of ['toolUse', 'stop'])
+    assert.deepEqual(transform('bash', { command: 'pwd', timeout: null }, reason).content[0].arguments,
+      { command: 'pwd', timeout: 600 });
   for (const reason of ['length', 'error', 'aborted'])
     assert.deepEqual(transform('bash', { cmd: 'pwd' }, reason).content[0].arguments, { cmd: 'pwd' });
 });

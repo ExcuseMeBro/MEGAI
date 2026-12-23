@@ -320,22 +320,6 @@ if ! skip uitaste && [ -f "$A/skills/ui-taste/.source" ]; then
 	fi
 fi
 
-# ---------------------------------------------------------------- fix-layout-shift runtime
-# The snapshot carries fix-layout-shift without node_modules; its SKILL.md runs scripts/shifts.cjs in place, so
-# install the locked playwright-core there and Playwright's ffmpeg build (for the recorded videos).
-FLS="$A/skills/fix-layout-shift/scripts"
-if ! skip skillruntime && [ -f "$FLS/package-lock.json" ]; then
-	step "fix-layout-shift runtime"
-	if (cd "$FLS" && "$NPM" ci --omit=dev --no-audit --no-fund >>"$LOG" 2>&1 &&
-		"$(dirname "$NODE")/npx" --no-install playwright-core install ffmpeg >>"$LOG" 2>&1); then
-		note "playwright-core and ffmpeg in $FLS"
-	else
-		warn "fix-layout-shift needs: (cd $FLS && npm ci --omit=dev && npx playwright-core install ffmpeg)"
-	fi
-	[ -d "/Applications/Google Chrome.app" ] || warn "fix-layout-shift drives Google Chrome; install it from google.com/chrome"
-	command -v ffmpeg >/dev/null || warn "fix-layout-shift compare needs a system ffmpeg on PATH: brew install ffmpeg"
-fi
-
 # ---------------------------------------------------------------- megai-blast (Go call graph for megai-change-review)
 # review.mjs runs it offline and builds it on first use only from the local module cache, so fetch
 # golang.org/x/tools once here and prebuild ~/.cache/megai/megai-blast-<hash> (hash as in review.mjs).
@@ -387,11 +371,6 @@ if ! skip megai; then
 			note "installed $BIN/megai-task-metrics" || warn "could not install megai-task-metrics (see log)"
 		install -m 755 "$tmp/megai/scripts/megai_context.py" "$BIN/megai-context" 2>>"$LOG" &&
 			note "installed $BIN/megai-context" || warn "could not install megai-context (see log)"
-		if [ -f "$tmp/megai/scripts/megai_notify.py" ]; then
-			install -m 755 "$tmp/megai/scripts/megai_notify.py" "$BIN/megai-notify" 2>>"$LOG" &&
-				note "installed $BIN/megai-notify (megai-agent-sync wires it into Claude Code and Codex)" ||
-				warn "could not install megai-notify (see log)"
-		fi
 		# Rules, skills, MCP and guards for Claude Code and Codex, plus the megai-ci push gate.
 		if python3 "$tmp/megai/scripts/install_agent_sync.py" --sync "$@" "$HOME" >>"$LOG" 2>&1; then
 			note "synced the other agents from ~/.pi/agent ($*) and registered the megai-ci push gate"

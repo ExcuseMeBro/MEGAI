@@ -6,8 +6,7 @@
     ... --sync --codex-home DIR | --no-codex       # passed on to megai-agent-sync
 
 Installs `scripts/agent_sync.py` as `~/.local/bin/megai-agent-sync`,
-`scripts/megai_notify.py` as `~/.local/bin/megai-notify` (the hooks the sync adds call it),
-`scripts/agent-hooks/{test-guard,action-boundary,tgrep-guard}.mjs` into `~/.local/share/megai-agent-hooks/`,
+`scripts/agent-hooks/{test-guard,tgrep-guard}.mjs` into `~/.local/share/megai-agent-hooks/`,
 `scripts/agent-hooks/no-coauthor.sh` into `~/.claude/hooks/`, and the push gate: `scripts/megai_ci.py` as
 `~/.local/bin/megai-ci` with its `pre-push` shim, registered in the global Git config.
 `scripts/agent-hooks/opencode-guard.js` goes to `~/.config/opencode/plugins/megai-guard.js`, where
@@ -24,9 +23,7 @@ from pathlib import Path
 SCRIPTS = Path(__file__).resolve().parent
 FILES = (
     (SCRIPTS / "agent_sync.py", ".local/bin/megai-agent-sync", True),
-    (SCRIPTS / "megai_notify.py", ".local/bin/megai-notify", True),
     (SCRIPTS / "agent-hooks/test-guard.mjs", ".local/share/megai-agent-hooks/test-guard.mjs", False),
-    (SCRIPTS / "agent-hooks/action-boundary.mjs", ".local/share/megai-agent-hooks/action-boundary.mjs", False),
     (SCRIPTS / "agent-hooks/tgrep-guard.mjs", ".local/share/megai-agent-hooks/tgrep-guard.mjs", False),
     (SCRIPTS / "agent-hooks/no-coauthor.sh", ".claude/hooks/no-coauthor.sh", True),
     (SCRIPTS / "megai_ci.py", ".local/bin/megai-ci", True),

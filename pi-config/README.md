@@ -10,11 +10,11 @@
 | 🤖 Codex CLI | `codex/` → `~/.codex`: `gpt-6.1-terra` at `low`, compact at 217k, no approvals, full-access sandbox |
 | 🟠 Claude Code | rules, skills, prompts, MCP servers and hooks generated from `agent/` by [`megai-agent-sync`](../docs/agent-sync.md) |
 | 📜 Rules | [AGENTS.md](agent/AGENTS.md) + [APPEND_SYSTEM.md](agent/APPEND_SYSTEM.md), about 9 KB on every request; 13 [rule files](agent/rules) load only when their trigger applies |
-| 🛡️ Safety | [`megai-action-boundary`](agent/extensions/megai-action-boundary/README.md) sees every shell command in all three agents; [`megai-test-guard`](agent/extensions/megai-test-guard/README.md) blocks weakening dev pushes; `megai-ci` checks agent pushes to dev and main |
+| 🛡️ Safety | [`megai-test-guard`](agent/extensions/megai-test-guard/README.md) blocks weakening dev pushes; `megai-ci` checks agent pushes to dev and main |
 | 🧪 Heavy jobs | `fleet` picks this Mac or the Linux worker; Mac jobs take a [memory-checked slot](../docs/task-resources.md) |
 | 🧠 Memory | **Engram** is the only durable memory (`mem_search` / `mem_save`) |
-| 🎨 UI work | one required read, `designer-me`; 11 more design skills load only by name |
-| 🧩 Contents | 14 extensions · 27 enabled skills · 6 prompts (5 enabled) · 6 MCP servers · 1 local package |
+| 🎨 UI work | one required read, `designer-me`; `ui-taste` (references) and `break-ui` (worst-case data) load on demand |
+| 🧩 Contents | 9 extensions · 16 enabled skills · 6 prompts (5 enabled) · 6 MCP servers · 1 local package |
 
 Older change notes are in [HISTORY.md](HISTORY.md); newer ones are in the Git log.
 
@@ -43,7 +43,7 @@ From a checkout, run `bash pi-config/install.sh`. `PI_RESTORE_BRANCH` picks anot
 | `brokan` | Brokan with `cargo install --locked` at a pinned revision; installs rustup if needed |
 | `uitaste` | the ui-taste screenshot library at the commit in `agent/skills/ui-taste/.source` |
 | `skillruntime` | runtimes some skills need, and `megai-blast` for change reviews (Go 1.26+, optional) |
-| `megai` | `megai-task-resources`, `megai-deliver`, `megai-task-metrics`, `megai-context`, `megai-notify`, `megai-agent-sync` and `megai-ci` from the same checkout; then syncs Claude Code and Codex and registers the push gate in the global Git config |
+| `megai` | `megai-task-resources`, `megai-deliver`, `megai-task-metrics`, `megai-context`, `megai-agent-sync` and `megai-ci` from the same checkout; then syncs Claude Code and Codex and registers the push gate in the global Git config |
 
 Codex goes to `$CODEX_HOME` when that is set. With `codex` skipped, the `megai` step leaves Codex alone too.
 
@@ -87,12 +87,12 @@ agent/                 → ~/.pi/agent
 ├── defaults/          files of the clean profile that Pi still reads
 ├── extensions/        see below
 ├── rules/             parts of AGENTS.md loaded on a trigger
-├── skills/            skill folders; settings.json enables 27
+├── skills/            skill folders; settings.json enables 16
 ├── prompts/           captain · mdev · prdev · grill · stretch (rwbrowser ships, not enabled)
 ├── local-packages/    pi-agy-acp 0.2.0 (Antigravity ACP, MIT)
 └── npm/               package.json + package-lock.json
 codex/                 → ~/.codex: config.toml, AGENTS.md, hooks
-extras/                fleet + worker, figma-console lockfile, billion-context config
+extras/                fleet + worker, figma-console lockfile
 versions.env           pinned versions and revisions
 install.sh             restore
 export.sh              snapshot
@@ -103,7 +103,6 @@ CHECKS.md              checks for this folder
 
 | Extension | What it does |
 |---|---|
-| [`megai-action-boundary`](agent/extensions/megai-action-boundary/README.md) | asks before releases, deploys, data loss and protected-branch pushes; blocks a few patterns outright |
 | [`megai-test-guard`](agent/extensions/megai-test-guard/README.md) | refuses a dev push that deletes or weakens tests |
 | [`megai-budget-guard`](agent/extensions/megai-budget-guard) | records long or expensive turns; it observes and does not stop them |
 | [`megai-keep-going`](agent/extensions/megai-keep-going/README.md) | continues a turn that ended before the work was finished |
@@ -111,11 +110,7 @@ CHECKS.md              checks for this folder
 | [`megai-lean-tools`](agent/extensions/megai-lean-tools/README.md) | shortens tool definitions: 18,010 → 13,992 tokens per request; `MEGAI_LEAN_TOOLS=0` turns it off |
 | [`megai-oppi`](agent/extensions/megai-oppi/README.md) | keeps the start and end of a long Bash log and links the full output |
 | [`megai-captain`](agent/extensions/megai-captain) | `/captain start`, `plan` and `status` for multi-card work ([docs](../docs/megai-captain.md)) |
-| [`megai-delegate-lane`](agent/extensions/megai-delegate-lane) | stops a delegate from starting delegates, sleep-polling or repeating one heavy suite |
-| [`megai-rpc-hold`](agent/extensions/megai-rpc-hold) | runs delegates in the background in rpc sessions and reports stuck ones |
-| [`megai-notify`](agent/extensions/megai-notify/README.md) | sends a notification when a long turn ends or a question waits |
 | [`megai-model-router`](agent/extensions/megai-model-router/README.md) | opt-in with `MEGAI_MODEL_ROUTER=1`; off by default |
-| `opencode-single-model` | limits the opencode-go provider to one model |
 | `tgrep` | ranked text search tool |
 
 [Oppi benchmark](agent/extensions/megai-oppi/README.md#benchmark): on a 55,648-byte test log, four matched

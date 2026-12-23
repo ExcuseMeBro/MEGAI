@@ -41,13 +41,6 @@ startup_timeout_sec = 60
 [mcp_servers.securitycontext]
 url = "https://mcp.securitycontext.com"
 
-[mcp_servers.bili]
-command = "__NODE__"
-args = [ "__HOME__/.pi/agent/npm/node_modules/billion-context/dist/mcp.js" ]
-
-[mcp_servers.bili.env]
-BILI_MCP_PROXY = "http://127.0.0.1:60829"
-
 [mcp_servers.argent]
 command = "__NODE__"
 args = [ "/opt/homebrew/lib/node_modules/@swmansion/argent/dist/cli.js", "mcp" ]
@@ -60,4 +53,4 @@ code_mode = true
 
 [shell_environment_policy]
 inherit = "all"
-exclude = [ "HTTPS_PROXY", "SSL_CERT_FILE", "BILI_CODEX_PROXIED" ]
+exclude = [ "HTTPS_PROXY", "SSL_CERT_FILE" ]

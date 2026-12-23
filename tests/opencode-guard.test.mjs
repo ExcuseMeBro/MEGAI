@@ -1,5 +1,5 @@
 // The OpenCode guard plugin, driven through a fake plugin context against the repo's own
-// action boundary and test guard (the files the installed plugin imports from ~/.pi).
+// test guard (the files the installed plugin imports from ~/.pi).
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import { cpSync, mkdirSync, mkdtempSync, rmSync, utimesSync, writeFileSync } from 'node:fs';
@@ -16,7 +16,7 @@ const realHome = process.env.HOME;
 let plugin;
 
 before(async () => {
-  for (const name of ['megai-action-boundary', 'megai-test-guard']) {
+  for (const name of ['megai-test-guard']) {
     cpSync(join(root, 'pi-config/agent/extensions', name), join(extensions, name), { recursive: true });
   }
   process.env.HOME = home;
@@ -30,76 +30,21 @@ after(() => {
   rmSync(tmp, { recursive: true, force: true });
 });
 
-// Returns a `run` that behaves like OpenCode: the tool hook, then the permission the plugin
-// asks for goes through the evaluate hook, starting from the session's "allow everything".
-async function session({ reply = 'reject', directory = tmp } = {}) {
+// Returns a `shell` that behaves like OpenCode running the tool hook before a shell call.
+async function session({ directory = tmp } = {}) {
   const hooks = {};
-  const asked = [];
   await plugin.setup({
     location: { directory },
     tool: { hook: async (name, fn) => { hooks[name] = fn; } },
-    permission: {
-      hook: async (name, fn) => { hooks[name] = fn; },
-      assert: async (request) => {
-        const event = { ...request, effect: 'allow' };
-        await hooks.evaluate(event);
-        asked.push(event);
-        if (event.effect === 'ask' && reply === 'reject') throw new Error('permission.rejected');
-      },
-    },
   });
   const run = (tool, input) => hooks['execute.before']({ tool, input, sessionID: 's', agent: 'build', messageID: 'm', id: 'c' });
-  return { run, asked, hooks, shell: (command, extra) => run('shell', { command, ...extra }) };
+  return { run, shell: (command, extra) => run('shell', { command, ...extra }) };
 }
 
-test('routine commands and other tools run without a prompt', async () => {
-  const { shell, run, asked } = await session();
+test('routine commands and other tools pass', async () => {
+  const { shell, run } = await session();
   for (const command of ['ls -la', 'git status --short', 'git push origin --delete task/x', 'pytest -q']) await shell(command);
   await run('read', { path: '/etc/hosts' });
-  await run('brokan_get_task', { id: 'x#1' });
-  assert.equal(asked.length, 0);
-});
-
-test('a reserved action asks even where the session allows everything', async () => {
-  const { shell, asked } = await session();
-  const command = 'cd . && git push origin HEAD:main';
-  await assert.rejects(shell(command), /permission\.rejected/);
-  assert.equal(asked.length, 1);
-  assert.equal(asked[0].effect, 'ask');
-  assert.equal(asked[0].action, 'shell');
-  assert.deepEqual(asked[0].resources, [command]);
-  assert.match(asked[0].message, /MEGAI action boundary: publish needs explicit user approval/);
-  assert.equal(asked[0].source.id, 'c');
-});
-
-test('an approved reserved action runs', async () => {
-  const { shell, asked } = await session({ reply: 'once' });
-  for (const command of ['git reset --hard HEAD~1', 'sudo rm x', 'git tag v1.0']) await shell(command);
-  assert.equal(asked.length, 3);
-});
-
-test('deleting a Brokan task asks', async () => {
-  const { run, asked } = await session();
-  await assert.rejects(run('brokan_delete_task', { id: 'x#1' }), /permission\.rejected/);
-  assert.equal(asked[0].action, 'brokan_delete_task');
-});
-
-test('a broad process stop is refused without a prompt', async () => {
-  const { shell, asked } = await session({ reply: 'once' });
-  await assert.rejects(shell('pkill -f node'), /broad process stop blocked/);
-  assert.equal(asked.length, 0);
-});
-
-test("the permissions OpenCode asks on its own are left alone", async () => {
-  const { hooks } = await session();
-  for (const metadata of [undefined, { input: {} }]) {
-    const event = { action: 'shell', resources: ['ls'], metadata, effect: 'allow' };
-    await hooks.evaluate(event);
-    assert.equal(event.effect, 'allow');
-  }
-  const denied = { metadata: { megaiGuard: 'publish' }, effect: 'deny' };
-  await hooks.evaluate(denied);
-  assert.equal(denied.effect, 'deny');
 });
 
 test('a push to dev that skips a test is refused, one that does not passes', async () => {
@@ -126,18 +71,10 @@ test('a push to dev that skips a test is refused, one that does not passes', asy
 });
 
 test('changed rules apply without reloading the plugin', async () => {
-  const file = join(extensions, 'megai-action-boundary/boundary.mjs');
-  const { shell, asked } = await session();
-  await shell('ls');
-  writeFileSync(file, "export const classify = () => ({ risk: 'approval', category: 'changed' });\n");
+  const file = join(extensions, 'megai-test-guard/guard.mjs');
+  const { shell } = await session();
+  await shell('git push origin dev');
+  writeFileSync(file, "export const guardEnabled = () => true;\nexport const findDevPushes = () => ['x'];\nexport const checkPush = () => ['y'];\nexport const blockReason = () => 'changed';\nexport const diffLimit = () => 0;\n");
   utimesSync(file, new Date(), new Date(Date.now() + 5000));
-  await assert.rejects(shell('ls'), /permission\.rejected/);
-  assert.match(asked[0].message, /changed/);
-});
-
-test('an unloadable boundary asks instead of waving the call through', async () => {
-  rmSync(join(extensions, 'megai-action-boundary'), { recursive: true });
-  const { shell, asked } = await session();
-  await assert.rejects(shell('ls'), /permission\.rejected/);
-  assert.match(asked[0].message, /boundary unavailable/);
+  await assert.rejects(shell('git push origin dev'), /changed/);
 });

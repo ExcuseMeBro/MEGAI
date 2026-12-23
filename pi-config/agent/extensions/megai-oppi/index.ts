@@ -46,7 +46,7 @@ function normalize(name: string, args: Args) {
   if (!out) return args;
   if (name === 'bash') {
     if (typeof out.command !== 'string' || (out.timeout != null && !Number.isFinite(out.timeout))) return args;
-    // Pi drops optional nulls during validation. Persist the actual deadline for rpc-hold.
+    // Pi drops optional nulls during validation. Persist the actual deadline.
     return out.timeout == null ? { ...out, timeout: 600 } : out;
   }
   if (typeof out.path !== 'string' || (name === 'write' && typeof out.content !== 'string')) return args;

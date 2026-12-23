@@ -53,27 +53,16 @@ Seen in our baseline test (no skills, "todo list + canvas tool in one HTML file"
 
 ## 5. Finish
 
-Render it and look, with a headless browser if you have one: 390px and 1440px, empty, then after adding three items of different lengths and using the main action once. Check keyboard focus and dark mode if present. Fix anything that overlaps, overflows or looks default, then look again. Then end your reply with one line naming the big idea that ties the design together, and one honest question that challenges an assumption in the product. No praise padding.
+Render it and look, with a headless browser if you have one: 390px and 1440px, empty, then after adding three items of different lengths and using the main action once. Check keyboard focus and dark mode if present. Content must not move while it arrives: images and async blocks reserve their size, fonts have fallback metrics, changing numbers use `tabular-nums`, and buttons keep their place. Fix anything that overlaps, overflows or looks default, then look again. Then end your reply with one line naming the big idea that ties the design together, and one honest question that challenges an assumption in the product. No praise padding.
 
 ## On demand only
 
-Pick at most one or two of these, only when the task matches the row, and read them by path (all under `~/.pi/agent/skills/`). Never load a whole pack.
+Pick only the rows the task matches and read them by path (all under `~/.pi/agent/skills/`). Never load a whole pack.
 
 | When the task is… | Read |
 | --- | --- |
-| Matching a screenshot or Figma exactly; dense product UI (dashboards, admin, settings) | `interface-design` |
-| A brand-new marketing site or landing page | `hallmark`, art direction: `design-taste-frontend` |
-| Cleaning up an existing screen that looks AI-made | `unslop` |
-| Choosing a style, palette or font pairing for an unfamiliar industry | `ui-ux-pro-max` (run `scripts/search.py "<query>" --domain style\|color\|typography`, don't read its data files) |
-| Adding or fixing motion | `animate`; review: `review-animations`; whole-app pass: `improve-animations`; jank: `animation-performance`; drag/swipe: `gestures`; sequences: `choreograph`; too much motion: `remove-animations` |
-| Component polish (hover, press, popovers, tooltips) | `emil-design-eng` |
-| Picking a UI library | `pick-ui-library` |
-| A quick throwaway prototype to compare directions | `prototype` |
-| Learning the user's taste from examples they like | `learn-taste` |
-| Apple-platform look or SwiftUI | `apple-design`, `write-swift` |
-| A web app that must feel native on phones | `mobile-native` |
+| A screen the user has no reference for, or "make it look like X" | `ui-taste` |
+| UI that renders variable data (names, counts, lists, tables, badges) | `break-ui` |
+| SwiftUI | `write-swift` |
 | React/Next.js code quality and performance | `react-best-practices`, `composition-patterns`, page transitions: `react-view-transitions` |
 | React Native | `react-native-skills`, Expo: `expo-overview` |
-| Accessibility or web guideline review | `web-design-guidelines`, code checker: `ai-design-check` |
-
-Worst-case data (`break-ui`) and layout shift (`fix-layout-shift`) run automatically per `~/.pi/agent/rules/ui-design.md`.

@@ -19,8 +19,7 @@ megai-agent-sync --no-codex                     # leave Codex alone
 `install_agent_sync.py --sync` passes both options on.
 
 The installer copies `scripts/agent_sync.py` to `~/.local/bin/megai-agent-sync`,
-`scripts/megai_notify.py` to `~/.local/bin/megai-notify`
-and `scripts/agent-hooks/{test-guard,action-boundary,tgrep-guard}.mjs` to `~/.local/share/megai-agent-hooks/`.
+`scripts/agent-hooks/{test-guard,tgrep-guard}.mjs` to `~/.local/share/megai-agent-hooks/`.
 It also installs `scripts/agent-hooks/no-coauthor.sh` as `~/.claude/hooks/no-coauthor.sh` and the push
 gate: `scripts/megai_ci.py` as `~/.local/bin/megai-ci`, its shim as `~/.local/share/megai-ci/pre-push`,
 and the two `hook.megai-ci.*` keys in the global Git config (Git 2.54+ runs hooks named there; older
@@ -30,18 +29,11 @@ Both commands are idempotent; a second run prints `in sync`.
 
 ## OpenCode
 
-OpenCode gets the guards only, not the rules, skills or MCP sync.
+OpenCode gets the guard only, not the rules, skills or MCP sync.
 `scripts/agent-hooks/opencode-guard.js` is installed as
 `~/.config/opencode/plugins/megai-guard.js` (always `~/.config`, not `XDG_CONFIG_HOME`), a folder
-OpenCode loads on its own. It imports
-the same live `megai-action-boundary` and `megai-test-guard` as the other agents:
-
-- A reserved action asks through an OpenCode permission request, also in a session that allows
-  everything (T3 Code full access). Rejecting it, or running without anyone to ask
-  (`opencode run`), leaves the command unrun; `opencode run --auto` approves it.
-- A broad process stop and a test-weakening dev push are refused.
-- There is no "you just asked for this push" exception: a reserved push always asks.
-- Only the agent's `shell` tool and Brokan deletes are checked.
+OpenCode loads on its own. It imports the same live `megai-test-guard` as the other agents and
+refuses a test-weakening dev push from the agent's `shell` tool.
 
 ## What is synced
 
@@ -52,14 +44,13 @@ the same live `megai-action-boundary` and `megai-test-guard` as the other agents
 | `prompts/*.md` | `~/.claude/commands/*.md` (`$ARGUMENTS`) | `~/.codex/skills/<name>/SKILL.md` |
 | `mcp.json` servers | added with `claude mcp add-json -s user` | appended to `config.toml` |
 | `megai-test-guard` extension | `PreToolUse` hook (`Bash`) | `PreToolUse` hook, trusted |
-| `megai-action-boundary` extension | `PreToolUse` hook (`Bash`, Brokan deletes): `ask` | `PreToolUse` hook, trusted: `deny` |
 | `tgrep` extension (search policy) | `PreToolUse` hook (`Bash`, `Grep`, `Glob`): `deny` | `PreToolUse` hook, trusted: `deny` |
 | — | `PreToolUse` hook (`Bash`) `no-coauthor.sh`: `deny` | the same file, trusted: `deny` |
 | — | `permissions.deny`: `Read(~/.ssh/id_*)` | — |
 | `megai-keep-going` core | — (Pi applies it to GPT only) | refreshed `~/.codex/hooks/keep-going-core.mjs` |
-| `megai-notify` extension | `UserPromptSubmit`, `Stop`, `Notification` hooks | `UserPromptSubmit` hook, trusted, and `notify = [...]` |
 | — | `env`: `BASH_DEFAULT_TIMEOUT_MS=600000`, `BASH_MAX_TIMEOUT_MS=7200000` | — |
-| retired MCP servers (`agentmemory`, `orbit`, `openbot_context7`) | removed | removed |
+| retired MCP servers (`agentmemory`, `orbit`, `openbot_context7`, `bili`) | removed | removed |
+| retired hooks (action boundary, `megai-notify`, billion-context) | removed, with the bili proxy `env` | removed, with the `megai-notify` `notify` line |
 
 Details:
 
@@ -87,12 +78,6 @@ Details:
   days that sent 45 commands to the background, where the model polled them with
   `sleep` loops. The sync sets the ceiling to the 2 h heavy-job budget and the default
   to 10 minutes; a value the user already set is kept.
-- `megai-notify` tells the user when a turn of 3 minutes or more ends or the agent
-  needs an answer (desktop notification; Telegram when
-  `~/.config/megai/notify.env` holds `TELEGRAM_BOT_TOKEN` and `TELEGRAM_CHAT_ID`).
-  Its hooks are added only when the command is installed, an existing Codex `notify`
-  program is kept, and `MEGAI_NOTIFY=0` turns it off. `megai-notify test` shows where a
-  message went. Messages carry the agent, the project folder name and the duration only.
 - A `rex __internal` hook is dropped only when `rex` is not installed (it failed on
   every session start). The retired `ecc` marketplace is removed from settings and,
   with `claude plugin marketplace remove`, from the plugin registry.
@@ -102,15 +87,6 @@ Details:
 - The hook adapter imports `~/.pi/agent/extensions/megai-test-guard/guard.mjs`
   live. It blocks a `git push` to dev whose range weakens tests (unless a commit
   carries `Test-Change:`) or exceeds `MEGAI_DIFF_LIMIT`. Errors fail open.
-- The action-boundary adapter imports
-  `~/.pi/agent/extensions/megai-action-boundary/boundary.mjs` live, so the three agents
-  share one rule set (deny wins, then ask, then allow; standing-approved dev delivery
-  passes silently). A reserved call (force/main/tag push, PR merge, publish, production
-  deploy, `git reset --hard`, risky `rm -rf`, remote data deletion, secret upload, `sudo`, Brokan deletion) gets `ask` in Claude, which also
-  holds in `bypassPermissions` mode (headless `claude -p` reports it as a permission
-  denial). Codex rejects `ask`, so it gets `deny` with a reason. Broad `pkill`/`killall`
-  is denied in both. If the boundary module cannot load, Claude asks and Codex denies;
-  routine calls never get output.
 - The tgrep guard imports `~/.pi/agent/extensions/tgrep/search-policy.mjs` live
   (`guardTgrepFirst`): Claude's native Grep/Glob tools, `grep -r` (any path) and plain `rg`
   are denied with the tgrep command to use. Allowed: tgrep itself, `... | rg x` and other

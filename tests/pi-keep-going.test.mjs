@@ -283,12 +283,6 @@ test('keep-going: pi-config snapshot and pi-defaults copies are identical (megai
   for (const n of names) assert.equal(readFileSync(join(b, n), 'utf8'), readFileSync(join(a, n), 'utf8'), n);
 });
 
-// Pi reaches billion-context in process, or through the one loopback daemon all agents share.
-test('billion-context snapshot never makes a nested pi start its own proxy (megai#1684, megai#2591)', () => {
-  const cfg = JSON.parse(readFileSync(fileURLToPath(new URL('../pi-config/extras/config/billion-context/billion-context.json', import.meta.url)), 'utf8'));
-  assert.ok(cfg.pi?.inline === true || /^http:\/\/(?:127\.0\.0\.1|localhost):\d+\/?$/.test(cfg.native?.attachUrl ?? ''), JSON.stringify(cfg.native));
-});
-
 test('judge: skipped for regex hits, reserved blockers, Factory markers and question prompts', async () => {
   let asked = 0;
   const registry = { find: () => ({ provider: 'openai', id: 'gpt-6-luna' }), hasConfiguredAuth: () => true,

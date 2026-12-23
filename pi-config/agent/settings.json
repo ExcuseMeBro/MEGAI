@@ -16,11 +16,6 @@
   ],
   "skills": [
     "!**",
-    "+skills/unslop/SKILL.md",
-    "+skills/hallmark/SKILL.md",
-    "+skills/animate/SKILL.md",
-    "+skills/emil-design-eng/SKILL.md",
-    "+skills/mobile-native/SKILL.md",
     "+skills/megai-acceptance/SKILL.md",
     "+skills/pi-workflow/SKILL.md",
     "+skills/diff-security/SKILL.md",
@@ -28,13 +23,7 @@
     "+skills/megai-change-review/SKILL.md",
     "+skills/sim-guard/SKILL.md",
     "+skills/security-audit/SKILL.md",
-    "+skills/ai-design-check/SKILL.md",
-    "+skills/interface-design/SKILL.md",
-    "+skills/anti-ui-slop/SKILL.md",
-    "+skills/design-taste-frontend/SKILL.md",
-    "+skills/web-design-guidelines/SKILL.md",
     "+skills/codemod/SKILL.md",
-    "+skills/fix-layout-shift/SKILL.md",
     "+skills/break-ui/SKILL.md",
     "+skills/ui-taste/SKILL.md",
     "+skills/designer-me/SKILL.md",
@@ -52,7 +41,6 @@
       ]
     },
     "npm:pi-web-access@0.48.0",
-    "npm:billion-context@0.1.217",
     "npm:skill-diet@0.2.0"
   ],
   "extensionChangelogVersions": {
