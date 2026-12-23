@@ -16,10 +16,10 @@ function authorized() {
 }
 const tip = async () => (await run('git', ['rev-parse', 'HEAD'])).stdout.trim();
 requireThat(await tip() === gate.head, 'wrong checkout');
-authorized();
+const profile = authorized();
 // The outer slot guardian inherited Factory's lock and admitted us before this check.
 const job = spawnSync('megai-ci', ['run', gate.base, '--', ...gate.verify],
-  { stdio: 'inherit' });
+  { stdio: 'inherit', env: { ...process.env, MEGAI_CAPTAIN_WORKER: profile.worker ? '1' : '0' } });
 if (job.status !== 0) process.exit(job.status || 1);
 requireThat(await tip() === gate.head, 'suite changed checkout');
 await new Board(gate.boardHome).fence({ ...gate, board: authorized().board });

@@ -38,7 +38,11 @@ const project = mobile ? 'trial-api' : 'trial';
 let verify = ['node', '--test', 'tests/double.test.mjs', 'tests/triple.test.mjs'];
 if (mobile) {
   const suite = join(dir, 'suite.json');
-  const json = JSON.stringify([{ portable: true, image: 'node:24-bookworm-slim', argv: verify }]);
+  const json = JSON.stringify([
+    { portable: true, image: 'node:24-bookworm-slim', argv: verify },
+    { portable: false, image: 'alpine:3.23', argv: ['sh', '-ec',
+      'test -s lib/double.mjs && test -s tests/triple.test.mjs && test ! -e .git; echo "Kiri: isolated tree"'] }
+  ]);
   writeFileSync(suite, json, { mode: 0o600 });
   verify = [process.execPath, join(import.meta.dirname, '../scripts/captain/suite.mjs'), suite, digest(json)];
 }

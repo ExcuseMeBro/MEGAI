@@ -6,7 +6,7 @@ import { execFileSync } from 'node:child_process';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
 import { checkGate, profiles, state } from './main.mjs';
-import { digest, Queue, read, requestId, requireThat } from './queue.mjs';
+import { digest, objectId, Queue, read, requestId, requireThat } from './queue.mjs';
 
 async function brief() {
   const chunks = [];
@@ -70,7 +70,7 @@ async function request([action, target, slug, flag, ...extra]) {
     card: job.card, total: job.tasks?.length, complete: job.tasks?.filter(t => t.complete).length,
     updated: job.updated };
   if (job.status === 'delivered') {
-    requireThat(/^[0-9a-f]{40}$/.test(job.head) && job.head === job.review &&
+    requireThat(objectId.test(job.head) && job.head === job.review &&
       read(join(q.dir(id), 'verified')) === job.head, 'missing verification');
     result.dev = job.head;
   }

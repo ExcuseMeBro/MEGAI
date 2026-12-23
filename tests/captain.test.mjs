@@ -271,7 +271,7 @@ function repo(t) {
 
 test('large mobile project sends a bounded, goal-relevant manifest with an explicit omission count', async t => {
   const { q, id, io } = fixture(t);
-  const names = Array.from({ length: 9000 }, (_, i) => 'lib/other/irrelevant-' + i + '.mjs');
+  const names = Array.from({ length: 9000 }, (_, i) => 'lib/file-' + String(i).padStart(4, '0') + '.mjs');
   names.push('lib/two/files.mjs');
   const git = io.project();
   git.manifest = async () => names;
@@ -281,7 +281,9 @@ test('large mobile project sends a bounded, goal-relevant manifest with an expli
   assert.equal(q.status(id).status, 'blocked');
   assert.ok(Buffer.byteLength(JSON.stringify(data)) < 230000);
   assert.ok(data.manifest.includes('lib/two/files.mjs'));
-  assert.equal(data.omitted, 9001 - data.manifest.length);
+  assert.ok(Buffer.byteLength(JSON.stringify(data.manifest)) <= 180000);
+  assert.equal(data.manifest.length, 8999);
+  assert.equal(data.omitted, 2);
 });
 
 test('main-only repository yields an applicable private draft, never a branch, card or delivery', async t => {
@@ -317,6 +319,31 @@ test('main-only repository yields an applicable private draft, never a branch, c
   assert.equal(readFileSync(join(root, 'lib/a.mjs'), 'utf8'), 'export const a = 1;\n');
 });
 
+test('late cancellation or profile revocation cannot publish a draft', async t => {
+  for (const reason of ['cancel', 'revoke']) {
+    const { git, project } = repo(t);
+    git('branch', '-m', 'main');
+    const { q, io, id } = fixture(t);
+    io.projects.demo = { ...project.profile, draft: true, worker: false, board: null };
+    io.project = (p, j, dir) => {
+      const actual = new Project(p, j, dir);
+      const current = actual.current.bind(actual);
+      actual.current = async () => {
+        await current();
+        if (reason === 'cancel') q.control(id, 'cancel');
+        else delete io.projects.demo;
+      };
+      return actual;
+    };
+    io.pi = async (_, host, prompt, { task }) => task
+      ? { edits: [{ path: 'lib/new.mjs', before: '', after: 'draft' }] }
+      : { tasks: [{ name: 'change', files: ['lib/new.mjs'], read: [], after: [] }] };
+    await drain(q, io);
+    assert.equal(q.status(id).status, reason === 'cancel' ? 'cancelled' : 'blocked');
+    assert.throws(() => readFileSync(join(q.dir(id), 'proposal.patch')), { code: 'ENOENT' });
+  }
+});
+
 test('opted-in dev sibling keeps main and user files intact; mismatched origin cannot create it', async t => {
   const { git, root, project, job, dir } = repo(t);
   git('switch', '-c', 'main');
@@ -334,7 +361,21 @@ test('opted-in dev sibling keeps main and user files intact; mismatched origin c
   assert.equal(await new Project(project.profile, job, dir, join(dir, 'trees')).base(), original);
   assert.equal(git('branch', '--show-current'), 'main');
   assert.equal(readFileSync(join(root, 'lib/a.mjs'), 'utf8'), 'user data');
-  assert.equal(git('-C', join(dir, 'trees/fixture/captain-dev'), 'branch', '--show-current'), 'dev');
+  const sibling = join(dir, 'trees/fixture/captain-dev');
+  assert.equal(git('-C', sibling, 'branch', '--show-current'), 'dev');
+  job.base = original;
+  job.results = { 0: { output: { 'lib/side.mjs': 'side' } } };
+  job.head = await project.candidate();
+  await project.checkout();
+  git('-C', sibling, 'merge', '--ff-only', job.head);
+  const old = process.env.PATH;
+  t.after(() => { process.env.PATH = old; });
+  process.env.PATH = dir + ':' + old;
+  writeFileSync(join(dir, 'megai-task-resources'), '#!/bin/sh\nexit 0\n', { mode: 0o700 });
+  await project.cleanup();
+  assert.equal(git('branch', '--list', 'task/*'), '');
+  assert.equal(git('rev-parse', 'main'), original);
+  assert.equal(readFileSync(join(root, 'lib/a.mjs'), 'utf8'), 'user data');
 });
 
 test('launchd delivery cannot push a CLI file without real coverage evidence', t => {

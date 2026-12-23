@@ -1,9 +1,51 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, writeFileSync, rmSync } from 'node:fs';
+import { execFileSync, spawnSync } from 'node:child_process';
+import { mkdirSync, mkdtempSync, readFileSync, writeFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { digest } from '../scripts/captain/queue.mjs';
+
+test('trusted suite: worker eligibility, immutable snapshots and long object IDs', async t => {
+  const { verify } = await import('../scripts/captain/suite.mjs');
+  const tmp = mkdtempSync(join(tmpdir(), 'captain-pins-'));
+  t.after(() => rmSync(tmp, { recursive: true, force: true }));
+  const file = join(tmp, 'suite.json'), build = join(tmp, 'test.Dockerfile');
+  const bytes = 'FROM local-fixture';
+  const spec = JSON.stringify([{ build, buildHash: digest(bytes), argv: ['node', '--test'], portable: true }]);
+  writeFileSync(file, spec, { mode: 0o600 });
+  writeFileSync(build, bytes, { mode: 0o600 });
+  let remote = 0, local = 0;
+  const mac = job => { local++; assert.equal(readFileSync(job.build, 'utf8'), bytes); };
+  verify(file, digest(spec), 'd'.repeat(40), () => { remote++; return { status: 0 }; }, mac, false);
+  assert.deepEqual([remote, local], [0, 1]);
+  verify(file, digest(spec), 'e'.repeat(64), () => {
+    writeFileSync(build, 'changed');
+    return { status: 3, stdout: '', stderr: "worker: fleet mode is 'auto' and fixture does not answer, so this job runs on this Mac.\n" };
+  }, mac, true);
+  assert.equal(local, 2);
+});
+
+test('trusted suite: export-ignored test cannot turn a failing tree green', t => {
+  const dir = mkdtempSync(join(tmpdir(), 'captain-archive-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const git = (...args) => execFileSync('git', args, { cwd: dir, stdio: 'ignore' });
+  git('init', '-b', 'dev');
+  mkdirSync(join(dir, 'tests'));
+  writeFileSync(join(dir, 'tests/ok.test.mjs'), 'export {};');
+  writeFileSync(join(dir, 'tests/full.test.mjs'), 'throw Error("must run")');
+  writeFileSync(join(dir, '.gitattributes'), 'tests/full.test.mjs export-ignore\n');
+  git('add', '.');
+  git('-c', 'user.name=test', '-c', 'user.email=test@example.invalid', 'commit', '-m', 'fixture');
+  const file = join(dir, 'suite.json');
+  const spec = JSON.stringify([{ image: 'node:24', portable: true, argv: ['node', '--test'] }]);
+  writeFileSync(file, spec, { mode: 0o600 });
+  writeFileSync(join(dir, 'worker'), '#!/bin/sh\ntouch called\n', { mode: 0o700 });
+  const res = spawnSync(process.execPath, [join(import.meta.dirname, '../scripts/captain/suite.mjs'), file, digest(spec)],
+    { cwd: dir, env: { ...process.env, PATH: dir + ':' + process.env.PATH, MEGAI_CAPTAIN_WORKER: '1' } });
+  assert.notEqual(res.status, 0);
+  assert.throws(() => readFileSync(join(dir, 'called')), { code: 'ENOENT' });
+});
 
 test('trusted suite: pinned recipe and SHA, local only on a confirmed preflight refusal, no test replay', async t => {
   const { verify } = await import('../scripts/captain/suite.mjs');
@@ -20,7 +62,7 @@ test('trusted suite: pinned recipe and SHA, local only on a confirmed preflight 
     calls.push([cmd, ...args]);
     return result;
   }
-  const check = () => verify(file, digest(spec), ref, launch, job => calls.push(['mac', ...job.argv]));
+  const check = () => verify(file, digest(spec), ref, launch, job => calls.push(['mac', ...job.argv]), true);
   assert.throws(check, /failed/);
   assert.equal(calls.length, 1);
   assert.deepEqual(calls[0].slice(0, 4), ['worker', 'run', '--ref', ref]);

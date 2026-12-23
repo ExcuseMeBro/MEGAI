@@ -63,6 +63,7 @@ export function inventory(names, goal) {
   const wanted = new Set(words(goal));
   const ranked = names.map(path => ({ path, score: words(path).filter(w => wanted.has(w)).length }));
   const manifest = [];
+  bytes--; // brackets plus n-1 separators cost n+1 bytes.
   for (const { path } of ranked.sort((a, b) => b.score - a.score)) {
     bytes -= Buffer.byteLength(JSON.stringify(path)) + 1;
     if (bytes < 0) break;

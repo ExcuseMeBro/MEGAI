@@ -1,10 +1,10 @@
 // A local, version-pinned suite selected by the enrolled profile. It runs in
 // Factory's existing slot, after independent review, never from a bot command.
 import { execFileSync, spawnSync } from 'node:child_process';
-import { lstatSync, mkdirSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
-import { homedir } from 'node:os';
+import { lstatSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { homedir, tmpdir } from 'node:os';
 import { isAbsolute, join } from 'node:path';
-import { digest, requireThat } from './queue.mjs';
+import { digest, objectId, requireThat } from './queue.mjs';
 
 function input(file, hash) {
   requireThat(isAbsolute(file), 'absolute suite input required');
@@ -51,32 +51,59 @@ function local(job, head) {
   }
 }
 
-export function verify(file, hash, head, launch = spawnSync, mac = local) {
-  const jobs = JSON.parse(input(file, hash));
-  requireThat(Array.isArray(jobs) && jobs.length > 0 && /^[0-9a-f]{40}$/.test(head), 'invalid suite');
-  for (const job of jobs) {
-    requireThat(typeof job.portable === 'boolean' && (job.build ?
-      !job.image : /^[a-z0-9][a-z0-9./:_@-]+$/.test(job.image ?? '')) && Array.isArray(job.argv) &&
-      job.argv.length && job.argv.every(v => typeof v === 'string' && !v.includes('\0')), 'invalid gate');
-    if (job.build) input(job.build, job.buildHash);
-    if (job.envFile) input(job.envFile, job.envHash);
-    if (job.portable) {
-      const r = launch('worker', ['run', '--ref', head, '--root',
-        ...(job.build ? ['--build', job.build] : ['--image', job.image]),
-        ...(job.envFile ? ['--env-file', job.envFile] : []), '--', ...job.argv],
-      { encoding: 'utf8', maxBuffer: 16 << 20 });
-      if (r.stdout) process.stdout.write(r.stdout);
-      if (r.stderr) process.stderr.write(r.stderr);
-      if (!r.error && r.status === 0) continue;
-      requireThat(!r.error && r.status === 3 && !r.stdout &&
-        /^worker: fleet mode is (?:'mac' \(Mac only\), so .+ is off\.|'auto' (?:and .+ does not answer|\(least connections\): .+), so this job runs on this Mac\.)\n/.test(r.stderr),
-      'worker verification failed');
-    }
-    mac(job, head);
+function checkArchive(head) {
+  // git archive (both routes) honors export attributes even on directories.
+  const options = { maxBuffer: 64 << 20 };
+  const names = execFileSync('git', ['ls-tree', '-rtz', '--name-only', head], options);
+  const attrs = execFileSync('git', ['check-attr', '--source=' + head, '--stdin', '-z',
+    'export-ignore', 'export-subst'], { ...options, input: names, encoding: 'utf8' }).split('\0');
+  for (let i = 0; i < attrs.length - 1; i += 3) {
+    if (attrs[i + 1] === 'export-ignore' && attrs[i].split('/').at(-1) === '.env.example') continue;
+    requireThat(['unspecified', 'unset'].includes(attrs[i + 2]), 'export would omit or rewrite verification inputs');
   }
 }
 
+export function verify(file, hash, head, launch = spawnSync, mac = local, worker = false) {
+  const jobs = JSON.parse(input(file, hash));
+  requireThat(Array.isArray(jobs) && jobs.length > 0 && objectId.test(head), 'invalid suite');
+  for (const job of jobs) {
+    const dir = mkdtempSync(join(tmpdir(), 'captain-input-'));
+    try {
+      for (const [field, pin, name] of [['build', 'buildHash', 'Dockerfile'], ['envFile', 'envHash', 'fixtures']]) {
+        if (!job[field]) continue;
+        const path = join(dir, name);
+        writeFileSync(path, input(job[field], job[pin]), { flag: 'wx', mode: 0o600 });
+        job[field] = path;
+      }
+      check(job, head, launch, mac, worker);
+    } finally { rmSync(dir, { recursive: true, force: true }); }
+  }
+}
+
+function check(job, head, launch, mac, worker) {
+  requireThat(typeof job.portable === 'boolean' && (job.build ?
+    !job.image : /^[a-z0-9][a-z0-9./:_@-]+$/.test(job.image ?? '')) && Array.isArray(job.argv) &&
+    job.argv.length && job.argv.every(v => typeof v === 'string' && !v.includes('\0')), 'invalid gate');
+  if (worker && job.portable) {
+    const r = launch('worker', ['run', '--ref', head, '--root',
+      ...(job.build ? ['--build', job.build] : ['--image', job.image]),
+      ...(job.envFile ? ['--env-file', job.envFile] : []), '--', ...job.argv],
+    { encoding: 'utf8', maxBuffer: 16 << 20 });
+    if (r.stdout) process.stdout.write(r.stdout);
+    if (r.stderr) process.stderr.write(r.stderr);
+    if (!r.error && r.status === 0) return;
+    requireThat(!r.error && r.status === 3 && !r.stdout &&
+      /^worker: fleet mode is (?:'mac' \(Mac only\), so .+ is off\.|'auto' (?:and .+ does not answer|\(least connections\): .+), so this job runs on this Mac\.)\n/.test(r.stderr),
+    'worker verification failed');
+  }
+  mac(job, head);
+}
+
 if (import.meta.main) {
-  try { verify(process.argv[2], process.argv[3], output('git', ['rev-parse', 'HEAD'])); }
+  try {
+    const head = output('git', ['rev-parse', 'HEAD']);
+    checkArchive(head);
+    verify(process.argv[2], process.argv[3], head, spawnSync, local, process.env.MEGAI_CAPTAIN_WORKER === '1');
+  }
   catch { console.error('Captain project suite failed; no delivery.'); process.exitCode = 1; }
 }

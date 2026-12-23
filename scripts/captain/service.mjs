@@ -139,7 +139,7 @@ async function advance(q, io, j) {
       case 'combine':
         await project.current();
         if (profile.draft) {
-          await project.draft();
+          const publish = await project.draft();
           authorize();
           if (control !== 'delivery') {
             try { q.seal(j.id); }
@@ -148,6 +148,7 @@ async function advance(q, io, j) {
               throw e;
             }
           }
+          publish();
           for (const result of Object.values(j.results)) {
             delete result.output;
             delete result.note;

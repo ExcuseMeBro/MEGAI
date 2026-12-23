@@ -28,6 +28,7 @@ export function atomic(path, value, once = false) {
     throw e;
   } finally { rmSync(temp, { force: true }); }
 }
+export const objectId = /^[0-9a-f]{40}(?:[0-9a-f]{24})?$/;
 export const requestId = (project, key, goal) =>
   digest(JSON.stringify([project, key || null, key ? null : goal])).slice(0, 24);
 const valid = id => typeof id === 'string' && /^[0-9a-f]{24}$/.test(id);

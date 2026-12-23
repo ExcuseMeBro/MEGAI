@@ -3,12 +3,12 @@ import { basename, dirname, join } from 'node:path';
 import { homedir } from 'node:os';
 import { randomUUID } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
-import { atomic, digest, read, requireThat } from './queue.mjs';
+import { atomic, digest, objectId, read, requireThat } from './queue.mjs';
 import { safePath } from './engine.mjs';
 import { run } from './process.mjs';
 
 const ref = 'refs/remotes/origin/dev';
-const sha = /^[0-9a-f]{40}(?:[0-9a-f]{24})?$/;
+const sha = objectId;
 const text = buf => new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(buf);
 
 // Pi processes have no repository or write tools. Only this Mac integrator
@@ -38,6 +38,7 @@ export class Project {
     requireThat(url && url === await this.git(['remote', 'get-url', '--push', '--all', 'origin']) &&
       this.profile.origin === digest(url), 'origin mismatch');
     const branch = await this.git(['symbolic-ref', '--short', 'HEAD']);
+    this.dev = branch === 'dev' ? this.root : this.side;
     requireThat(branch === 'dev' || (branch === 'main' && this.profile.sideDev === true), 'dev checkout required');
     await this.git(['fetch', '--no-tags', 'origin', 'refs/heads/dev:' + ref]);
     const base = await this.git(['rev-parse', ref]);
@@ -116,8 +117,11 @@ export class Project {
       const { code, stdout } = await run('git', ['diff', '--no-index', '--no-ext-diff', '--no-textconv',
         '--no-color', '--no-renames', '--no-prefix', '--', 'a', 'b'], { cwd: tmp, allow: [1] });
       requireThat(code === 1 && stdout, 'empty draft');
-      writeFileSync(join(tmp, 'patch'), stdout, { mode: 0o600, flush: true });
-      renameSync(join(tmp, 'patch'), join(this.dir, 'proposal.patch'));
+      return () => {
+        const staged = join(this.dir, 'patch-' + randomUUID());
+        writeFileSync(staged, stdout, { mode: 0o600, flag: 'wx', flush: true });
+        renameSync(staged, join(this.dir, 'proposal.patch'));
+      };
     } finally { rmSync(tmp, { recursive: true, force: true }); }
   }
   async candidate() {
@@ -217,6 +221,10 @@ export class Project {
       await this.pristine();
       await this.git(['worktree', 'remove', this.tree]);
     }
-    if (head) await this.git(['branch', '-d', this.branch]);
+    if (head) {
+      const cwd = this.dev ?? this.root;
+      requireThat(await this.git(['symbolic-ref', '--short', 'HEAD'], { cwd }) === 'dev', 'dev checkout changed');
+      await this.git(['branch', '-d', this.branch], { cwd });
+    }
   }
 }

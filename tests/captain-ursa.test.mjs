@@ -79,6 +79,11 @@ test('OpenBot: same key in two projects, no shell, scoped recovery, controls and
   assert.notEqual(run('status ' + web.id).status, 0);
   writeFileSync(receipt, JSON.stringify(sha));
   assert.equal(ok('lookup team-web example').dev, sha);
+  const long = 'c'.repeat(64);
+  q.save({ ...q.load(web.id), head: long, review: long });
+  assert.notEqual(run('status ' + web.id).status, 0);
+  writeFileSync(receipt, JSON.stringify(long));
+  assert.equal(ok('lookup team-web example').dev, long);
   const old = ok('start megai prior --brief', brief);
   assert.equal(ok('lookup prior').id, old.id);
 });

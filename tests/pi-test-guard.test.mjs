@@ -285,6 +285,27 @@ test('native Pi: a gated session cannot enqueue a detached Captain delivery', { 
   assert.match(result, /megai-test-guard.*delivery wrapper/);
 });
 
+test('native Pi: Ursa commands respect all in-memory gates', { timeout: 60000 }, async t => {
+  const { work } = repo(t);
+  const { session, faux, fauxAssistantMessage, fauxToolCall } = await piSession(t, work, { tools: ['bash'] });
+  for (const [gate, value] of [[REVIEW_GATE, { label: 'r', approved: [] }],
+    [Symbol.for('megai.regression-gate'), { check() {} }], [DIFF_LIMIT, { lines: 12 }]]) {
+    globalThis[gate] = value;
+    try {
+      for (const command of ['node ./scripts/captain/ursa.mjs start demo example --brief',
+        './ursa.mjs resume abcd', './scripts/megai-captain-ursa.mjs start demo example --brief']) {
+        let result;
+        faux.setResponses([fauxAssistantMessage(fauxToolCall('bash', { command })), async context => {
+          result = context.messages.at(-1).content.map(b => b.text ?? '').join(' ');
+          return fauxAssistantMessage('Stopped.');
+        }]);
+        await session.prompt('Check Ursa wrapper');
+        assert.match(result, /megai-test-guard.*delivery wrapper/);
+      }
+    } finally { delete globalThis[gate]; }
+  }
+});
+
 test('native Pi: active review gate refuses opaque delivery wrappers', { timeout: 60000 }, async (t) => {
   const { work } = repo(t);
   const { session, faux, fauxAssistantMessage, fauxToolCall } = await piSession(t, work, { tools: ['bash'] });
