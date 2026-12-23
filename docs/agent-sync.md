@@ -41,10 +41,10 @@ refuses a test-weakening dev push from the agent's `shell` tool.
 | --- | --- | --- |
 | `AGENTS.md` + `APPEND_SYSTEM.md` | `~/.claude/CLAUDE.md` (generated) | `~/.codex/AGENTS.md` (generated), `project_doc_max_bytes = 65536` |
 | skills enabled in `settings.json` | symlinks in `~/.claude/skills` | symlinks in `~/.codex/skills` |
-| `prompts/*.md` | `~/.claude/commands/*.md` (`$ARGUMENTS`) | `~/.codex/skills/<name>/SKILL.md` |
-| `mcp.json` servers | added with `claude mcp add-json -s user` | appended to `config.toml` |
+| `prompts/*.md` | `~/.claude/commands/*.md` (`$ARGUMENTS`); removed with its prompt | `~/.codex/skills/<name>/SKILL.md`; removed with its prompt |
+| `mcp.json` servers | added with `claude mcp add-json -s user`, except `argent` and `firecrawl`, which are removed (token cost) | appended to `config.toml` |
 | `megai-test-guard` extension | `PreToolUse` hook (`Bash`) | `PreToolUse` hook, trusted |
-| `tgrep` extension (search policy) | `PreToolUse` hook (`Bash`, `Grep`, `Glob`): `deny` | `PreToolUse` hook, trusted: `deny` |
+| `tgrep` extension (search policy) | — (the old hook is removed) | `PreToolUse` hook, trusted: `deny` |
 | — | `PreToolUse` hook (`Bash`) `no-coauthor.sh`: `deny` | the same file, trusted: `deny` |
 | — | `permissions.deny`: `Read(~/.ssh/id_*)` | — |
 | `megai-keep-going` core | — (Pi applies it to GPT only) | refreshed `~/.codex/hooks/keep-going-core.mjs` |
@@ -88,7 +88,7 @@ Details:
   live. It blocks a `git push` to dev whose range weakens tests (unless a commit
   carries `Test-Change:`) or exceeds `MEGAI_DIFF_LIMIT`. Errors fail open.
 - The tgrep guard imports `~/.pi/agent/extensions/tgrep/search-policy.mjs` live
-  (`guardTgrepFirst`): Claude's native Grep/Glob tools, `grep -r` (any path) and plain `rg`
+  (`guardTgrepFirst`) for Codex only: `grep -r` (any path) and plain `rg`
   are denied with the tgrep command to use. Allowed: tgrep itself, `... | rg x` and other
   pipe filters, `tgrep ... || rg ...` fallbacks, `rg -uuu`/`--hidden`/`--no-ignore` for
   exhaustive coverage, `rg --version`, and any `rg` when no tgrep is on PATH. A missing

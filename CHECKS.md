@@ -29,7 +29,7 @@
 - `python3 -m unittest tests.megai_deliver` passes (source: megai#1792)
 - test-sleep.sh finishes in under 60 s (source: megai#1792)
 - `python3 -m unittest tests.megai_task_metrics` passes (source: megai#1792)
-- `megai-agent-sync --check` reports 0 changes with every Claude home (`~/.claude`, `~/.claude-<N>`) holding the test-guard and tgrep hooks and `BASH_MAX_TIMEOUT_MS` (source: megai#1796)
+- `megai-agent-sync --check` reports 0 changes with every Claude home (`~/.claude`, `~/.claude-<N>`) holding the test-guard hook and `BASH_MAX_TIMEOUT_MS`, and no tgrep hook (source: megai#1796, megai#2621)
 - `python3 tests/pi_config_export.py` passes: a literal key in models.json or a single-quoted Codex token never reaches the snapshot, and a restore leaves out MCP servers whose program is missing (source: megai#2591)
 - `/usr/bin/python3 -B tests/agent_sync.py` passes: `--no-codex` and `--codex-home` never write the default Codex home, and Codex `cmd` and argv commits reach the attribution hook (source: megai#2591)
 - `/usr/bin/python3 -B tests/task_resources.py` passes: heavy-job slots count anonymous, wired and compressed memory, not the file cache; missing data gives 0 slots (source: megai#2591)
