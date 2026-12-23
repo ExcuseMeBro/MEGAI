@@ -13,6 +13,8 @@ test('OpenBot: same key in two projects, no shell, scoped recovery, controls and
   mkdirSync(conf, { recursive: true, mode: 0o700 });
   const profile = { root: home, origin: '1'.repeat(64), scope: ['lib/'], worker: false,
     board: 'team', verify: ['node', '--test'], openbot: true };
+  const unsafe = { ...profile };
+  profile.verify = [process.execPath, join(import.meta.dirname, '../scripts/captain/suite.mjs'), join(home, 'suite.json'), 'a'.repeat(64)];
   const config = { megai: profile, 'team-api': profile, 'team-web': profile,
     'private-api': { ...profile, openbot: false } };
   const set = value => writeFileSync(join(conf, 'projects.json'), JSON.stringify(value), { mode: 0o600 });
@@ -30,6 +32,11 @@ test('OpenBot: same key in two projects, no shell, scoped recovery, controls and
   assert.deepEqual(ok('projects'), { megai: 'dev', 'team-api': 'dev', 'team-web': 'dev' });
   assert.deepEqual(ok('scope team-api'), { project: 'team-api', mode: 'dev', board: 'team', scope: ['lib/'] });
   assert.notEqual(run('scope private-api').status, 0);
+  set({ ...config, direct: unsafe, broken: { ...profile, draft: true } });
+  assert.deepEqual(ok('projects'), { megai: 'dev', 'team-api': 'dev', 'team-web': 'dev' });
+  assert.notEqual(run('start direct unsafe --brief', 'refuse host tests').status, 0);
+  assert.notEqual(run('scope broken').status, 0);
+  set(config);
   const start = 'start team-api example --brief';
   const brief = "Median with tests; $(touch SHOULD_NOT_EXIST), ' and ; stay literal.\n";
   for (const args of ['start unknown id --brief', 'start team id --brief', 'start private-api id --brief',

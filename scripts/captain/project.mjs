@@ -22,7 +22,7 @@ export class Project {
     this.slug = 'captain-' + job.id;
     this.branch = 'task/' + this.slug;
     this.tree = join(trees, basename(this.root), this.slug);
-    this.side = join(trees, basename(this.root), 'captain-dev');
+    this.side = join(trees, basename(this.root), 'captain-dev-' + digest(this.root).slice(0, 16));
   }
   async git(args, options = {}) {
     return (await run('git', ['--no-replace-objects', ...args], { cwd: this.root, ...options })).stdout.trimEnd();
@@ -38,6 +38,8 @@ export class Project {
     requireThat(url && url === await this.git(['remote', 'get-url', '--push', '--all', 'origin']) &&
       this.profile.origin === digest(url), 'origin mismatch');
     const branch = await this.git(['symbolic-ref', '--short', 'HEAD']);
+    if (branch !== 'dev') requireThat(!url.includes('\n') && /^(?:\/|(?:https?|ssh|file):\/\/|[\w.@-]+:[^/])/.test(url),
+      'dev sibling requires an absolute origin');
     this.dev = branch === 'dev' ? this.root : this.side;
     requireThat(branch === 'dev' || (branch === 'main' && this.profile.sideDev === true), 'dev checkout required');
     await this.git(['fetch', '--no-tags', 'origin', 'refs/heads/dev:' + ref]);

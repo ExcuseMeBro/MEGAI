@@ -344,6 +344,28 @@ test('late cancellation or profile revocation cannot publish a draft', async t =
   }
 });
 
+test('sideDev refuses ambiguous relative destinations; same basename siblings stay distinct', async t => {
+  const a = repo(t), b = repo(t);
+  const trees = join(a.dir, 'trees');
+  for (const f of [a, b]) {
+    f.git('switch', '-c', 'main');
+    f.project.profile.sideDev = true;
+  }
+  a.git('remote', 'set-url', 'origin', '../origin.git');
+  a.project.profile.origin = digest('../origin.git');
+  await assert.rejects(a.project.base(), /absolute origin/);
+  assert.equal(a.git('worktree', 'list').split('\n').length, 1);
+  const origin = join(a.dir, 'origin.git');
+  a.git('remote', 'set-url', 'origin', origin);
+  a.project.profile.origin = digest(origin);
+  const second = new Project(b.project.profile, b.job, b.dir, trees);
+  await a.project.base();
+  await second.base();
+  assert.notEqual(a.project.side, second.side);
+  assert.equal(b.git('-C', second.side, 'rev-parse', '--path-format=absolute', '--git-common-dir'),
+    b.git('rev-parse', '--path-format=absolute', '--git-common-dir'));
+});
+
 test('opted-in dev sibling keeps main and user files intact; mismatched origin cannot create it', async t => {
   const { git, root, project, job, dir } = repo(t);
   git('switch', '-c', 'main');
@@ -361,7 +383,7 @@ test('opted-in dev sibling keeps main and user files intact; mismatched origin c
   assert.equal(await new Project(project.profile, job, dir, join(dir, 'trees')).base(), original);
   assert.equal(git('branch', '--show-current'), 'main');
   assert.equal(readFileSync(join(root, 'lib/a.mjs'), 'utf8'), 'user data');
-  const sibling = join(dir, 'trees/fixture/captain-dev');
+  const sibling = project.side;
   assert.equal(git('-C', sibling, 'branch', '--show-current'), 'dev');
   job.base = original;
   job.results = { 0: { output: { 'lib/side.mjs': 'side' } } };

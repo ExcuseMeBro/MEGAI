@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 import { homedir } from 'node:os';
 import { dirname, isAbsolute, join } from 'node:path';
-import { lstatSync } from 'node:fs';
+import { lstatSync, realpathSync } from 'node:fs';
 import { Queue, privateDir, read, requireThat } from './queue.mjs';
 
 process.umask(0o077);
@@ -9,13 +9,23 @@ export const projectFile = join(homedir(), '.config/megai-captain/projects.json'
 const state = join(homedir(), '.local/state/megai-captain');
 const usage = 'megai-captain start PROJECT "GOAL" [KEY] | list | status|pause|resume|cancel ID';
 
+function trustedSuite(argv) {
+  try {
+    return argv.length === 4 && realpathSync(argv[0]) === realpathSync(process.execPath) &&
+      realpathSync(argv[1]) === join(import.meta.dirname, 'suite.mjs') &&
+      isAbsolute(argv[2]) && /^[a-f0-9]{64}$/.test(argv[3]);
+  } catch { return false; }
+}
+
 function profiles(file = projectFile) {
   privateDir(dirname(file));
   const st = lstatSync(file);
   requireThat(st.isFile() && st.uid === process.getuid() && !(st.mode & 0o077), 'need private projects.json');
   const projects = read(file);
+  requireThat(projects && typeof projects === 'object' && !Array.isArray(projects), 'invalid registry');
   for (const [slug, p] of Object.entries(projects)) {
-    requireThat(/^[a-z0-9][a-z0-9-]{0,63}$/.test(slug) && isAbsolute(p.root) &&
+    // Invalid entries are not enrolled. An unrelated malformed alias must not stop other jobs.
+    if (!(p && typeof p.root === 'string' && /^[a-z0-9][a-z0-9-]{0,63}$/.test(slug) && isAbsolute(p.root) &&
       /^[a-f0-9]{64}$/.test(p.origin) && Array.isArray(p.scope) && p.scope.length &&
       p.scope.every(s => typeof s === 'string' && s.length && !s.startsWith('/')) &&
       (p.draft === true ? p.worker === false && p.board === null && !p.sideDev && p.verify === undefined :
@@ -23,7 +33,8 @@ function profiles(file = projectFile) {
       (p.openbot === undefined || typeof p.openbot === 'boolean') &&
       (p.sideDev === undefined || typeof p.sideDev === 'boolean') &&
       (p.board == null || typeof p.board === 'string' && /^[a-z0-9][a-z0-9-]{0,63}$/.test(p.board)) &&
-      typeof p.worker === 'boolean', 'invalid project profile');
+      typeof p.worker === 'boolean' &&
+      (!p.openbot || p.draft || p.worker || trustedSuite(p.verify)))) delete projects[slug];
   }
   return projects;
 }
