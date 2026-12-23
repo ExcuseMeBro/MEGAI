@@ -3,7 +3,7 @@ import { profiles, projectFile as defaultFile } from './main.mjs';
 import { capacity, defaultPi, pi, RoutingRefusal } from './process.mjs';
 import { Project } from './project.mjs';
 import { digest, limited, requireThat, terminal } from './queue.mjs';
-import { edit, planner, schedule, validatePlan, writer } from './engine.mjs';
+import { edit, inventory, planner, schedule, validatePlan, writer } from './engine.mjs';
 
 export function runtime(projectFile = defaultFile, board = new Board()) {
   return { projectFile, profiles: () => profiles(projectFile), board, model: defaultPi, pi, capacity,
@@ -37,6 +37,7 @@ async function advance(q, io, j) {
     return profile;
   }
   const profile = authorize();
+  j.board = profile.board === undefined ? j.project : profile.board;
   const project = io.project(profile, j, q.dir(j.id));
   const board = io.board;
   const suspended = j.status === 'blocked';
@@ -82,11 +83,11 @@ async function advance(q, io, j) {
         const manifest = await project.manifest();
         authorize();
         const usage = { limitMiB: j.resources.limitMiB };
-        const { tasks } = await io.pi(j.model, 'mac', planner, { goal: j.goal, scope: profile.scope, manifest }, usage);
+        const { tasks } = await io.pi(j.model, 'mac', planner, { goal: j.goal, scope: profile.scope, ...inventory(manifest, j.goal) }, usage);
         q.observe(key, usage.peakMiB);
         validatePlan(tasks, profile.scope);
         j.plan = tasks;
-        j.phase = 'track';
+        j.phase = profile.draft ? 'work' : 'track';
         break;
       }
       case 'track':
@@ -137,6 +138,25 @@ async function advance(q, io, j) {
       }
       case 'combine':
         await project.current();
+        if (profile.draft) {
+          await project.draft();
+          authorize();
+          if (control !== 'delivery') {
+            try { q.seal(j.id); }
+            catch (e) {
+              if (['pause', 'cancel'].includes(q.hold(j.id))) continue;
+              throw e;
+            }
+          }
+          for (const result of Object.values(j.results)) {
+            delete result.output;
+            delete result.note;
+          }
+          j.phase = 'unverified-patch';
+          j.status = 'draft';
+          save();
+          return;
+        }
         j.head = await project.candidate();
         j.phase = 'review';
         break;

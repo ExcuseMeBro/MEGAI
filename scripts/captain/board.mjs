@@ -22,25 +22,28 @@ export class Board {
     return text;
   }
   async begin(job, save) {
+    const project = job.board === undefined ? job.project : job.board;
     if (!job.intent) {
       job.intent = randomUUID();
-      job.title = 'Captain ' + job.id + ': ' + job.goal.replace(/\s+/g, ' ').slice(0, 75).trim();
+      job.title = 'Captain ' + job.id + (project !== job.project ? ' [' + job.project + ']' : '') + ': ' + job.goal.replace(/\s+/g, ' ').slice(0, 75).trim();
       job.brief = [job.goal, '', 'Acceptance / plan:', ...job.plan.map((t, i) =>
         (i + 1) + '. ' + t.name + ' — ' + t.files.join(', ')),
         'Independent review, trusted suite, verified origin/dev. Only user sets done.', 'Run ' + job.intent].join('\n');
       save(); // a lost create response must never cause a second create
-      const response = await this.call('create_task', { project: job.project, title: job.title,
+      if (project === null) return;
+      const response = await this.call('create_task', { project, title: job.title,
         description: job.brief, status: 'doing' });
       const id = /^Created ([a-z0-9-]+#\d+) in doing:/.exec(response)?.[1];
-      requireThat(id?.startsWith(job.project + '#'), 'Brokan did not confirm creation');
+      requireThat(id?.startsWith(project + '#'), 'Brokan did not confirm creation');
       job.card = id;
       save();
-    } else if (!job.card) {
-      const list = await this.call('list_tasks', { project: job.project, status: 'all' });
+    } else if (project === null) return;
+    else if (!job.card) {
+      const list = await this.call('list_tasks', { project, status: 'all' });
       const hits = list.split('\n').filter(line => line.includes('] ' + job.title));
       requireThat(hits.length === 1, 'uncertain Brokan create; reconcile before continuing');
       const id = hits[0].split(' ')[0];
-      requireThat(id.startsWith(job.project + '#') && /^[a-z0-9-]+#\d+$/.test(id), 'invalid recovery card');
+      requireThat(id.startsWith(project + '#') && /^[a-z0-9-]+#\d+$/.test(id), 'invalid recovery card');
       job.card = id;
       await this.fence(job);
       save();
@@ -48,6 +51,11 @@ export class Board {
     await this.note(job, 'start', 'Pi/default → isolated proposals → independent review → Factory dev.');
   }
   async fence(job, statuses = ['doing']) {
+    if (job.board === null) {
+      requireThat(!job.card, 'unexpected board claim');
+      return;
+    }
+    requireThat(job.card?.startsWith((job.board ?? job.project) + '#'), 'wrong board');
     const data = await this.call('get_task', { id: job.card });
     const [title, line] = data.split('\n');
     const status = /^status: ([a-z-]+),/.exec(line)?.[1];
@@ -63,6 +71,7 @@ export class Board {
     if (!data.includes(mark)) await this.call('add_comment', { id: job.card, body: mark + ' ' + message });
   }
   async finish(job) {
+    if (job.board === null) return this.fence(job);
     const task = await this.fence(job, ['doing', 'review']);
     if (task.split('\n')[1].startsWith('status: doing,')) {
       await this.note(job, 'delivery', 'PASS independent Pi review + Factory verification + origin/dev ancestry + cleanup — ' +

@@ -18,10 +18,19 @@ function profiles(file = projectFile) {
     requireThat(/^[a-z0-9][a-z0-9-]{0,63}$/.test(slug) && isAbsolute(p.root) &&
       /^[a-f0-9]{64}$/.test(p.origin) && Array.isArray(p.scope) && p.scope.length &&
       p.scope.every(s => typeof s === 'string' && s.length && !s.startsWith('/')) &&
-      Array.isArray(p.verify) && p.verify.length && p.verify.every(s => typeof s === 'string' && s) &&
+      (p.draft === true ? p.worker === false && p.board === null && !p.sideDev && p.verify === undefined :
+        p.draft === undefined && Array.isArray(p.verify) && p.verify.length && p.verify.every(s => typeof s === 'string' && s)) &&
+      (p.openbot === undefined || typeof p.openbot === 'boolean') &&
+      (p.sideDev === undefined || typeof p.sideDev === 'boolean') &&
+      (p.board == null || typeof p.board === 'string' && /^[a-z0-9][a-z0-9-]{0,63}$/.test(p.board)) &&
       typeof p.worker === 'boolean', 'invalid project profile');
   }
   return projects;
+}
+
+export function checkGate() {
+  requireThat(process.env.MEGAI_FACTORY_PREP_WORKER !== '1' && !(Number(process.env.MEGAI_DIFF_LIMIT) > 0),
+    'Captain cannot inherit an active session gate');
 }
 
 async function main([action, target, goal, key, ...extra]) {
@@ -31,10 +40,7 @@ async function main([action, target, goal, key, ...extra]) {
     requireThat(match, usage);
     return main(match[1] ? ['start', match[1], match[2]] : [match[3] ?? 'list', match[4]]);
   }
-  if (action === 'start' || action === 'resume') {
-    requireThat(process.env.MEGAI_FACTORY_PREP_WORKER !== '1' && !(Number(process.env.MEGAI_DIFF_LIMIT) > 0),
-      'Captain cannot inherit an active session gate');
-  }
+  if (action === 'start' || action === 'resume') checkGate();
   const q = new Queue(state);
   if (action === 'list' && target === undefined) return q.list();
   if (action === 'start' && !extra.length) {

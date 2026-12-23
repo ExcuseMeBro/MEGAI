@@ -28,8 +28,10 @@ export function atomic(path, value, once = false) {
     throw e;
   } finally { rmSync(temp, { force: true }); }
 }
+export const requestId = (project, key, goal) =>
+  digest(JSON.stringify([project, key || null, key ? null : goal])).slice(0, 24);
 const valid = id => typeof id === 'string' && /^[0-9a-f]{24}$/.test(id);
-export const terminal = status => ['delivered', 'cancelled'].includes(status);
+export const terminal = status => ['delivered', 'cancelled', 'draft'].includes(status);
 
 export class Queue {
   constructor(root) {
@@ -64,17 +66,17 @@ export class Queue {
     if (!noticeOnly) job.updated = Math.max(Date.now(), job.updated + 1);
     atomic(join(this.dir(job.id), 'state'), job);
   }
-  start(project, goal, key, profile) {
+  start(project, goal, key, profile, channel) {
     requireThat(typeof project === 'string' && /^[a-z0-9][a-z0-9-]{0,63}$/.test(project), 'invalid project');
     requireThat(limited(goal, 3000) && (!key || /^[a-zA-Z0-9._:-]{1,96}$/.test(key)), 'invalid goal/key');
     goal = goal.trim();
-    const id = digest(JSON.stringify([project, key || null, key ? null : goal])).slice(0, 24);
+    const id = requestId(project, key, goal);
     const path = join(privateDir(this.dir(id)), 'state');
     const created = Date.now();
-    atomic(path, { id, project, goal, created, updated: created, policy: profile && digest(JSON.stringify(profile)),
+    atomic(path, { id, project, goal, channel, created, updated: created, policy: profile && digest(JSON.stringify(profile)),
       phase: 'plan', status: 'queued', results: {} }, true);
     const job = this.load(id);
-    requireThat(job.goal === goal && job.project === project, 'key already used for a different goal');
+    requireThat(job.goal === goal && job.project === project && job.channel === channel, 'key already used for a different goal');
     if (job.status === 'queued') this.signal(id);
     return id;
   }

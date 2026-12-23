@@ -76,14 +76,15 @@ function install() {
   if (existsSync(plist)) copyFileSync(plist, join(backup, label + '.plist'));
   if (existsSync(config)) copyFileSync(config, join(backup, 'projects.json'));
   const next = mkdtempSync(join(app, version.slice(0, 12) + '-'));
-  for (const file of ['captain.md', 'pi-takt', 'main.mjs', 'consume.mjs', 'board.mjs', 'process.mjs', 'queue.mjs',
-    'engine.mjs', 'service.mjs', 'project.mjs', 'verify.mjs', 'megai-check.sh']) {
+  for (const file of ['captain.md', 'pi-takt', 'main.mjs', 'ursa.mjs', 'consume.mjs', 'board.mjs', 'process.mjs', 'queue.mjs',
+    'engine.mjs', 'service.mjs', 'project.mjs', 'suite.mjs', 'verify.mjs', 'megai-check.sh']) {
     const source = join(import.meta.dirname, file);
     requireThat(git('rev-parse', 'HEAD:scripts/captain/' + file) === git('hash-object', source), 'unverified installer input');
     writeFileSync(join(next, file), readFileSync(source), { mode: 0o600 });
   }
   chmodSync(join(next, 'main.mjs'), 0o700);
   chmodSync(join(next, 'pi-takt'), 0o700);
+  chmodSync(join(next, 'ursa.mjs'), 0o700);
   const destination = join(app, 'current');
   const domain = 'gui/' + process.getuid();
   const launch = (...args) => execFileSync('launchctl', args, { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] });

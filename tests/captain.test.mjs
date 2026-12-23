@@ -78,6 +78,33 @@ const plan = [
 ];
 const scope = ['lib/', 'tests/'];
 
+test('repo aliases route to one authorized board; local jobs never invent a board', async t => {
+  const home = join(temp(t), 'board');
+  execFileSync('brokan', ['init', home]);
+  const board = new Board(home);
+  await board.call('create_project', { slug: 'shared', name: 'Shared' });
+  const f = fixture(t);
+  f.io.board = board;
+  f.io.projects.demo.board = 'shared';
+  await drain(f.q, f.io);
+  assert.equal(f.q.status(f.id).card, 'shared#1');
+  assert.equal(f.q.status(f.id).status, 'delivered');
+  const lost = { ...f.q.load(f.id), card: undefined };
+  await board.call('update_task', { id: 'shared#1', status: 'doing' });
+  await board.begin(lost, () => {});
+  assert.equal(lost.card, 'shared#1');
+  await assert.rejects(board.fence({ ...lost, board: 'different' }));
+  const g = fixture(t);
+  g.io.projects.demo.board = null;
+  g.io.board = board;
+  board.call = () => assert.fail('boardless job must not touch Brokan');
+  await drain(g.q, g.io);
+  assert.equal(g.q.status(g.id).status, 'delivered');
+  assert.equal(g.q.status(g.id).card, undefined);
+  assert.ok(g.q.load(g.id).brief.includes('Two files'));
+  assert.deepEqual(g.calls.slice(-2), ['push', 'cleanup']);
+});
+
 test('two CLI clients see one durable queue, unknown projects never schedule a goal', t => {
   const dir = temp(t);
   const cli = (...args) => JSON.parse(execFileSync(process.execPath,
@@ -241,6 +268,74 @@ function repo(t) {
   const job = { id: 'b'.repeat(24), card: 'demo#1', project: 'demo' };
   return { dir, root, git, job, project: new Project(config, job, dir, join(dir, 'trees')) };
 }
+
+test('large mobile project sends a bounded, goal-relevant manifest with an explicit omission count', async t => {
+  const { q, id, io } = fixture(t);
+  const names = Array.from({ length: 9000 }, (_, i) => 'lib/other/irrelevant-' + i + '.mjs');
+  names.push('lib/two/files.mjs');
+  const git = io.project();
+  git.manifest = async () => names;
+  let data;
+  io.pi = async (_, host, prompt, payload) => { data = payload; throw Error('fixture'); };
+  await drain(q, io);
+  assert.equal(q.status(id).status, 'blocked');
+  assert.ok(Buffer.byteLength(JSON.stringify(data)) < 230000);
+  assert.ok(data.manifest.includes('lib/two/files.mjs'));
+  assert.equal(data.omitted, 9001 - data.manifest.length);
+});
+
+test('main-only repository yields an applicable private draft, never a branch, card or delivery', async t => {
+  const { root, project, git } = repo(t);
+  git('branch', '-m', 'main');
+  const base = git('rev-parse', 'main');
+  const { q, io, id } = fixture(t);
+  const profile = { ...project.profile, draft: true, board: null, worker: false };
+  delete profile.verify;
+  io.projects.demo = profile;
+  io.project = (p, j, dir) => new Project(p, j, dir);
+  io.board = new Board();
+  io.board.call = () => assert.fail('no board for drafts');
+  io.pi = async (_, host, prompt, { task }) => {
+    assert.equal(host, 'mac');
+    return task ? { edits: [
+      { path: 'lib/a.mjs', before: '= 1', after: '= 2' },
+      { path: 'lib/new.mjs', before: '', after: 'export const n = 3;\n' }
+    ] } : { tasks: [{ name: 'change', files: ['lib/a.mjs', 'lib/new.mjs'], after: [], read: [] }] };
+  };
+  await drain(q, io);
+  const draft = q.status(id);
+  assert.equal(draft.status, 'draft', draft.reason);
+  assert.equal(draft.head, undefined);
+  assert.throws(() => q.control(id, 'cancel'), /closed/);
+  const patch = join(q.dir(id), 'proposal.patch');
+  git('apply', '--check', patch);
+  assert.match(readFileSync(patch, 'utf8'), /export const a = 2/);
+  assert.equal(git('rev-parse', 'main'), base);
+  assert.equal(git('status', '--porcelain'), '');
+  assert.equal(git('branch', '--format=%(refname:short)'), 'main');
+  assert.deepEqual(q.pending(), []);
+  assert.equal(readFileSync(join(root, 'lib/a.mjs'), 'utf8'), 'export const a = 1;\n');
+});
+
+test('opted-in dev sibling keeps main and user files intact; mismatched origin cannot create it', async t => {
+  const { git, root, project, job, dir } = repo(t);
+  git('switch', '-c', 'main');
+  const original = git('rev-parse', 'HEAD');
+  writeFileSync(join(root, 'lib/a.mjs'), 'user data');
+  await assert.rejects(project.base(), /dev checkout/);
+  project.profile.sideDev = true;
+  const origin = project.profile.origin;
+  project.profile.origin = '0'.repeat(64);
+  await assert.rejects(project.base(), /origin mismatch/);
+  assert.ok(!git('worktree', 'list').includes('captain-dev'));
+  project.profile.origin = origin;
+  git('branch', '-d', 'dev');
+  assert.equal(await project.base(), original);
+  assert.equal(await new Project(project.profile, job, dir, join(dir, 'trees')).base(), original);
+  assert.equal(git('branch', '--show-current'), 'main');
+  assert.equal(readFileSync(join(root, 'lib/a.mjs'), 'utf8'), 'user data');
+  assert.equal(git('-C', join(dir, 'trees/fixture/captain-dev'), 'branch', '--show-current'), 'dev');
+});
 
 test('launchd delivery cannot push a CLI file without real coverage evidence', t => {
   const { dir, git, root } = repo(t);

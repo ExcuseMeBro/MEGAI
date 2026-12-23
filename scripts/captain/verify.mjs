@@ -11,6 +11,8 @@ const gate = read(file);
 function authorized() {
   const profile = profiles(gate.projectFile)[gate.project];
   requireThat(profile && digest(JSON.stringify(profile)) === gate.policy, 'profile revoked or changed');
+  requireThat(JSON.stringify(profile.verify) === JSON.stringify(gate.verify) && !profile.draft, 'suite mismatch');
+  return profile;
 }
 const tip = async () => (await run('git', ['rev-parse', 'HEAD'])).stdout.trim();
 requireThat(await tip() === gate.head, 'wrong checkout');
@@ -20,6 +22,6 @@ const job = spawnSync('megai-ci', ['run', gate.base, '--', ...gate.verify],
   { stdio: 'inherit' });
 if (job.status !== 0) process.exit(job.status || 1);
 requireThat(await tip() === gate.head, 'suite changed checkout');
-await new Board(gate.boardHome).fence(gate);
+await new Board(gate.boardHome).fence({ ...gate, board: authorized().board });
 authorized();
 atomic(join(dirname(file), 'verified'), gate.head);

@@ -3,8 +3,8 @@ import { limited, requireThat } from './queue.mjs';
 const array = (x, max) => Array.isArray(x) && x.length <= max && new Set(x).size === x.length;
 export const safePath = (path, scope) =>
   typeof path === 'string' && path.length <= 200 &&
-  /^(?:[a-zA-Z0-9_-]+\/)*[a-zA-Z0-9_-]+(?:\.[a-zA-Z0-9_-]+)*\.(?:md|txt|py|[mc]?[jt]sx?|go|rs|swift|kt|css|html|dart)$/.test(path) &&
-  !/(?:^|\/)(?:credentials?|secrets?|auth|tokens?|private|node_modules|vendor|AGENTS|CLAUDE|CHECKS|SECURITY_CONTEXT)(?:[./_-]|$)/i.test(path) &&
+  /^(?:[a-zA-Z0-9_-]+\/)*[a-zA-Z0-9_-]+(?:\.[a-zA-Z0-9_-]+)*\.(?:md|txt|py|[mc]?[jt]sx?|go|rs|swift|kt|css|scss|vue|cs|html|dart)$/.test(path) &&
+  !/(?:^|\/)(?:credentials?|secrets?|auth|tokens?|private|node_modules|vendor|migrations?|payments?|billing|deploy|AGENTS|CLAUDE|CHECKS|SECURITY_CONTEXT)(?:[./_-]|$)/i.test(path) &&
   scope.some(prefix => prefix.endsWith('/') ? path.startsWith(prefix) : path === prefix);
 
 // A topological list removes ambiguity about cycles and checkpoint order. Read/write
@@ -56,7 +56,23 @@ export function edit(task, sources, edits) {
   return output;
 }
 
+export function inventory(names, goal) {
+  let bytes = 180000;
+  if (Buffer.byteLength(JSON.stringify(names)) <= bytes) return { manifest: names, omitted: 0 };
+  const words = text => text.toLowerCase().match(/[a-z0-9]{2,}/g) ?? [];
+  const wanted = new Set(words(goal));
+  const ranked = names.map(path => ({ path, score: words(path).filter(w => wanted.has(w)).length }));
+  const manifest = [];
+  for (const { path } of ranked.sort((a, b) => b.score - a.score)) {
+    bytes -= Buffer.byteLength(JSON.stringify(path)) + 1;
+    if (bytes < 0) break;
+    manifest.push(path);
+  }
+  return { manifest, omitted: names.length - manifest.length };
+}
+
 export const planner = [
+  'When omitted > 0 the manifest is partial. Do not infer absence. If relevant files are missing, return {"blocked":true}.',
   'Plan the requested code change, not deployment. Return {"tasks":[{"name":"specific task and success criterion","files":["lib/foo.mjs"],"read":[],"after":[]}]} only.',
   '1–8 topologically ordered tasks. after contains zero-based indices of earlier tasks. Split independent work to run in parallel.',
   'Each file has exactly one writer. files lists ALL paths this step must change (1–8), read lists up to 12 other paths needed for context.',

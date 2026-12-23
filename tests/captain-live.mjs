@@ -33,12 +33,26 @@ for (const [name, n] of [['double', 2], ['triple', 3]]) {
 }
 git('add', '.'); git('commit', '-qm', 'Independent arithmetic acceptance checks');
 git('push', '-q', 'origin', 'dev');
-const verify = ['node', '--test', 'tests/double.test.mjs', 'tests/triple.test.mjs'];
+const mobile = process.argv[3] === '--ursa';
+const project = mobile ? 'trial-api' : 'trial';
+let verify = ['node', '--test', 'tests/double.test.mjs', 'tests/triple.test.mjs'];
+if (mobile) {
+  const suite = join(dir, 'suite.json');
+  const json = JSON.stringify([{ portable: true, image: 'node:24-bookworm-slim', argv: verify }]);
+  writeFileSync(suite, json, { mode: 0o600 });
+  verify = [process.execPath, join(import.meta.dirname, '../scripts/captain/suite.mjs'), suite, digest(json)];
+}
 const profile = { root, origin: digest(origin), worker: true, scope: ['lib/', 'tests/'], verify };
-const q = new Queue(join(dir, 'state'));
-const id = q.start('trial', 'Fix double(x) = x * 2 and triple(x) = x * 3 for finite JS numbers. Exactly two independent steps: step 0 owns only lib/double.mjs, step 1 owns only lib/triple.mjs. Both have after: []. Existing tests already cover these, do not edit tests. Keep named exports.', undefined, profile);
-const file = join(dir, 'projects.json');
-writeFileSync(file, JSON.stringify({ trial: profile }), { mode: 0o600 });
+if (mobile) Object.assign(profile, { board: 'trial', openbot: true });
+const q = new Queue(join(dir, '.local/state/megai-captain'));
+const goal = 'Fix double(x) = x * 2 and triple(x) = x * 3 for finite JS numbers. Exactly two independent steps: step 0 owns only lib/double.mjs, step 1 owns only lib/triple.mjs. Both have after: []. Existing tests already cover these, do not edit tests. Keep named exports.';
+mkdirSync(join(dir, '.config/megai-captain'), { recursive: true, mode: 0o700 });
+const file = join(dir, '.config/megai-captain/projects.json');
+writeFileSync(file, JSON.stringify({ [project]: profile }), { mode: 0o600 });
+const ursa = (...args) => JSON.parse(execFileSync(process.execPath, [
+  join(import.meta.dirname, '../scripts/captain/ursa.mjs'), ...args
+], { input: args[0] === 'start' ? goal : '', env: { ...process.env, HOME: dir } }));
+const id = mobile ? ursa('start', project, 'arithmetic', '--brief').id : q.start(project, goal, undefined, profile);
 symlinkSync(join(import.meta.dirname, '../scripts/megai_deliver.py'), join(dir, 'megai-deliver'));
 process.env.PATH = dir + ':' + process.env.PATH;
 const io = runtime(file, board);
@@ -56,4 +70,9 @@ assert.equal(git('branch', '--list', 'task/*'), '');
 assert.equal(result.review, result.head);
 assert.deepEqual(q.pending(), []);
 await board.fence(q.load(id), ['review']);
+if (mobile) {
+  assert.equal(ursa('lookup', project, 'arithmetic').dev, result.head);
+  assert.equal(ursa('status', id).card, 'trial#1');
+  console.log('PASS Ursa CLI, alias → shared board, pinned suite and dev receipt');
+}
 console.log('PASS real default Pi on Mac + Worker, Brokan, independent review, Factory suite, one dev commit, cleanup');

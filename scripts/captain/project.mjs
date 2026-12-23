@@ -1,5 +1,5 @@
-import { existsSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
-import { basename, join } from 'node:path';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
+import { basename, dirname, join } from 'node:path';
 import { homedir } from 'node:os';
 import { randomUUID } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
@@ -22,18 +22,36 @@ export class Project {
     this.slug = 'captain-' + job.id;
     this.branch = 'task/' + this.slug;
     this.tree = join(trees, basename(this.root), this.slug);
+    this.side = join(trees, basename(this.root), 'captain-dev');
   }
   async git(args, options = {}) {
     return (await run('git', ['--no-replace-objects', ...args], { cwd: this.root, ...options })).stdout.trimEnd();
   }
   async base() {
-    const url = await this.git(['remote', 'get-url', 'origin']);
+    if (this.profile.draft) {
+      const remotes = (await this.git(['remote'])).split('\n');
+      const identity = remotes.includes('origin') ? await this.git(['remote', 'get-url', '--all', 'origin']) : this.root;
+      requireThat(this.profile.origin === digest(identity), 'draft source mismatch');
+      return this.git(['rev-parse', '--verify', 'refs/heads/main^{commit}']);
+    }
+    const url = await this.git(['remote', 'get-url', '--all', 'origin']);
     requireThat(url && url === await this.git(['remote', 'get-url', '--push', '--all', 'origin']) &&
       this.profile.origin === digest(url), 'origin mismatch');
-    requireThat(await this.git(['symbolic-ref', '--short', 'HEAD']) === 'dev', 'dev checkout required');
+    const branch = await this.git(['symbolic-ref', '--short', 'HEAD']);
+    requireThat(branch === 'dev' || (branch === 'main' && this.profile.sideDev === true), 'dev checkout required');
     await this.git(['fetch', '--no-tags', 'origin', 'refs/heads/dev:' + ref]);
     const base = await this.git(['rev-parse', ref]);
     requireThat(sha.test(base), 'invalid dev tip');
+    if (branch !== 'dev') {
+      // Share Factory's common-dir lock. Never switch, reset or update main.
+      if (!existsSync(this.side)) {
+        const dev = await this.git(['rev-parse', '--verify', '--quiet', 'refs/heads/dev'], { allow: [1] });
+        await this.git(['worktree', 'add', ...(dev ? [this.side, 'dev'] : ['--no-track', '-b', 'dev', this.side, ref])]);
+      }
+      const common = ['rev-parse', '--path-format=absolute', '--git-common-dir'];
+      requireThat(await this.git(common, { cwd: this.side }) === await this.git(common) &&
+        await this.git(['symbolic-ref', '--short', 'HEAD'], { cwd: this.side }) === 'dev', 'unexpected dev sibling');
+    }
     return base;
   }
   async current() {
@@ -79,6 +97,29 @@ export class Project {
     }
     return files;
   }
+  async draft() {
+    requireThat(this.profile.draft === true, 'not a draft');
+    const files = Object.assign({}, ...Object.values(this.job.results).map(r => r.output));
+    requireThat(Object.keys(files).length && Buffer.byteLength(JSON.stringify(files)) < 512000, 'draft too large');
+    const originals = await this.sources(Object.keys(files));
+    const tmp = mkdtempSync(join(this.dir, 'patch-'));
+    try {
+      for (const [side, values] of [['a', originals], ['b', files]]) {
+        mkdirSync(join(tmp, side), { mode: 0o700 });
+        for (const [name, content] of Object.entries(values)) {
+          if (content === null) continue;
+          const dest = join(tmp, side, name);
+          mkdirSync(dirname(dest), { recursive: true, mode: 0o700 });
+          writeFileSync(dest, content, { flag: 'wx', mode: this.entries.get(name.toLowerCase())?.mode === '100755' ? 0o700 : 0o600 });
+        }
+      }
+      const { code, stdout } = await run('git', ['diff', '--no-index', '--no-ext-diff', '--no-textconv',
+        '--no-color', '--no-renames', '--no-prefix', '--', 'a', 'b'], { cwd: tmp, allow: [1] });
+      requireThat(code === 1 && stdout, 'empty draft');
+      writeFileSync(join(tmp, 'patch'), stdout, { mode: 0o600, flush: true });
+      renameSync(join(tmp, 'patch'), join(this.dir, 'proposal.patch'));
+    } finally { rmSync(tmp, { recursive: true, force: true }); }
+  }
   async candidate() {
     const files = Object.assign({}, ...Object.values(this.job.results).map(r => r.output));
     requireThat(Object.keys(files).length && Buffer.byteLength(JSON.stringify(files)) < 512000, 'candidate too large');
@@ -95,7 +136,7 @@ export class Project {
       const tree = await this.git(['write-tree'], { env });
       const changed = await this.git(['diff', '--no-renames', '--name-only', '-z', this.job.base, tree]);
       requireThat(changed && changed.split('\0').filter(Boolean).every(p => Object.hasOwn(files, p)), 'unexpected tree change');
-      const commit = await this.git(['commit-tree', tree, '-p', this.job.base, '-m', this.job.card + ': Captain ' + this.job.id]);
+      const commit = await this.git(['commit-tree', tree, '-p', this.job.base, '-m', (this.job.card ?? this.job.project) + ': Captain ' + this.job.id]);
       requireThat(sha.test(commit), 'commit failed');
       return commit;
     } finally { rmSync(index, { force: true }); }
@@ -134,6 +175,7 @@ export class Project {
     return job.head;
   }
   async deliver(board, authorize, projectFile) {
+    requireThat(!this.profile.draft, 'draft cannot deliver');
     const j = this.job;
     requireThat(sha.test(j.head) && j.review === j.head, 'candidate lacks independent review');
     await this.current();
