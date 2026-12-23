@@ -1,6 +1,8 @@
 #!/usr/bin/python3
 """Local T3 entrypoint. No cross-host RPC, automatic replay or working tree uploads."""
 import argparse
+import hashlib
+import errno
 import json
 import os
 from pathlib import Path
@@ -56,6 +58,44 @@ def status():
     if not isinstance(rows, list):
         raise SystemExit("T3 project response invalid")
     print(HOST, "T3 Factory: ready (local); OpenBot sign-in not tested")
+
+
+def audit():
+    """Local OpenBot counters only: no chat, T3 request or model invocation."""
+    import sqlite3
+    from contextlib import closing
+
+    root = HOME / ("Library/Application Support" if MAC else ".config")
+    db = root / "OpenBot/openbot.db"
+    try:
+        with closing(sqlite3.connect(db.as_uri() + "?mode=ro", uri=True, timeout=2)) as conn:
+            conn.execute("PRAGMA trusted_schema=OFF")
+            conn.execute("BEGIN")
+            agents = conn.execute("SELECT agent_id FROM projection_agents "
+                                  "WHERE json_extract(agent_json, '$.name')='Ursa' LIMIT 2").fetchall()
+            if len(agents) != 1:
+                raise SystemExit("No unique local Ursa; usage not reported")
+            active = conn.execute("SELECT (SELECT count(*) FROM projection_agent_routines WHERE active=1)"
+                                  " + (SELECT count(*) FROM projection_channel_routines WHERE active=1)").fetchone()[0]
+            rows = conn.execute("""
+                SELECT julianday(occurred_at) >= julianday('now','-7 days') AS recent,
+                       count(*), count(DISTINCT turn_id),
+                       sum(json_extract(tokens_json,'$.uncachedInput')),
+                       sum(json_extract(tokens_json,'$.cachedInput')),
+                       sum(json_extract(tokens_json,'$.cacheCreation')),
+                       sum(json_extract(tokens_json,'$.output'))
+                FROM agent_usage_records WHERE agent_id=?
+                  AND julianday(occurred_at) BETWEEN julianday('now','-14 days') AND julianday('now')
+                GROUP BY recent
+            """, agents[0]).fetchall()
+    except sqlite3.Error:
+        raise SystemExit("OpenBot usage unavailable; check local database or schema")
+    report = dict(host=HOST, activeOpenBotRoutines=active, ursaLast7d=None, ursaPrior7d=None)
+    for recent, records, turns, uncached, cached, created, output in rows:
+        report['ursaLast7d' if recent else 'ursaPrior7d'] = dict(
+            records=records, turns=turns, uncachedInput=uncached, cachedInput=cached,
+            cacheCreation=created, output=output)
+    print(json.dumps(report))
 
 
 def check():
@@ -135,11 +175,193 @@ def checkpoint(args):
     print("Recovered", branch, sha, dest)
 
 
+MODEL = "openai-codex/gpt-6.3-astra"
+REQUESTS = HOME / ".local/state/factory/requests"
+
+
+def factory_id(cli):
+    # Project IDs differ per host, so ask T3 which project is registered at ~/Factory.
+    rows = json.loads(run(cli, "thread", "list", "--project", PROJECT, "--json"))
+    ids = {r.get("projectId") for r in rows}
+    if len(ids) != 1:
+        raise SystemExit("Factory project not identified; inspect T3")
+    return ids.pop()
+
+
+def recover(cli, marker, launched=None):
+    # The title nonce is written before starting T3. Never guess from a slug.
+    nonce = marker / "nonce"
+    binding = marker / "binding"
+    title = "Factory / " + marker.name
+    if nonce.is_file():
+        title += " / " + nonce.read_text()
+    saved = json.loads(binding.read_text()) if binding.exists() else {}
+    if saved or launched:
+        tid = (saved or launched)["threadId"]
+    elif not nonce.is_file():
+        # Only pre-upgrade requests can have a previously verified thread file.
+        if not (marker / "thread").is_file():
+            raise SystemExit("Legacy request with no verified thread; inspect Factory")
+        tid = (marker / "thread").read_text()
+    else:
+        rows = json.loads(run(cli, "thread", "list", "--project", PROJECT, "--json"))
+        ids = [r["threadId"] for r in rows if r.get("title") == title]
+        if len(ids) != 1:
+            raise SystemExit("No unique Factory run; inspect T3, never resubmit automatically")
+        tid = ids[0]
+    if not isinstance(tid, str) or not re.fullmatch(r"[a-zA-Z0-9][a-zA-Z0-9_:-]{0,190}", tid):
+        raise SystemExit("Invalid Factory thread")
+    project = factory_id(cli)
+    for limit in ("50", "500"):
+        data = json.loads(run(cli, "thread", "show", tid, "--messages", limit, "--json"))
+        meta = data["thread"]
+        rid = meta["latestRunId"]
+        if (meta["threadId"] != tid or meta["title"] != title
+                or meta["providerInstanceId"] != "pi" or meta["model"] != MODEL
+                or meta["projectId"] != project or meta["runCount"] != 1
+                or not isinstance(rid, str) or not rid
+                or (saved and saved["runId"] != rid)
+                or (launched and (launched["runId"] != rid or launched["threadId"] != tid))):
+            raise SystemExit("Unexpected Factory run, project or model; inspect T3")
+        messages = [m for m in data["messages"] if m["runId"] == rid]
+        prompts = [m["text"] for m in messages if m["role"] == "user"]
+        if prompts or len(data["messages"]) < int(limit):
+            break
+    if len(prompts) != 1 or digest(prompts[0]) != (marker / "digest").read_text():
+        raise SystemExit("No matching user turn; inspect the original run in Factory")
+    if not saved:
+        record = dict(threadId=tid, runId=rid)
+        with tempfile.NamedTemporaryFile(dir=marker, delete=False, mode="w") as temp:
+            json.dump(record, temp)
+        try:
+            os.link(temp.name, binding)
+        except FileExistsError:
+            if json.loads(binding.read_text()) != record:
+                raise SystemExit("Conflicting Factory binding")
+        finally:
+            os.unlink(temp.name)
+    return meta, messages, data.get("error")
+
+
+def result(cli, marker, launched=None, *, status_only=False):
+    meta, messages, error = recover(cli, marker, launched)
+    rid = meta["latestRunId"]
+    state = meta["status"]
+    count, active = meta["pendingRequestCount"], meta["activeRunId"]
+    tasks = meta.get("pendingBackgroundTasks", [])
+    questions = meta.get("pendingQuestionRequestIds", [])
+    blocked = meta.get("blockedOnThreadWait", False)
+    waiting = meta.get("waitingForInput", False)
+    # T3 threadDetail omits empty task arrays. Its settlement pair identifies
+    # that shape; settled is an organizational override, not run completion.
+    if "pendingBackgroundTasks" not in meta or "settled" in meta or "settledAt" in meta:
+        settled, at = meta["settled"], meta["settledAt"]
+        if (type(settled) is not bool or (at is not None and
+                (not settled or not isinstance(at, str) or not at.strip()))):
+            raise SystemExit("Invalid T3 settlement metadata")
+    if (type(count) is not int or count < 0
+            or (active is not None and (not isinstance(active, str) or not active.strip()))
+            or not isinstance(tasks, list) or not isinstance(questions, list)
+            or type(blocked) is not bool or type(waiting) is not bool
+            or not isinstance(state, str) or not isinstance(meta["link"], str) or not meta["link"].strip()
+            or (state == "completed" and error is not None)):
+        raise SystemExit("Invalid T3 result metadata")
+    if state == "completed" and (count or active or tasks or questions or blocked or waiting):
+        state = "pending"
+    replies = [m["text"] for m in messages if m["role"] == "assistant" and m["text"].strip()]
+    report = dict(host=HOST, request=marker.name, link=meta["link"], status=state)
+    ready = state == "completed" and bool(replies)
+    if status_only:
+        report["replyAvailable"] = ready
+    else:
+        report.update(model=MODEL, run=rid)
+        if ready:
+            report["reply"] = replies[-1]
+    print(json.dumps(report, ensure_ascii=False))
+    if not ready:
+        raise SystemExit(2 if state in ("pending", "waiting", "queued", "running", "starting", "preparing") else 1)
+
+
+def digest(text):
+    return hashlib.sha256(text.strip().encode()).hexdigest()
+
+
+def dispatch(args):
+    name = args.request_id
+    if not re.fullmatch("[a-z0-9][a-z0-9_-]{0,79}", name):
+        raise SystemExit("Expected stable request slug")
+    marker = REQUESTS / name
+    if args.command == "result":
+        if not (marker / "digest").is_file():
+            raise SystemExit("Unknown or legacy request; inspect Factory without resubmitting")
+        return result(local_t3(), marker, status_only=args.status_only)
+    limit = 2048 if args.command == "run" and args.brief else 120000
+    raw = sys.stdin.buffer.read(limit + 1)
+    if len(raw) > limit or b"\0" in raw or not raw.decode().strip():
+        raise SystemExit(f"Expected one nonempty task on stdin (max {limit} bytes); nothing submitted")
+    brief = raw.decode().strip()
+    cli = local_t3()
+    marker.parent.mkdir(parents=True, exist_ok=True)
+    try:
+        marker.mkdir()
+    except FileExistsError:
+        if not (marker / "digest").is_file() or (marker / "digest").read_text() != digest(brief):
+            raise SystemExit("ID conflict: different or incomplete request; do not retrieve or resend")
+        raise SystemExit("Request already claimed; use factory result " + name)
+    wait = args.command == "run"
+    nonce = os.urandom(12).hex()
+    try:
+        (marker / "nonce").write_text(nonce)
+        (marker / "digest").write_text(digest(brief))
+        cmd = [cli, "thread", "start", PROJECT, "-", "--title", "Factory / " + name + " / " + nonce,
+               "--provider", "pi", "--model", MODEL, "--option", "thinking=medium", "--json"]
+        if wait:
+            cmd.append("--wait")
+        job = sp.run(cmd, input=raw, timeout=105 if wait else 45,
+                     stdout=sp.PIPE, stderr=sp.PIPE if wait else None)
+    except OSError as error:
+        if error.errno not in (errno.ENOENT, errno.EACCES, errno.ENOTDIR, errno.ENOEXEC):
+            raise
+        for item in ("digest", "nonce"):
+            (marker / item).unlink(missing_ok=True)
+        marker.rmdir()
+        raise
+    except sp.TimeoutExpired:
+        raise SystemExit("T3 wait timed out. Do not resend; use factory result " + name)
+    if job.returncode:
+        if wait and job.returncode == 2:
+            print("T3 needs input; check Factory / " + name + " in T3", file=sys.stderr)
+            raise SystemExit(2)
+        job.check_returncode()
+    if not wait:
+        if job.stdout.strip():
+            answer = json.loads(job.stdout)
+            # A queued launch may not yet expose its first message in show.
+            if answer.get("threadId") and answer.get("runId"):
+                try:
+                    recover(cli, marker, answer)
+                except (SystemExit, OSError, sp.SubprocessError, ValueError, KeyError, TypeError):
+                    print("Launch accepted; binding pending. Inspect Factory before reuse.", file=sys.stderr)
+        sys.stdout.buffer.write(job.stdout)
+        return
+    answer = json.loads(job.stdout)
+    if answer.get("status") != "completed" or answer.get("error"):
+        raise SystemExit("Unconfirmed T3 completion; inspect Factory / " + name)
+    result(cli, marker, answer)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     sub = parser.add_subparsers(dest="command", required=True)
     sub.add_parser("list")
-    sub.add_parser("start").add_argument("request_id")
+    for name in ("start", "run", "result"):
+        child = sub.add_parser(name)
+        child.add_argument("request_id")
+        if name == "run":
+            child.add_argument("--brief", action="store_true", help="reject handoffs over 2048 UTF-8 bytes")
+        elif name == "result":
+            child.add_argument("--status-only", action="store_true", help="verify but omit the reply")
+    sub.add_parser("audit", help="local OpenBot active routines and Ursa token totals, two 7-day windows")
     for name in ("status", "check"):
         sub.add_parser(name)
     for name in ("save", "show", "resume"):
@@ -150,43 +372,15 @@ def main():
     args = parser.parse_args()
     if args.command == "status":
         status()
+    elif args.command == "audit":
+        audit()
     elif args.command == "check":
         check()
     elif args.command == "list":
         sp.run([local_t3(), "thread", "list", "--project", PROJECT, "--json"],
                timeout=15, check=True)
-    elif args.command == "start":
-        # Only on an explicit request. The brief stays out of process arguments.
-        brief = sys.stdin.buffer.read(120001)
-        if not brief.strip() or len(brief) > 120000 or b"\0" in brief:
-            raise SystemExit("Expected one nonempty task on stdin (max 120000 bytes)")
-        brief.decode("utf-8")
-        rid = args.request_id
-        if not re.fullmatch("[a-z0-9][a-z0-9_-]{0,79}", rid):
-            raise SystemExit("Expected stable request slug")
-        cli = local_t3()
-        marker = HOME / ".local/state/factory/requests" / rid
-        marker.parent.mkdir(parents=True, exist_ok=True)
-        try:
-            marker.mkdir()
-        except FileExistsError:
-            raise SystemExit("Request already claimed; inspect Factory threads before continuing")
-        # Only a failed spawn proves T3 did not receive the brief.
-        try:
-            job = sp.Popen([cli, "thread", "start", PROJECT, "-", "--title", "Factory / " + rid,
-                            "--provider", "pi", "--model", "openai-codex/gpt-6.3-astra",
-                            "--option", "thinking=medium", "--json"], stdin=sp.PIPE)
-        except OSError:
-            marker.rmdir()
-            raise
-        with job:
-            try:
-                job.communicate(brief, timeout=45)
-            except sp.TimeoutExpired:
-                job.kill()
-                raise
-            if job.returncode:
-                raise sp.CalledProcessError(job.returncode, job.args)
+    elif args.command in ("start", "run", "result"):
+        dispatch(args)
     else:
         checkpoint(args)
 
@@ -194,5 +388,5 @@ def main():
 if __name__ == "__main__":
     try:
         main()
-    except (OSError, ValueError, sp.SubprocessError) as err:
+    except (OSError, ValueError, KeyError, TypeError, AttributeError, sp.SubprocessError) as err:
         sys.exit(f"{HOST}: {type(err).__name__}; inspect local T3 / Git state before retrying")

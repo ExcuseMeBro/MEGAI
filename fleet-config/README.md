@@ -20,7 +20,9 @@ existing files. Never replace an OpenBot database, credentials or permission set
   `~/PROJECTS/MEGAI` (Mac) or `~/Projects/MEGAI` (Linux). Node paths are Homebrew
   on Apple Silicon and the mise shim on Linux.
 - For a requested portable task, inspect `factory list` before sending the brief on
-  stdin to `factory start <request-id>`. Claims are local, not distributed locks.
+  stdin to `factory run <request-id> --brief` (waits, 2 KiB brief) or `factory start
+  <request-id>`; read the outcome with `factory result <request-id> [--status-only]`.
+  `factory audit` prints local Ursa usage counters only. Claims are local, not distributed locks.
   Only a failed spawn releases a claim. Never replay a possibly accepted request. Only a reviewed, clean Git commit can
   move between hosts. Use the standard origin fetch mapping; custom destinations
   can prevent saves. See [checkpoint rules](Factory/AGENTS.md) for save/show/resume.
@@ -59,6 +61,7 @@ personal profile descriptions, local identifiers, routines and grants are exclud
   OpenBot task with a one-time request ID. Never run concurrent checks for the same workspace. No consent
   changes, direct fallback or automatic retry.
 
-Offline checks from the repo root: `python3 -B fleet-config/tests/config.py`,
+Offline checks from the repo root: `python3 -B fleet-config/tests/factory.py`,
+`python3 -B fleet-config/tests/config.py`,
 `bash fleet-config/tests/checkpoint.sh` and `bash fleet-config/tests/worker.sh` (full
 clone on Mac). None sends a task to a live agent.
