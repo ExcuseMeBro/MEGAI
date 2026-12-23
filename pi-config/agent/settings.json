@@ -62,5 +62,39 @@
     "openai-codex/gpt-6.2-sol",
     "openai-codex/gpt-6.1-terra",
     "openai-codex/gpt-6.3-astra"
-  ]
+  ],
+  "compaction": {
+    "modelOverrides": {
+      "anthropic/claude-opus-5-5": {
+        "reserveTokens": 780000
+      },
+      "anthropic/claude-opus-5-6": {
+        "reserveTokens": 780000
+      },
+      "anthropic/claude-sonnet-5-5": {
+        "reserveTokens": 780000
+      },
+      "anthropic/claude-sonnet-5-6": {
+        "reserveTokens": 780000
+      },
+      "opencode-go/deepseek-v4.1-flash": {
+        "reserveTokens": 780000
+      },
+      "openkodo/deepseek-v4.1-flash-1017": {
+        "reserveTokens": 780000
+      },
+      "openai-codex/gpt-6.1-sol": {
+        "reserveTokens": 280000
+      },
+      "openai-codex/gpt-6.1-terra": {
+        "reserveTokens": 280000
+      },
+      "openai-codex/gpt-6.2-sol": {
+        "reserveTokens": 280000
+      },
+      "openai-codex/gpt-6.3-astra": {
+        "reserveTokens": 52000
+      }
+    }
+  }
 }
