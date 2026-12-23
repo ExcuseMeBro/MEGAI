@@ -517,16 +517,25 @@ test('a worktree outside ~/.t3 is blocked, with the place to use', () => {
     'P=$HOME/PROJECTS; git worktree add "$P/x" origin/dev',
     'git worktree move ~/.t3/worktrees/app/x ~/PROJECTS/x',
     "bash -c 'git worktree add ../x'",
+    'P=$HOME/PROJECTS; git worktree add "${P}/x" HEAD',
+    'git worktree add "${HOME}/PROJECTS/x"',
+    "printf '' | git worktree add --detach ../x HEAD",
+    'out=$(git worktree add --detach ../x HEAD)',
+    'git --no-pager worktree add ../x HEAD',
+    'git --git-dir .git worktree add ../x HEAD',
+    'git -C ~/PROJECTS/app worktree add ../x HEAD',
   ]) assert.deepEqual(classify(bash(command)), blocked, command);
   for (const command of [
     'git coworktree add -b task/x ~/.t3/worktrees/app/x origin/dev',
     'git worktree add "${HOME}/.t3/worktrees/app/x" origin/dev',
     'W=~/.t3/worktrees/app/x; git worktree add -b task/x "$W" origin/dev',
     'git worktree add /tmp/review HEAD',
+    'git -C /tmp/repo worktree add --detach ../review HEAD',
     'git worktree add "$SOMEWHERE/x"',
     'git worktree move ~/PROJECTS/x ~/.t3/worktrees/app/x',
     'git worktree remove ../x',
     'git worktree list',
     'rg "git worktree add ../x" docs',
-  ]) assert.notEqual(classify(bash(command)).category, 'worktree-location', command);
+  ]) assert.equal(classify(bash(command)).risk, 'normal', command);
+  assert.match(blockReason('worktree-location'), /~\/\.t3\/worktrees/);
 });

@@ -220,27 +220,36 @@ function heavyLock(masked, unmask) {
 // (the cwd is unknown here); a path built from a variable this command does not set passes.
 const WORKTREE_HOMES = [join(homedir(), '.t3'), '/tmp', '/private/tmp', tmpdir(), '/var/folders', '/private/var/folders'];
 const expand = (word, vars) => bare(word)
-  .replace(/\$(\w+)/g, (all, name) => vars.get(name) ?? (name === 'HOME' ? homedir() : name === 'TMPDIR' ? tmpdir() : all))
+  .replace(/\$\{?(\w+)\}?/g, (all, name) => vars.get(name) ?? (name === 'HOME' ? homedir() : name === 'TMPDIR' ? tmpdir() : all))
   .replace(/^~(?=\/|$)/, homedir());
-function strayTarget(word, vars) {
-  const path = expand(word, vars);
+function strayTarget(word, vars, dir) {
+  let path = expand(word, vars);
+  // `git -C <absolute dir>` names the directory a relative path starts from.
+  if (isAbsolute(dir) && !isAbsolute(path) && !/^[$\x60]/.test(path)) path = join(dir, path);
   if (/[$\x60]/.test(path)) return false;
   return !isAbsolute(path) || !WORKTREE_HOMES.some(home => normalize(path).startsWith(join(home, '/')));
 }
 function strayWorktree(masked, unmask) {
   const vars = new Map();
-  for (const part of segments(masked.replace(/\$\{(\w+)\}/g, '$$$1'))) {
+  // `out=$(git …)`: segments() would strip the assignment together with the `git` word.
+  for (const part of segments(masked.replace(/\$\{(\w+)\}/g, '$$$1').replace(/\b[A-Za-z_]\w*=(?:\$\(|\x60)/g, ';'))) {
     const assigned = /^(?:export\s+)?([A-Za-z_]\w*)=(\S*)$/.exec(part);
-    if (assigned) { vars.set(assigned[1], expand(unmask(assigned[2]), vars)); continue; }
-    const found = stageCommand(part.split(/\|&?/)[0], unmask);
-    if (found?.cmd !== 'git') continue;
-    let args = found.args;
-    while (/^-[Cc]$/.test(args[0] ?? '')) args = args.slice(2);
-    const [group, action] = args;
-    if (!/^(?:co)?worktree$/.test(group ?? '') || (action !== 'add' && action !== 'move')) continue;
-    const paths = plainWords(args.slice(2), /^(?:-[bB]|--reason)$/);
-    const target = paths[action === 'add' ? 0 : 1];
-    if (target && strayTarget(target, vars)) return true;
+    if (assigned) { const value = expand(unmask(assigned[2]), vars); if (value.length < 4096) vars.set(assigned[1], value); continue; }
+    // Every pipeline stage and command substitution runs git, not only the first.
+    for (const stage of part.split(/\|&?|\$\(|\x60/)) {
+      const found = stageCommand(stage, unmask);
+      if (found?.cmd !== 'git') continue;
+      let args = found.args; let dir = '';
+      while (args[0]?.startsWith('-')) {
+        if (args[0] === '-C') dir = expand(args[1] ?? '', vars);
+        args = args.slice(/^(?:-[Cc]|--git-dir|--work-tree|--namespace|--config-env)$/.test(args[0]) ? 2 : 1);
+      }
+      const [group, action] = args;
+      if (!/^(?:co)?worktree$/.test(group ?? '') || (action !== 'add' && action !== 'move')) continue;
+      const paths = plainWords(args.slice(2), /^(?:-[bB]|--reason)$/);
+      const target = paths[action === 'add' ? 0 : 1];
+      if (target && strayTarget(target.replace(/\)+$/, ''), vars, dir)) return true;
+    }
   }
   return false;
 }
