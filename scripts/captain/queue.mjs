@@ -1,0 +1,116 @@
+// One launchd consumer. Clients can only enqueue and request checkpoint controls.
+// Complete immutable requests precede tickets. A crash leaves the ticket for recovery.
+import { existsSync, linkSync, mkdirSync, readFileSync, readdirSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { createHash, randomUUID } from 'node:crypto';
+
+export const digest = value => createHash('sha256').update(value).digest('hex');
+export const read = path => JSON.parse(readFileSync(path, 'utf8'));
+export function requireThat(ok, reason) { if (!ok) throw new Error(reason); }
+export function limited(value, n) {
+  return typeof value === 'string' && value.trim() && value.length <= n && !/[\x00-\x08\x0b-\x1f\x7f]/.test(value);
+}
+export function privateDir(path) {
+  mkdirSync(path, { recursive: true, mode: 0o700 });
+  const s = statSync(path);
+  requireThat(s.uid === process.getuid() && !(s.mode & 0o077), 'need a private directory');
+  return path;
+}
+export function atomic(path, value, once = false) {
+  const temp = path + '.' + randomUUID();
+  try {
+    writeFileSync(temp, JSON.stringify(value), { mode: 0o600, flag: 'wx', flush: true });
+    if (once) linkSync(temp, path);
+    else renameSync(temp, path);
+    return true;
+  } catch (e) {
+    if (once && e.code === 'EEXIST') return false;
+    throw e;
+  } finally { rmSync(temp, { force: true }); }
+}
+const valid = id => typeof id === 'string' && /^[0-9a-f]{24}$/.test(id);
+export const terminal = status => ['delivered', 'cancelled'].includes(status);
+
+export class Queue {
+  constructor(root) {
+    this.root = privateDir(root);
+    this.jobs = privateDir(join(root, 'jobs'));
+    this.wake = privateDir(join(root, 'wake'));
+    this.tickets = [];
+  }
+  dir(id) {
+    requireThat(valid(id), 'expected a 24-character goal ID');
+    return join(this.jobs, id);
+  }
+  load(id) { return read(join(this.dir(id), 'state')); }
+  save(job) {
+    job.updated = Math.max(Date.now(), job.updated + 1);
+    atomic(join(this.dir(job.id), 'state'), job);
+  }
+  start(project, goal, key, profile) {
+    requireThat(typeof project === 'string' && /^[a-z0-9][a-z0-9-]{0,63}$/.test(project), 'invalid project');
+    requireThat(limited(goal, 3000) && (!key || /^[a-zA-Z0-9._:-]{1,96}$/.test(key)), 'invalid goal/key');
+    goal = goal.trim();
+    const id = digest(JSON.stringify([project, key || null, key ? null : goal])).slice(0, 24);
+    const path = join(privateDir(this.dir(id)), 'state');
+    const created = Date.now();
+    atomic(path, { id, project, goal, created, updated: created, policy: profile && digest(JSON.stringify(profile)),
+      phase: 'plan', status: 'queued', results: {} }, true);
+    const job = this.load(id);
+    requireThat(job.goal === goal && job.project === project, 'key already used for a different goal');
+    if (job.status === 'queued') this.signal(id);
+    return id;
+  }
+  signal(id) {
+    // Never coalesce a new resume with a ticket being acknowledged by another process.
+    writeFileSync(join(this.wake, id + '.' + randomUUID()), '', { flag: 'wx', mode: 0o600 });
+  }
+  pending() {
+    this.tickets = readdirSync(this.wake).filter(n => valid(n.split('.')[0]));
+    return [...new Set(this.tickets.map(n => n.split('.')[0]))]
+      .sort((a, b) => this.load(a).created - this.load(b).created);
+  }
+  sleep(id) {
+    for (const file of this.tickets) if (file.startsWith(id + '.')) rmSync(join(this.wake, file), { force: true });
+  }
+  hold(id) {
+    const f = join(this.dir(id), 'control');
+    try { return read(f); } catch (e) { if (e.code !== 'ENOENT') throw e; }
+  }
+  seal(id) {
+    // Atomic race: either the operator's control wins or Factory owns this delivery, never both.
+    requireThat(atomic(join(this.dir(id), 'control'), 'delivery', true), 'delivery fenced by ' + this.hold(id));
+  }
+  resuming(job) {
+    const path = join(this.dir(job.id), 'resume');
+    return existsSync(path) && read(path) === job.updated;
+  }
+  control(id, action) {
+    const job = this.load(id), path = join(this.dir(id), 'control');
+    requireThat(!terminal(job.status), 'goal already closed');
+    if (action === 'resume') {
+      requireThat(['paused', 'blocked'].includes(job.status), 'not paused or blocked');
+      if (this.hold(id) === 'pause') rmSync(path);
+      atomic(join(this.dir(id), 'resume'), job.updated);
+    } else {
+      requireThat(['pause', 'cancel'].includes(action), 'unknown control');
+      if (!atomic(path, action, true)) {
+        const held = this.hold(id);
+        requireThat(held !== 'delivery', 'delivery already sealed');
+        if (held === 'pause' && action === 'cancel') atomic(path, 'cancel');
+      }
+    }
+    this.signal(id);
+  }
+  status(id) {
+    const { project, goal, status, phase, reason, card, base, head, plan, results, hosts, updated, review, resources, boardNotice } = this.load(id);
+    const tasks = plan?.map(({ name, after, files }, index) => ({ name, after, files,
+      host: results[index]?.host ?? hosts?.[index], complete: !!results[index] }));
+    return { id, project, goal, card, status, phase, reason, tasks, base, head, review, resources, boardNotice,
+      control: terminal(status) ? undefined : this.hold(id), updated: new Date(updated).toISOString() };
+  }
+  list() {
+    return readdirSync(this.jobs).filter(id => valid(id) && existsSync(join(this.dir(id), 'state')))
+      .map(id => this.status(id)).sort((a, b) => b.updated.localeCompare(a.updated)).slice(0, 25);
+  }
+}

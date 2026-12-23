@@ -1,0 +1,52 @@
+#!/usr/bin/env node
+import { homedir } from 'node:os';
+import { isAbsolute, join } from 'node:path';
+import { lstatSync } from 'node:fs';
+import { Queue, privateDir, read, requireThat } from './queue.mjs';
+
+process.umask(0o077);
+const config = join(homedir(), '.config/megai-captain');
+const state = join(homedir(), '.local/state/megai-captain');
+const usage = 'megai-captain start PROJECT "GOAL" [KEY] | list | status|pause|resume|cancel ID';
+
+function profiles() {
+  const file = join(privateDir(config), 'projects.json');
+  const st = lstatSync(file);
+  requireThat(st.isFile() && st.uid === process.getuid() && !(st.mode & 0o077), 'need private projects.json');
+  const projects = read(file);
+  for (const [slug, p] of Object.entries(projects)) {
+    requireThat(/^[a-z0-9][a-z0-9-]{0,63}$/.test(slug) && isAbsolute(p.root) &&
+      /^[a-f0-9]{64}$/.test(p.origin) && Array.isArray(p.scope) && p.scope.length &&
+      p.scope.every(s => typeof s === 'string' && s.length && !s.startsWith('/')) &&
+      Array.isArray(p.verify) && p.verify.length && p.verify.every(s => typeof s === 'string' && s) &&
+      typeof p.worker === 'boolean', 'invalid project profile');
+  }
+  return projects;
+}
+
+async function main([action, target, goal, key, ...extra]) {
+  if (action === '--help') return usage;
+  const q = new Queue(state);
+  if (action === 'list' && !target) return q.list();
+  if (action === 'start' && !extra.length) {
+    const config = profiles();
+    requireThat(Object.hasOwn(config, target), 'not an enrolled project');
+    return q.status(q.start(target, goal, key, config[target]));
+  }
+  if (['status', 'pause', 'resume', 'cancel'].includes(action) && !goal) {
+    if (action !== 'status') q.control(target, action);
+    return q.status(target);
+  }
+  throw new Error(usage);
+}
+
+if (import.meta.main) try {
+  const result = await main(process.argv.slice(2));
+  if (result !== undefined) console.log(JSON.stringify(result));
+} catch (e) {
+  console.error(e.code === 'ENOENT' ? 'Missing goal or installation' :
+    e instanceof SyntaxError || e.code || e.status ? 'Captain configuration or I/O error' : e.message);
+  process.exitCode = 1;
+}
+
+export { profiles, state };

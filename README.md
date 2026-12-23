@@ -10,6 +10,7 @@ deliver code, share the machine and track work live here too.
 | 🔄 [Agent sync](docs/agent-sync.md) | how Claude Code and Codex get the same setup |
 | 🧱 [Task resources](docs/task-resources.md) | heavy-job slots, containers, disk and memory |
 | 👥 [Team](docs/team.md) | the read-only planner over the Brokan board |
+| [Captain](docs/captain-service.md) | opt-in Mac queue: one Pi goal from T3 through verified dev |
 
 ## ⚡ Quick start
 
