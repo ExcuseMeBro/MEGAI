@@ -1,16 +1,16 @@
 #!/usr/bin/env node
 import { homedir } from 'node:os';
-import { isAbsolute, join } from 'node:path';
+import { dirname, isAbsolute, join } from 'node:path';
 import { lstatSync } from 'node:fs';
 import { Queue, privateDir, read, requireThat } from './queue.mjs';
 
 process.umask(0o077);
-const config = join(homedir(), '.config/megai-captain');
+export const projectFile = join(homedir(), '.config/megai-captain/projects.json');
 const state = join(homedir(), '.local/state/megai-captain');
 const usage = 'megai-captain start PROJECT "GOAL" [KEY] | list | status|pause|resume|cancel ID';
 
-function profiles() {
-  const file = join(privateDir(config), 'projects.json');
+function profiles(file = projectFile) {
+  privateDir(dirname(file));
   const st = lstatSync(file);
   requireThat(st.isFile() && st.uid === process.getuid() && !(st.mode & 0o077), 'need private projects.json');
   const projects = read(file);
@@ -26,14 +26,23 @@ function profiles() {
 
 async function main([action, target, goal, key, ...extra]) {
   if (action === '--help') return usage;
+  if (action === 'request' && target && goal === undefined) {
+    const match = /^(?:start\s+([a-z0-9-]+)\s+([\s\S]+)|(status|pause|cancel|resume)\s+([a-f0-9]{24})|list)$/.exec(decodeURIComponent(target).trim());
+    requireThat(match, usage);
+    return main(match[1] ? ['start', match[1], match[2]] : [match[3] ?? 'list', match[4]]);
+  }
+  if (action === 'start' || action === 'resume') {
+    requireThat(process.env.MEGAI_FACTORY_PREP_WORKER !== '1' && !(Number(process.env.MEGAI_DIFF_LIMIT) > 0),
+      'Captain cannot inherit an active session gate');
+  }
   const q = new Queue(state);
-  if (action === 'list' && !target) return q.list();
+  if (action === 'list' && target === undefined) return q.list();
   if (action === 'start' && !extra.length) {
     const config = profiles();
     requireThat(Object.hasOwn(config, target), 'not an enrolled project');
     return q.status(q.start(target, goal, key, config[target]));
   }
-  if (['status', 'pause', 'resume', 'cancel'].includes(action) && !goal) {
+  if (['status', 'pause', 'resume', 'cancel'].includes(action) && goal === undefined) {
     if (action !== 'status') q.control(target, action);
     return q.status(target);
   }

@@ -140,7 +140,7 @@ def is_ancestor(cwd, ancestor, descendant):
     return git(cwd, "merge-base", "--is-ancestor", ancestor, descendant, check=False).returncode == 0
 
 
-def push_guard(checkout, base, sha, factory):
+def push_guard(checkout, base, sha, factory, origin):
     """Add a one-push hook alongside existing hooks; never replace or skip them."""
     module = "extensions/megai-test-guard/guard.mjs"
     guard = Path(__file__).resolve().parents[1] / "pi-config/agent" / module
@@ -152,7 +152,12 @@ def push_guard(checkout, base, sha, factory):
     # deletion or an intervening fast-forward without authorising a force push.
     check = """
 import { readFileSync } from 'node:fs';
-const [module, base, head] = process.argv.slice(1);
+import { createHash } from 'node:crypto';
+const [module, base, head, origin, , url] = process.argv.slice(1);
+if (origin && (!url || createHash('sha256').update(url).digest('hex') !== origin)) {
+  console.error('delivery destination changed; requeue');
+  process.exit(1);
+}
 const lines = readFileSync(0, 'utf8').trim().split('\\n');
 const [, src, ref, old] = lines[0].split(' ');
 if (lines.length !== 1 || src !== head || ref !== 'refs/heads/dev' || old !== base) {
@@ -161,7 +166,7 @@ if (lines.length !== 1 || src !== head || ref !== 'refs/heads/dev' || old !== ba
 }
 (await import(module)).checkDelivery(base, head);
 """
-    command = shlex.join(["node", "--input-type=module", "-e", check, guard.as_uri(), base, sha])
+    command = shlex.join(["node", "--input-type=module", "-e", check, guard.as_uri(), base, sha, origin or ""])
     flags = ["-c", "hook.megai-pin.event=pre-push", "-c", f"hook.megai-pin.command={command}"]
     if "megai-pin" not in out(checkout, *flags, "hook", "list", "pre-push", check=False).splitlines():
         raise Stop(2, "need Git with configured pre-push hook support for guarded delivery")
@@ -223,7 +228,7 @@ def verify_candidate(checkout, task, sha, command, lock_fd):
     log(f"Factory check passed: {sha}")
 
 
-def deliver_dev(task, task_checkout, dev_checkout, remote, reviewed, verify, lock_fd):
+def deliver_dev(task, task_checkout, dev_checkout, remote, reviewed, verify, lock_fd, origin):
     """Push a pinned SHA. Only ordinary deliveries may rebase or retry."""
     for attempt in (1, 2):
         upstream = f"refs/remotes/{remote}/dev"
@@ -255,13 +260,15 @@ def deliver_dev(task, task_checkout, dev_checkout, remote, reviewed, verify, loc
             if reviewed is not None:
                 raise Stop(2, f"save conflicting changes in {dev_checkout} on a wip/ branch, then requeue Factory")
             raise Stop(2, wip_fallback(dev_checkout, task, remote, sha, blocked))
-        flags = push_guard(dev_checkout, base, sha, reviewed is not None)
+        if origin and len(out(dev_checkout, "remote", "get-url", "--push", "--all", remote).splitlines()) != 1:
+            raise Stop(2, "delivery destination changed; require a single push URL")
+        flags = push_guard(dev_checkout, base, sha, reviewed is not None, origin)
         pushed = git(dev_checkout, *flags, "push", "--no-follow-tags", remote, f"{sha}:refs/heads/dev",
                      network=True, check=False)
         if pushed.returncode == 0:
             if out(dev_checkout, "symbolic-ref", "-q", "HEAD", check=False) != "refs/heads/dev":
                 raise Stop(5, f"pushed {sha} to {remote}/dev; checkout switched, reconcile dev and clean up")
-            git(dev_checkout, "merge", "--ff-only", "--quiet", sha)
+            git(dev_checkout, "merge", "--ff-only", "--no-overwrite-ignore", "--quiet", sha)
             return sha
         git(dev_checkout, "fetch", remote, network=True)
         if reviewed is not None and "delivery base changed; requeue" in pushed.stderr:
@@ -366,7 +373,8 @@ def deliver_locked(args, lock_fd):
         git(dev_checkout, "worktree", "add", "--quiet", str(task_checkout), args.task)
 
     pre_tip = sha_of(dev_checkout, f"refs/heads/{args.task}")
-    sha = deliver_dev(args.task, task_checkout, dev_checkout, args.remote, args.factory, args.verify, lock_fd)
+    sha = deliver_dev(args.task, task_checkout, dev_checkout, args.remote, args.factory, args.verify, lock_fd,
+                      args.factory_origin)
     log(f"pushed {sha} to {args.remote}/dev")
     targets = ["dev"]
     if args.main:
@@ -402,8 +410,12 @@ def main(argv=None):
     parser.add_argument("--keep", action="store_true", help="keep the task worktree and branches")
     parser.add_argument("task", help="task branch, e.g. task/<slug>")
     parser.add_argument("--factory", metavar="REVIEWED_SHA", help="require exact reviewed task tip on current dev")
+    parser.add_argument("--factory-origin", metavar="SHA256", help="pin the authorized Factory push URL digest")
     parser.add_argument("--verify", nargs=argparse.REMAINDER, help="final test argv in task worktree (must come last)")
     args = parser.parse_args(argv)
+    if args.factory_origin is not None and (not args.factory or len(args.factory_origin) != 64 or
+                                            any(c not in "0123456789abcdef" for c in args.factory_origin)):
+        parser.error("--factory-origin requires --factory and a lowercase SHA-256 digest")
     if args.factory is not None:
         if args.main or not args.task.startswith("task/") or not args.verify:
             parser.error("use --factory REVIEWED_SHA task/name --verify COMMAND [ARG ...] (dev only)")

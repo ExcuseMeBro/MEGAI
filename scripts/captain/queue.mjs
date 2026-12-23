@@ -73,32 +73,42 @@ export class Queue {
   sleep(id) {
     for (const file of this.tickets) if (file.startsWith(id + '.')) rmSync(join(this.wake, file), { force: true });
   }
-  hold(id) {
-    const f = join(this.dir(id), 'control');
-    try { return read(f); } catch (e) { if (e.code !== 'ENOENT') throw e; }
+  // Every control transition competes for the same next immutable slot using
+  // link(2). A stale client can never unlink another client's decision. Neither
+  // cancellation nor a delivery seal has a successor, even after a restart.
+  cursor(id) {
+    const dir = this.dir(id);
+    let action;
+    for (let i = 0; ; i++) {
+      const file = join(dir, 'control.' + i);
+      try { action = read(file); }
+      catch (e) {
+        if (e.code !== 'ENOENT') throw e;
+        return { file, action: action === 'resume' ? undefined : action };
+      }
+    }
   }
+  hold(id) { return this.cursor(id).action; }
   seal(id) {
-    // Atomic race: either the operator's control wins or Factory owns this delivery, never both.
-    requireThat(atomic(join(this.dir(id), 'control'), 'delivery', true), 'delivery fenced by ' + this.hold(id));
+    const { file, action } = this.cursor(id);
+    requireThat(!action && atomic(file, 'delivery', true), 'delivery fenced by ' + this.hold(id));
   }
   resuming(job) {
     const path = join(this.dir(job.id), 'resume');
     return existsSync(path) && read(path) === job.updated;
   }
   control(id, action) {
-    const job = this.load(id), path = join(this.dir(id), 'control');
+    const { file, action: held } = this.cursor(id);
+    const job = this.load(id);
     requireThat(!terminal(job.status), 'goal already closed');
     if (action === 'resume') {
-      requireThat(['paused', 'blocked'].includes(job.status), 'not paused or blocked');
-      if (this.hold(id) === 'pause') rmSync(path);
+      requireThat(['paused', 'blocked'].includes(job.status) && held !== 'cancel', 'not paused or blocked');
+      if (held === 'pause') requireThat(atomic(file, action, true), 'another control won');
       atomic(join(this.dir(id), 'resume'), job.updated);
     } else {
       requireThat(['pause', 'cancel'].includes(action), 'unknown control');
-      if (!atomic(path, action, true)) {
-        const held = this.hold(id);
-        requireThat(held !== 'delivery', 'delivery already sealed');
-        if (held === 'pause' && action === 'cancel') atomic(path, 'cancel');
-      }
+      requireThat(held !== 'delivery', 'delivery already sealed');
+      if (held !== action) requireThat(held !== 'cancel' && atomic(file, action, true), 'another control won');
     }
     this.signal(id);
   }

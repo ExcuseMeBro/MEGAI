@@ -1,19 +1,24 @@
 import { Board } from './board.mjs';
-import { capacity, defaultPi, pi } from './process.mjs';
+import { profiles, projectFile as defaultFile } from './main.mjs';
+import { capacity, defaultPi, pi, RoutingRefusal } from './process.mjs';
 import { Project } from './project.mjs';
 import { digest, requireThat, terminal } from './queue.mjs';
 import { edit, planner, schedule, validatePlan, writer } from './engine.mjs';
 
-export function runtime(projects, board = new Board()) {
-  return { projects, board, model: defaultPi, pi, capacity,
+export function runtime(projectFile = defaultFile, board = new Board()) {
+  return { projectFile, profiles: () => profiles(projectFile), board, model: defaultPi, pi, capacity,
     project: (profile, job, dir) => new Project(profile, job, dir) };
 }
 
 async function advance(q, io, j) {
   const save = () => q.save(j);
-  const profile = Object.hasOwn(io.projects, j.project) && io.projects[j.project];
-  const fingerprint = digest(JSON.stringify(profile));
-  requireThat(profile && (!j.policy || j.policy === fingerprint), 'project missing or policy changed');
+  function authorize() {
+    const projects = io.profiles();
+    const profile = Object.hasOwn(projects, j.project) && projects[j.project];
+    requireThat(profile && (!j.policy || j.policy === digest(JSON.stringify(profile))), 'project missing or policy changed');
+    return profile;
+  }
+  const profile = authorize();
   const project = io.project(profile, j, q.dir(j.id));
   const board = io.board;
   const suspended = j.status === 'blocked';
@@ -28,7 +33,7 @@ async function advance(q, io, j) {
   }
   j.status = 'running';
   delete j.reason;
-  j.policy = fingerprint;
+  j.policy ??= digest(JSON.stringify(profile));
   j.model ??= io.model();
   save();
   for (;;) {
@@ -39,8 +44,13 @@ async function advance(q, io, j) {
       save();
       return;
     }
+    authorize();
+    if (j.phase === 'work' && j.plan.every((_, i) => j.results[i])) {
+      delete j.hosts;
+      j.phase = 'combine';
+    }
     if (j.phase === 'plan' || j.phase === 'work' || j.phase === 'review') {
-      j.resources = await io.capacity(profile.worker === true && j.phase === 'work');
+      j.resources = await io.capacity(profile.worker && j.phase === 'work' && !j.localOnly);
       if (!(j.resources.mac || j.resources.worker)) {
         j.status = 'waiting';
         j.reason = 'No eligible slots. The supervisor will retry.';
@@ -52,6 +62,7 @@ async function advance(q, io, j) {
       case 'plan': {
         j.base = await project.base();
         const manifest = await project.manifest();
+        authorize();
         const { tasks } = await io.pi(j.model, 'mac', planner, { goal: j.goal, scope: profile.scope, manifest });
         validatePlan(tasks, profile.scope);
         j.plan = tasks;
@@ -74,14 +85,16 @@ async function advance(q, io, j) {
           const task = j.plan[index];
           const files = await project.sources([...task.files, ...task.read]);
           for (const parent of task.after) Object.assign(files, j.results[parent].output);
+          authorize();
           const response = await io.pi(j.model, host, writer, { goal: j.goal, plan: j.plan, task, files });
           j.results[index] = { host, output: edit(task, files, response.edits) };
           save();
         }));
         delete j.hosts;
-        const failed = batch.find(item => item.status === 'rejected');
-        if (failed) throw failed.reason;
-        if (j.plan.every((_, i) => j.results[i])) j.phase = 'combine';
+        for (const item of batch) if (item.status === 'rejected') {
+          if (!(item.reason instanceof RoutingRefusal)) throw item.reason;
+          j.localOnly = true; // Re-admit unfinished work under the Mac's current budget.
+        }
         break;
       }
       case 'combine':
@@ -91,13 +104,15 @@ async function advance(q, io, j) {
         break;
       case 'review':
         await board.fence(j);
-        j.review = await project.review();
+        authorize();
+        j.review = await project.review(authorize);
         requireThat(j.review === j.head, 'review is stale');
         j.phase = 'ready';
         break;
       case 'ready': {
         await board.fence(j);
         await project.current();
+        authorize();
         requireThat(j.review === j.head && j.head, 'candidate is not reviewed');
         if (control !== 'delivery') {
           try { q.seal(j.id); }
@@ -109,7 +124,7 @@ async function advance(q, io, j) {
         j.phase = 'delivering';
         save();
         let failure;
-        try { await project.deliver(board); } catch (e) { failure = e; }
+        try { await project.deliver(board, authorize, io.projectFile); } catch (e) { failure = e; }
         if (!await project.landed()) throw failure ?? new Error('delivery not confirmed');
         j.phase = 'finish';
         break;

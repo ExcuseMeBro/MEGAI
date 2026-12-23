@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { Project } from '../scripts/captain/project.mjs';
 import { drain } from '../scripts/captain/service.mjs';
 import { launchSpec, registerPrompt } from '../scripts/captain/install.mjs';
@@ -24,14 +24,17 @@ test('launchd owns an on-demand locked consumer, not a network daemon or timer l
   assert.equal(spec.ProgramArguments[0], '/usr/bin/lockf');
   assert.equal(spec.ProgramArguments.at(-1), '/Users/Owner Name/.local/share/megai-captain/current/consume.mjs');
   assert.deepEqual(spec.QueueDirectories, ['/Users/Owner Name/.local/state/megai-captain/wake']);
-  assert.deepEqual(Object.keys(spec.EnvironmentVariables).sort(), ['HOME', 'PATH']);
+  assert.equal(spec.EnvironmentVariables.PI_CODING_AGENT, 'true');
+  assert.ok(spec.EnvironmentVariables.PATH.split(':').includes('/Users/Owner Name/.kiri/bin'));
+  assert.deepEqual(Object.keys(spec.EnvironmentVariables).sort(), ['HOME', 'PATH', 'PI_CODING_AGENT']);
   assert.ok(!spec.KeepAlive && !spec.Sockets);
 });
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { Queue } from '../scripts/captain/queue.mjs';
+import { capacity, pi as invokePi } from '../scripts/captain/process.mjs';
+import { Queue, digest } from '../scripts/captain/queue.mjs';
 import { Board } from '../scripts/captain/board.mjs';
-import { execFileSync } from 'node:child_process';
+import { execFileSync, spawnSync } from 'node:child_process';
 
 test('Mac board: recover a lost create receipt, reject drift, deliver once, never close the card', async t => {
   const dir = temp(t), home = join(dir, 'board');
@@ -78,10 +81,20 @@ test('two CLI clients see one durable queue, unknown projects never schedule a g
   } }), { mode: 0o600 });
   assert.deepEqual(cli('list'), []);
   assert.throws(() => cli('start', 'other', 'goal'));
+  const child = (...args) => spawnSync(process.execPath,
+    [join(import.meta.dirname, '../scripts/captain/main.mjs'), ...args], {
+      env: { ...process.env, HOME: dir, MEGAI_FACTORY_PREP_WORKER: '1' }, encoding: 'utf8'
+    });
+  assert.match(child('start', 'demo', 'prep').stderr, /active session gate/);
+  assert.match(child('resume', 'f'.repeat(24)).stderr, /active session gate/);
   const a = cli('start', 'demo', 'a goal');
   assert.equal(cli('status', a.id).goal, 'a goal');
   assert.equal(cli('pause', a.id).control, 'pause');
   assert.equal(cli('list').length, 1);
+  const text = "Don't lose `quotes`, $(), ' or ; on T3";
+  const encoded = encodeURIComponent('start demo ' + text).replace(/'/g, '%27');
+  assert.equal(cli('request', encoded).goal, text);
+  assert.throws(() => cli('request', 'list%20extra'));
 });
 
 function fixture(t) {
@@ -95,7 +108,7 @@ function fixture(t) {
     landed: async () => landed, cleanup: async () => { calls.push('cleanup'); }
   };
   const io = {
-    projects: { demo: { scope, worker: true } }, project: () => git,
+    projects: { demo: { scope, worker: true } }, profiles() { return this.projects; }, project: () => git,
     model: () => 'pi/default:high', capacity: async () => ({ mac: 1, worker: 1 }),
     pi: async (_, host, prompt, { task }) => {
       if (!task) return { tasks: plan };
@@ -214,10 +227,102 @@ function repo(t) {
   symlinkSync('../outside', join(root, 'lib/link'));
   git('add', '.'); git('commit', '-qm', 'start');
   git('push', '-q', 'origin', 'dev');
-  const config = { root, scope, verify: ['node', '--test'], worker: false };
+  const config = { root, origin: digest(join(dir, 'origin.git')), scope, verify: ['node', '--test'], worker: false };
   const job = { id: 'b'.repeat(24), card: 'demo#1', project: 'demo' };
   return { dir, root, git, job, project: new Project(config, job, dir, join(dir, 'trees')) };
 }
+
+test('launchd delivery cannot push a CLI file without real coverage evidence', t => {
+  const { dir, git, root } = repo(t);
+  const spec = launchSpec(dir, process.execPath);
+  const before = git('rev-parse', 'origin/dev');
+  const bin = join(dir, '.local/bin');
+  mkdirSync(bin, { recursive: true });
+  symlinkSync(join(import.meta.dirname, '../scripts/megai_ci.py'), join(bin, 'megai-ci'));
+  git('config', 'hook.megai-ci.command', join(import.meta.dirname, '../scripts/megai-ci-pre-push'));
+  git('config', 'hook.megai-ci.event', 'pre-push');
+  writeFileSync(join(root, 'lib/cli.mjs'), 'console.log("uncovered");\n');
+  git('add', '.'); git('commit', '-qm', 'CLI');
+  const result = spawnSync('git', ['push', 'origin', 'dev'], { cwd: root,
+    env: spec.EnvironmentVariables, encoding: 'utf8' });
+  assert.match(result.stderr, /require 100% coverage/);
+  assert.equal(git('ls-remote', 'origin', 'dev').split(/\s/)[0], before);
+});
+
+test('a cold restart with parallel readers never turns a tracked blob into a new file', async t => {
+  const { job, project } = repo(t);
+  job.base = await project.base();
+  const pair = await Promise.all([project.sources(['lib/a.mjs']), project.sources(['lib/a.mjs'])]);
+  assert.equal(pair[1]['lib/a.mjs'], 'export const a = 1;\n');
+});
+
+test('crash recovery never overwrites ignored dev data after a remote push', async t => {
+  const { job, project, git, root } = repo(t);
+  job.base = await project.base();
+  job.results = { 0: { output: { 'lib/new.mjs': 'incoming' } } };
+  job.head = await project.candidate();
+  git('push', 'origin', job.head + ':refs/heads/dev');
+  writeFileSync(join(root, '.git/info/exclude'), 'lib/new.mjs\n');
+  writeFileSync(join(root, 'lib/new.mjs'), 'keep me');
+  await assert.rejects(project.cleanup(), /local dev needs reconciliation/);
+  assert.equal(readFileSync(join(root, 'lib/new.mjs'), 'utf8'), 'keep me');
+});
+
+test('a lost last-writer checkpoint jumps to integration without replay', async t => {
+  const { q, id, io, calls } = fixture(t);
+  q.save({ ...q.load(id), plan, results: { 0: {}, 1: {}, 2: {} }, phase: 'work', status: 'running' });
+  await drain(q, io);
+  assert.deepEqual(calls, ['push', 'cleanup', 'board']);
+});
+
+test('concurrent resume cannot remove a cancellation acknowledged by a second client', t => {
+  const dir = temp(t), q = new Queue(dir), mobile = new Queue(dir);
+  const id = q.start('demo', 'Do not deliver');
+  q.control(id, 'pause');
+  q.save({ ...q.load(id), status: 'paused' });
+  // Interrupt after the desktop reads the current decision, before it writes.
+  const cursor = q.cursor.bind(q);
+  let pending = true;
+  q.cursor = key => {
+    const state = cursor(key);
+    if (pending) { pending = false; mobile.control(key, 'cancel'); }
+    return state;
+  };
+  try { q.control(id, 'resume'); } catch { /* losing resume is allowed */ }
+  assert.equal(pending, false);
+  assert.equal(mobile.hold(id), 'cancel');
+  assert.throws(() => q.seal(id));
+});
+
+test('removing a profile during preflight prevents sending a worker proposal', async t => {
+  const { q, id, io, calls } = fixture(t);
+  const file = join(q.root, 'profiles.json');
+  writeFileSync(file, JSON.stringify(io.projects));
+  io.profiles = () => JSON.parse(readFileSync(file));
+  io.board.fence = async () => writeFileSync(file, '{}');
+  await drain(q, io);
+  assert.deepEqual(calls, []);
+  assert.equal(q.status(id).status, 'blocked');
+});
+
+test('fleet mac excludes a reachable host; auto routing refusal runs only the outstanding step locally', async t => {
+  const { q, id, io, calls, dir } = fixture(t);
+  const path = process.env.PATH;
+  t.after(() => { process.env.PATH = path; });
+  process.env.PATH = dir + ':' + path;
+  const stub = (name, code) => writeFileSync(join(dir, name), '#!/bin/sh\n' + code + '\n', { mode: 0o700 });
+  stub('megai-task-resources', 'echo 1');
+  stub('fleet', 'echo mac');
+  stub('worker', 'if [ "$1" = probe ]; then echo "worker: host answers (0 heavy jobs, load 0.01 on 20 CPUs)"; else echo "worker: fleet mode is \'auto\' and host does not answer, so this job runs on this Mac." >&2; exit 3; fi');
+  assert.equal((await capacity(true)).worker, 0);
+  stub('fleet', 'if [ "$1" = mode ]; then echo auto; else echo mac+worker; fi');
+  assert.equal((await capacity(true)).worker, 1);
+  io.capacity = capacity;
+  const local = io.pi;
+  io.pi = (...args) => args[1] === 'worker' ? invokePi(...args) : local(...args);
+  await drain(q, io);
+  assert.deepEqual(calls, ['mac:left', 'mac:right', 'mac:test', 'push', 'cleanup', 'board']);
+});
 
 test('the single integrator builds a pinned candidate, without changing dev or following links', async t => {
   const { git, job, project } = repo(t);

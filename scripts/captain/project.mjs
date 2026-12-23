@@ -29,7 +29,7 @@ export class Project {
   async base() {
     const url = await this.git(['remote', 'get-url', 'origin']);
     requireThat(url && url === await this.git(['remote', 'get-url', '--push', '--all', 'origin']) &&
-      (!this.profile.origin || this.profile.origin === digest(url)), 'origin mismatch');
+      this.profile.origin === digest(url), 'origin mismatch');
     requireThat(await this.git(['symbolic-ref', '--short', 'HEAD']) === 'dev', 'dev checkout required');
     await this.git(['fetch', '--no-tags', 'origin', 'refs/heads/dev:' + ref]);
     const base = await this.git(['rev-parse', ref]);
@@ -39,18 +39,21 @@ export class Project {
   async current() {
     requireThat(await this.base() === this.job.base, 'dev moved: a fresh goal and review are required');
   }
-  async manifest() {
-    if (!this.entries) {
-      this.entries = new Map();
-      const out = await this.git(['ls-tree', '-rltz', this.job.base], { maxBuffer: 32 << 20 });
-      for (const line of out.split('\0').filter(Boolean)) {
-        const tab = line.indexOf('\t');
-        const [mode, , oid, bytes] = line.slice(0, tab).split(/\s+/);
-        const path = line.slice(tab + 1);
-        const key = path.toLowerCase();
-        this.entries.set(key, this.entries.has(key) ? { ambiguous: true } : { path, mode, oid, bytes: Number(bytes) });
-      }
+  async loadTree() {
+    const entries = new Map();
+    const out = await this.git(['ls-tree', '-rltz', this.job.base], { maxBuffer: 32 << 20 });
+    for (const line of out.split('\0').filter(Boolean)) {
+      const tab = line.indexOf('\t');
+      const [mode, , oid, bytes] = line.slice(0, tab).split(/\s+/);
+      const path = line.slice(tab + 1);
+      const key = path.toLowerCase();
+      entries.set(key, entries.has(key) ? { ambiguous: true } : { path, mode, oid, bytes: Number(bytes) });
     }
+    return entries;
+  }
+  async manifest() {
+    this.loading ??= this.loadTree();
+    this.entries = await this.loading;
     return Array.from(this.entries.values()).filter(e => /^100(644|755)$/.test(e.mode) &&
       e.bytes <= 96000 && safePath(e.path, this.profile.scope)).map(e => e.path);
   }
@@ -109,13 +112,14 @@ export class Project {
       await local('symbolic-ref', '--short', 'HEAD') === this.branch &&
       !await local('status', '--porcelain'), 'candidate checkout changed');
   }
-  async review() {
+  async review(authorize) {
     await this.current();
     await this.checkout();
     const job = this.job;
     const file = join(this.dir, 'goal.md');
     writeFileSync(file, job.brief, { mode: 0o600, flush: true });
     const command = join(homedir(), '.pi/agent/skills/megai-change-review/review.mjs');
+    authorize();
     const { code, stdout } = await run(process.execPath, [command, '--base', job.base, '--model', job.model,
       '--goal-file', file, '--fail-on', 'high'], { cwd: this.tree, timeout: 2100000, allow: [2, 3, 4] });
     const report = /^report: (.+)$/m.exec(stdout)?.[1];
@@ -124,18 +128,20 @@ export class Project {
       /^Risk: .*; verdict: ship$/m.test(stdout), 'independent review not approved; see private review.md');
     return job.head;
   }
-  async deliver(board) {
+  async deliver(board, authorize, projectFile) {
     const j = this.job;
     requireThat(sha.test(j.head) && j.review === j.head, 'candidate lacks independent review');
     await this.current();
     const { verify } = this.profile; // trusted local profile, never the ticket, plan or candidate
     requireThat(Array.isArray(verify) && verify.length && verify.every(a => typeof a === 'string' && a), 'missing suite');
     const gate = join(this.dir, 'gate');
-    atomic(gate, { head: j.head, card: j.card, title: j.title, brief: j.brief, boardHome: board.home, verify });
+    authorize();
+    atomic(gate, { base: j.base, head: j.head, card: j.card, title: j.title, brief: j.brief,
+      project: j.project, projectFile, policy: j.policy, boardHome: board.home, verify });
     const verifier = fileURLToPath(new URL('./verify.mjs', import.meta.url));
-    const { code, stdout, stderr } = await run('megai-deliver', ['--keep', '--factory', j.head, this.branch, '--verify',
-      process.execPath, verifier, gate],
-    { cwd: this.root, timeout: 7200000, maxBuffer: 16 << 20, allow: [1, 2, 3, 4, 5] });
+    const { code, stdout, stderr } = await run('megai-deliver', ['--keep', '--factory-origin', this.profile.origin,
+      '--factory', j.head, this.branch, '--verify', process.execPath, verifier, gate],
+    { cwd: this.root, timeout: 7800000, env: { PI_CODING_AGENT: 'true' }, maxBuffer: 16 << 20, allow: [1, 2, 3, 4, 5] });
     writeFileSync(join(this.dir, 'factory.log'), stdout + '\n' + stderr, { mode: 0o600, flush: true });
     requireThat(!code && stdout.includes('delivered ' + j.head + ' dev '), 'Factory refused or interrupted; see private factory.log');
   }
@@ -150,11 +156,8 @@ export class Project {
   async cleanup() {
     const local = await run('git', ['merge-base', '--is-ancestor', this.job.head, 'dev'],
       { cwd: this.root, allow: [1] });
-    if (local.code) {
-      requireThat(!await this.git(['status', '--porcelain']) &&
-        await this.git(['symbolic-ref', '--short', 'HEAD']) === 'dev', 'local dev needs reconciliation');
-      await this.git(['merge', '--ff-only', this.job.head]);
-    }
+    // Only Factory may move dev, under its shared lock and collision checks.
+    requireThat(!local.code, 'remote delivered; local dev needs reconciliation');
     const branch = 'refs/heads/' + this.branch;
     const head = await this.git(['rev-parse', '--verify', '--quiet', branch], { allow: [1] });
     requireThat(!head || head === this.job.head, 'candidate branch changed');

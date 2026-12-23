@@ -4,6 +4,7 @@
     python3 -m unittest tests.megai_deliver
 """
 import fcntl
+import hashlib
 import os
 import select
 import signal
@@ -98,6 +99,22 @@ class DeliverTest(unittest.TestCase):
     def factory(self, *command, sha=None):
         return self.deliver("--factory", sha or self.git(self.wt, "rev-parse", "HEAD"),
                             TASK, "--verify", *command, cwd=self.repo)
+
+    def test_factory_pins_enrolled_push_destination_even_during_verification(self):
+        old = self.remote_sha("dev")
+        other = self.base / "other.git"
+        self.git(self.base, "clone", "-q", "--bare", str(self.remote), str(other))
+        expected = hashlib.sha256(os.fsencode(self.remote)).hexdigest()
+        head = self.git(self.wt, "rev-parse", "HEAD")
+        pin = ["--factory-origin", expected, "--factory", head, TASK, "--verify"]
+        failed = self.deliver(*pin, "git", "remote", "set-url", "--push", "origin", str(other))
+        self.assertNotEqual(failed.returncode, 0)
+        self.assertIn("destination changed", failed.stderr)
+        self.assertEqual(self.remote_sha("dev"), old)
+        self.assertEqual(self.git(other, "rev-parse", "dev"), old)
+        self.git(self.repo, "remote", "set-url", "--push", "origin", str(self.remote))
+        self.assertEqual(self.deliver(*pin, "true").returncode, 0)
+        self.assertEqual(self.remote_sha("dev"), head)
 
     def test_factory_checks_combined_tree_under_shared_lock(self):
         self.push_to_remote_dev("upstream.txt", "upstream\n")

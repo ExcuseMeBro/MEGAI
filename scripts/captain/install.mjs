@@ -18,7 +18,7 @@ export function launchSpec(home, node) {
       node, join(appDir(home), 'current/consume.mjs')],
     WorkingDirectory: store(home),
     EnvironmentVariables: {
-      HOME: home, PATH: [dirname(node), join(home, '.pi/agent/bin'), join(home, '.local/bin'),
+      PI_CODING_AGENT: 'true', HOME: home, PATH: [join(home, '.kiri/bin'), dirname(node), join(home, '.pi/agent/bin'), join(home, '.local/bin'),
         '/opt/homebrew/bin', '/usr/local/bin', '/usr/bin', '/bin', '/usr/sbin', '/sbin'].join(':')
     },
     QueueDirectories: [join(store(home), 'wake')],
@@ -46,6 +46,11 @@ function install() {
   requireThat(git('symbolic-ref', '--short', 'HEAD') === 'dev' && git('rev-parse', 'origin/dev') === version &&
     !git('status', '--porcelain', '--', 'scripts/captain'), 'install only the delivered dev version');
   requireThat(read(join(repo, '.pi/project.json')).brokanProject === 'megai', 'wrong project');
+  const guard = 'extensions/megai-test-guard/index.ts';
+  requireThat(git('rev-parse', 'HEAD:pi-config/agent/' + guard) === git('hash-object', join(home, '.pi/agent', guard)) &&
+    git('hook', 'list', 'pre-push').split('\n').includes('megai-ci') &&
+    execFileSync(join(home, '.local/bin/megai-deliver'), ['--help'], { encoding: 'utf8' }).includes('--factory-origin'),
+  'install the delivered Pi test guard, megai-ci hook and megai-deliver before Captain');
   const spec = launchSpec(home, process.execPath);
   const plist = join(home, 'Library/LaunchAgents', label + '.plist');
   const xml = execFileSync('plutil', ['-convert', 'xml1', '-o', '-', '-'], { input: JSON.stringify(spec) });

@@ -35,3 +35,4 @@
 - `/usr/bin/python3 -B tests/task_resources.py` passes: heavy-job slots count anonymous, wired and compressed memory, not the file cache; missing data gives 0 slots (source: megai#2591)
 - `node --test tests/opencode-guard.test.mjs` passes: a test-weakening dev push is refused and ordinary commands run without a prompt (source: megai#2619, replaces megai#2593 at the user's request)
 - `/usr/bin/python3 -B tests/agent_sync.py` passes: the sync removes the retired action-boundary, megai-notify and bili hooks, notify line, MCP server and proxy env from every Claude and Codex home and keeps the user's own entries (source: megai#2619)
+- `node --test tests/captain.test.mjs tests/pi-test-guard.test.mjs` and `python3 -B -m unittest tests.megai_deliver` pass: Captain preserves cancellations, tracked and ignored data, resumes completed writers, rechecks project policy, respects fleet and Pi gates and pins the actual push destination (source: megai#2622)

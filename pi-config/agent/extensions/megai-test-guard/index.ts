@@ -16,7 +16,8 @@ export default function (pi: ExtensionAPI) {
       const calls = toolCommands(event);
       // In-memory gates cannot be inherited by the delivery subprocess.
       if ((reviewGate() || regressionGate() || diffLimit({})) &&
-          calls.some(command => /\bmegai(?:-deliver|_deliver\.py)\b/.test(command))) {
+          (event.toolName === 'codemode' ? [JSON.stringify(event.input)] : calls).some(command =>
+            /\b(?:megai(?:-deliver|_deliver\.py|-captain)|captain\/(?:current\/)?(?:main|consume)\.mjs)\b/.test(command))) {
         return { block: true, reason: 'megai-test-guard: delivery wrapper cannot prove the active session gate. Use its guarded delivery route.' };
       }
       const commands = calls.filter(command => /\bpush\b/.test(command));

@@ -2,7 +2,7 @@
 // Mac verification and a disposable local Git remote. No production ticket or push.
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { mkdirSync, mkdtempSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, symlinkSync, writeFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
 import { Board } from '../scripts/captain/board.mjs';
@@ -36,8 +36,12 @@ git('push', '-q', 'origin', 'dev');
 const verify = ['node', '--test', 'tests/double.test.mjs', 'tests/triple.test.mjs'];
 const profile = { root, origin: digest(origin), worker: true, scope: ['lib/', 'tests/'], verify };
 const q = new Queue(join(dir, 'state'));
-const id = q.start('trial', 'Fix double(x) = x * 2 and triple(x) = x * 3 for finite JS numbers. Exactly two independent steps: step 0 owns only lib/double.mjs, step 1 owns only lib/triple.mjs. Both have after: []. Existing tests already cover these, do not edit tests. Keep named exports.');
-const io = runtime({ trial: profile }, board);
+const id = q.start('trial', 'Fix double(x) = x * 2 and triple(x) = x * 3 for finite JS numbers. Exactly two independent steps: step 0 owns only lib/double.mjs, step 1 owns only lib/triple.mjs. Both have after: []. Existing tests already cover these, do not edit tests. Keep named exports.', undefined, profile);
+const file = join(dir, 'projects.json');
+writeFileSync(file, JSON.stringify({ trial: profile }), { mode: 0o600 });
+symlinkSync(join(import.meta.dirname, '../scripts/megai_deliver.py'), join(dir, 'megai-deliver'));
+process.env.PATH = dir + ':' + process.env.PATH;
+const io = runtime(file, board);
 await drain(q, io);
 const result = q.status(id);
 console.log(JSON.stringify(result));
