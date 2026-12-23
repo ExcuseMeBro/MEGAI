@@ -350,12 +350,8 @@ def sync_codex_config(receipt: Receipt):
     # The retired megai-notify program; any other `notify` is the user's choice.
     new = re.sub(r"(?m)^notify\s*=\s*\[[^\n]*/megai-notify\"[^\n]*\]\n", "", new)
     # Codex Computer Use keeps an earlier notify program behind --previous-notify.
-    new = re.sub(r'(?m)^(notify\s*=\s*\[[^
-]*?),\s*"--previous-notify",\s*"[^
-]*megai-notify[^
-]*"(\s*\])$', r"", new)
-    new = re.sub(r'(?m)^(exclude\s*=\s*\[[^
-]*?),\s*"BILI_CODEX_PROXIED"', r"", new)
+    new = re.sub(r'(?m)^(notify\s*=\s*\[[^\n]*?),\s*"--previous-notify",\s*"[^\n]*megai-notify[^\n]*"(\s*\])$', r"\1\2", new)
+    new = re.sub(r'(?m)^(exclude\s*=\s*\[[^\n]*?),\s*"BILI_CODEX_PROXIED"', r"\1", new)
     for name in RETIRED_MCP:
         new = drop_toml_tables(new, f"mcp_servers.{toml_key(name)}")
     for name, cfg in pi_mcp().items():
