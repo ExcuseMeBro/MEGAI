@@ -12,7 +12,7 @@ existing files. Never replace an OpenBot database, credentials or permission set
   Do not copy pairing tokens, account data, host keys or message history.
 - Copy `Factory/AGENTS.md` into `~/Factory/` and `bin/factory` to `~/.local/bin/` (executable).
   Register that folder once as a local **Factory** project in T3 on each host. Use
-  Pi / openai-codex/gpt-6.3-astra / high for portable starts. Retain the user's access
+  Pi / openai-codex/gpt-6.3-astra / medium for portable starts. Retain the user's access
   settings. On Linux use the active t3code.service CLI when T3 runtime versions exist.
 - `factory status` tests local T3 and reports the desktop process, not sign-in.
   `factory check` also runs the 12 historical review-core tests from commit

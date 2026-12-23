@@ -175,7 +175,7 @@ def main():
         try:
             job = sp.Popen([cli, "thread", "start", PROJECT, "-", "--title", "Factory / " + rid,
                             "--provider", "pi", "--model", "openai-codex/gpt-6.3-astra",
-                            "--option", "thinking=high", "--json"], stdin=sp.PIPE)
+                            "--option", "thinking=medium", "--json"], stdin=sp.PIPE)
         except OSError:
             marker.rmdir()
             raise
