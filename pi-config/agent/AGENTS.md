@@ -9,6 +9,10 @@ safety rules win. Read referenced rules fully only when their trigger applies.
 - Read relevant code → smallest complete change → focused checks → self-review →
   required project suite once on the final candidate → deliver. No mandatory planning
   round, delegate, extra report, rerun or new hook/extension/MCP without a measured need.
+- Change files with the harness's edit/write tools; batch and filter tool calls in
+  `codemode`; query JSON with `jq`. No inline or throwaway `python3` scripts (heredoc,
+  `-c`, `/tmp/*.py`) for edits or glue: quoting errors cost retries. Python is for a
+  project's own Python code and tests.
 - Batch independent reads, bound output, don't reread unchanged files or rerun green checks.
   One foreground call per job: default 10 min, tests 30 min, heavy incl. wait 2 h,
   network/git remote 120 s. Stop and report hangs; retry once then change approach.
