@@ -219,9 +219,11 @@ function heavyLock(masked, unmask) {
 // filling the user's projects folder. Temp directories are fine too. A relative path is refused
 // (the cwd is unknown here); a path built from a variable this command does not set passes.
 const WORKTREE_HOMES = [join(homedir(), '.t3'), '/tmp', '/private/tmp', tmpdir(), '/var/folders', '/private/var/folders'];
+const expand = (word, vars) => bare(word)
+  .replace(/\$(\w+)/g, (all, name) => vars.get(name) ?? (name === 'HOME' ? homedir() : name === 'TMPDIR' ? tmpdir() : all))
+  .replace(/^~(?=\/|$)/, homedir());
 function strayTarget(word, vars) {
-  let path = bare(word).replace(/\$(\w+)/g, (all, name) => vars.get(name) ?? (name === 'HOME' ? homedir() : name === 'TMPDIR' ? tmpdir() : all));
-  path = path.replace(/^~(?=\/|$)/, homedir());
+  const path = expand(word, vars);
   if (/[$\x60]/.test(path)) return false;
   return !isAbsolute(path) || !WORKTREE_HOMES.some(home => normalize(path).startsWith(join(home, '/')));
 }
@@ -229,7 +231,7 @@ function strayWorktree(masked, unmask) {
   const vars = new Map();
   for (const part of segments(masked.replace(/\$\{(\w+)\}/g, '$$$1'))) {
     const assigned = /^(?:export\s+)?([A-Za-z_]\w*)=(\S*)$/.exec(part);
-    if (assigned) { vars.set(assigned[1], bare(unmask(assigned[2]))); continue; }
+    if (assigned) { vars.set(assigned[1], expand(unmask(assigned[2]), vars)); continue; }
     const found = stageCommand(part.split(/\|&?/)[0], unmask);
     if (found?.cmd !== 'git') continue;
     let args = found.args;
