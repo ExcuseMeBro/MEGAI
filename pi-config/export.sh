@@ -29,7 +29,7 @@ mkdir -p agent/npm extras
 # skills/ego-browser is a link into the ego lite app; install.sh links it where the app exists.
 (cd "$A" && rsync -a --exclude node_modules --exclude .DS_Store --exclude __pycache__ \
 	--exclude /skills/ui-taste/library/screens --exclude /skills/ego-browser \
-	AGENTS.md APPEND_SYSTEM.md models.json defaults extensions prompts rules skills local-packages "$OUT/agent/")
+	AGENTS.md APPEND_SYSTEM.md models.json defaults extensions prompts rules skills $([ ! -d local-packages ] || echo local-packages) "$OUT/agent/")
 # The model router is off on every host, but root CHECKS.md still tests its source: keep it.
 ROUTER=agent/extensions/megai-model-router
 [ ! -d "$HERE/$ROUTER" ] || [ -d "$ROUTER" ] || cp -R "$HERE/$ROUTER" "$ROUTER"

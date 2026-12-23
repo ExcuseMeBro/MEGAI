@@ -11,8 +11,7 @@
     "+prompts/mdev.md",
     "+prompts/prdev.md",
     "+prompts/grill.md",
-    "+prompts/stretch.md",
-    "+prompts/captain.md"
+    "+prompts/stretch.md"
   ],
   "skills": [
     "!**",
@@ -34,23 +33,14 @@
     "+skills/ego-browser/SKILL.md"
   ],
   "packages": [
-    {
-      "source": "npm:pi-antigravity",
-      "extensions": [
-        "!src/features/google-search.ts"
-      ]
-    },
-    "npm:pi-web-access@0.48.0",
-    "npm:skill-diet@0.2.0"
+    "npm:pi-web-access@0.48.0"
   ],
   "extensionChangelogVersions": {
     "{\"source\":\"npm:pi-web-access@0.38.0\",\"scope\":\"user\"}": "0.38.0",
     "{\"source\":\"npm:pi-web-access@0.48.0\",\"scope\":\"user\"}": "0.48.0"
   },
   "defaultProjectTrust": "always",
-  "extensions": [
-    "local-packages/pi-agy-acp-0.2.0/index.ts"
-  ],
+  "extensions": [],
   "retry": {
     "maxRetries": 3
   },

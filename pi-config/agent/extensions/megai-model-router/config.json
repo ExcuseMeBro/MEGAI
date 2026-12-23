@@ -11,10 +11,6 @@
         {
           "model": "anthropic/claude-sonnet-5-5",
           "thinking": "high"
-        },
-        {
-          "model": "antigravity/gemini-4-hydrogen",
-          "thinking": "high"
         }
       ]
     },
@@ -29,10 +25,6 @@
         {
           "model": "opencode-go/deepseek-v4.1-flash",
           "thinking": "high"
-        },
-        {
-          "model": "antigravity/gemini-4-hydrogen",
-          "thinking": "high"
         }
       ]
     },
@@ -43,10 +35,6 @@
         {
           "model": "anthropic/claude-opus-5-5",
           "thinking": "xhigh"
-        },
-        {
-          "model": "antigravity/gemini-4-hydrogen",
-          "thinking": "high"
         }
       ]
     }

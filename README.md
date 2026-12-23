@@ -10,7 +10,6 @@ deliver code, share the machine and track work live here too.
 | 🔄 [Agent sync](docs/agent-sync.md) | how Claude Code and Codex get the same setup |
 | 🧱 [Task resources](docs/task-resources.md) | heavy-job slots, containers, disk and memory |
 | 👥 [Team](docs/team.md) | the read-only planner over the Brokan board |
-| 🧭 [Captain](docs/megai-captain.md) | several cards in one run |
 
 ## ⚡ Quick start
 
@@ -84,7 +83,7 @@ capabilities, and a meta-harness that runs many agents under one policy.
 | Layer | What it does | In MEGAI |
 | --- | --- | --- |
 | 🔁 Loop | Observe → reason → act → check, until the goal is met | Pi, Claude Code and Codex agent loops; [`megai-keep-going`](pi-config/agent/extensions/megai-keep-going) stops premature endings; "done" is a claim and only a run check is proof ([`AGENTS.md`](pi-config/agent/AGENTS.md), Verification) |
-| 🕸️ Graph | Steps with conditions, pass/retry branches and shared state | [`megai task start/verify/ready/deliver`](docs/task-runner.md) and [Captain](docs/megai-captain.md); Brokan is the shared state |
+| 🕸️ Graph | Steps with conditions, pass/retry branches and shared state | [`megai task start/verify/ready/deliver`](docs/task-runner.md); Brokan is the shared state |
 | 🔌 Harness | Tools, permissions, context, memory and traces for one agent | [Skills](pi-config/agent/skills), MCP servers, Pi-Bolt's default tools and `tgrep` search; the guards above set the limits; Engram holds memory |
 | 🎛️ Meta-harness | Many agents under one policy, with shared resources and monitoring | [`megai-agent-sync`](docs/agent-sync.md) gives all agents the same rules; `fleet` and [task resources](docs/task-resources.md) share the machines; [Team](docs/team.md) reads the board; `CHECKS.md` gates every change and [`megai-change-review`](pi-config/agent/skills/megai-change-review) the risky ones |
 

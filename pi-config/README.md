@@ -61,7 +61,6 @@ Credentials, sessions and trust decisions are never touched.
 ### 🔑 Afterwards: logins (you do these)
 
 1. 🤖 `pi-bolt`, then `/login` → **OpenAI**, sign in with ChatGPT. The default model needs it.
-2. 🌌 Antigravity accounts: sign in again from inside Pi.
 3. 🎨 Figma MCP: `echo 'export FIGMA_ACCESS_TOKEN=figd_...' >> ~/.zshrc`
 4. 🔐 MCP servers that use OAuth: `/mcp` inside Pi.
 5. 📋 Brokan: `brokan service install`, then turn on board Sync in its Settings.
@@ -88,8 +87,7 @@ agent/                 → ~/.pi/agent
 ├── extensions/        see below
 ├── rules/             parts of AGENTS.md loaded on a trigger
 ├── skills/            skill folders; settings.json enables 16
-├── prompts/           captain · mdev · prdev · grill · stretch (rwbrowser ships, not enabled)
-├── local-packages/    pi-agy-acp 0.2.0 (Antigravity ACP, MIT)
+├── prompts/           mdev · prdev · grill · stretch (rwbrowser ships, not enabled)
 └── npm/               package.json + package-lock.json
 codex/                 → ~/.codex: config.toml, AGENTS.md, hooks
 extras/                fleet + worker, figma-console lockfile
@@ -109,7 +107,6 @@ CHECKS.md              checks for this folder
 | [`megai-lean-prompt`](agent/extensions/megai-lean-prompt/README.md) | shortens the system prompt; `prompt-probe.mjs` checks the result |
 | [`megai-lean-tools`](agent/extensions/megai-lean-tools/README.md) | shortens tool definitions: 18,010 → 13,992 tokens per request; `MEGAI_LEAN_TOOLS=0` turns it off |
 | [`megai-oppi`](agent/extensions/megai-oppi/README.md) | keeps the start and end of a long Bash log and links the full output |
-| [`megai-captain`](agent/extensions/megai-captain) | `/captain start`, `plan` and `status` for multi-card work ([docs](../docs/megai-captain.md)) |
 | [`megai-model-router`](agent/extensions/megai-model-router/README.md) | opt-in with `MEGAI_MODEL_ROUTER=1`; off by default |
 | `tgrep` | ranked text search tool |
 

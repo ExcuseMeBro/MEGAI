@@ -4,8 +4,7 @@
     "fetch_content",
     "source_check",
     "get_search_content",
-    "read_url_content",
-    "generate_image"
+    "read_url_content"
   ],
   "notes": [
     "Image results: pass them to image() inside the script to see them."

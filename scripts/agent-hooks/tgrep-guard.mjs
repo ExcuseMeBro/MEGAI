@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// PreToolUse adapter for Claude Code and Codex: tgrep is the default search, as in Pi.
+// PreToolUse adapter: tgrep is the default search, as in Pi. Synced to Codex only (megai#2621).
 // The rule lives in Pi's ~/.pi/agent/extensions/tgrep/search-policy.mjs (guardTgrepFirst),
 // imported live, so the three agents classify the same search the same way.
 //

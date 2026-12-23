@@ -397,13 +397,12 @@ cat <<EOF
 
 Done. What is left is logging in:
   1. pi-bolt, then /login: choose OpenAI and sign in with ChatGPT.
-  2. Antigravity accounts (pi-antigravity): sign in again from inside Pi.
-  3. Figma MCP: put your token in the environment, e.g.
+  2. Figma MCP: put your token in the environment, e.g.
        echo 'export FIGMA_ACCESS_TOKEN=figd_...' >> ~/.zshrc
-  4. MCP servers that use OAuth: /mcp inside Pi.
-  5. brokan: run 'brokan service install' to keep the board running; set up board Sync
+  3. MCP servers that use OAuth: /mcp inside Pi.
+  4. brokan: run 'brokan service install' to keep the board running; set up board Sync
      in its Settings to bring your board over.
-  6. Codex CLI: 'codex login' (ChatGPT). Its config runs with no approvals and no sandbox.
+  5. Codex CLI: 'codex login' (ChatGPT). Its config runs with no approvals and no sandbox.
 EOF
 if [ ${#WARNINGS[@]} -gt 0 ]; then
 	printf '\nWarnings:\n'

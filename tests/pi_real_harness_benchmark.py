@@ -212,7 +212,7 @@ def main():
     if any(a['active'] != baseline[0]['active'] or
            a['registered'] != baseline[0]['registered'] for a in rows):
         raise AssertionError('tool inventory drift between matched trials')
-    required = {'tool_search', 'memory_search', 'memory_save', 'generate_image',
+    required = {'tool_search', 'memory_search', 'memory_save',
                 'web_enable', 'tgrep', 'bash', 'edit', 'read', 'write'}
     if not required.issubset(set(baseline[0]['active'])):
         raise AssertionError('required MCP bridge/web/image/context/coding tools unavailable')
