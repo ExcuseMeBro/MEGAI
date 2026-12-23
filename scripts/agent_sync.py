@@ -349,6 +349,13 @@ def sync_codex_config(receipt: Receipt):
         new = top_level_key(new, "project_doc_max_bytes = 65536\n")
     # The retired megai-notify program; any other `notify` is the user's choice.
     new = re.sub(r"(?m)^notify\s*=\s*\[[^\n]*/megai-notify\"[^\n]*\]\n", "", new)
+    # Codex Computer Use keeps an earlier notify program behind --previous-notify.
+    new = re.sub(r'(?m)^(notify\s*=\s*\[[^
+]*?),\s*"--previous-notify",\s*"[^
+]*megai-notify[^
+]*"(\s*\])$', r"", new)
+    new = re.sub(r'(?m)^(exclude\s*=\s*\[[^
+]*?),\s*"BILI_CODEX_PROXIED"', r"", new)
     for name in RETIRED_MCP:
         new = drop_toml_tables(new, f"mcp_servers.{toml_key(name)}")
     for name, cfg in pi_mcp().items():

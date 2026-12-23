@@ -485,6 +485,20 @@ class AgentSyncTest(unittest.TestCase):
         self.assertTrue((self.home / ".claude-2/commands/acp-cache.md").exists())
         self.assertIn("in sync", self.run_sync())
 
+    def test_wrapped_notify_and_bili_shell_variable_are_removed(self):
+        """megai#2619: Codex Computer Use chains megai-notify behind --previous-notify."""
+        config = self.home / ".codex/config.toml"
+        previous = json.dumps([f"{self.home}/.local/bin/megai-notify", "hook"]).replace("/", "\/")
+        line = f'notify = [ "/Apps/computer use", "turn-ended", "--previous-notify", {json.dumps(previous)} ]\n'
+        config.write_text(line + config.read_text()
+                          + '\n[shell_environment_policy]\nexclude = [ "KEEP_ME", "BILI_CODEX_PROXIED" ]\n')
+        self.run_sync()
+        text = config.read_text()
+        self.assertIn('notify = [ "/Apps/computer use", "turn-ended" ]', text)
+        self.assertIn('exclude = [ "KEEP_ME" ]', text)
+        self.assertNotIn("megai-notify", text)
+        self.assertIn("in sync", self.run_sync())
+
     def test_a_users_own_notify_program_and_proxy_are_kept(self):
         config = self.home / ".codex/config.toml"
         config.write_text('notify = ["/usr/local/bin/mine"]\n' + config.read_text())
