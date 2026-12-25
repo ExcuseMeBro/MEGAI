@@ -1,0 +1,56 @@
+{
+  "mcpServers": {
+    "brokan": {
+      "command": "__HOME__/.local/bin/brokan",
+      "args": [
+        "mcp"
+      ]
+    },
+    "engram": {
+      "command": "__HOME__/.local/bin/engram",
+      "args": [
+        "mcp",
+        "--tools=agent"
+      ],
+      "env": {
+        "ENGRAM_NO_UPDATE_CHECK": "1"
+      },
+      "description": "Persistent memory shared by all agents: mem_search and mem_context recall earlier decisions, mem_save stores durable facts."
+    },
+    "figma-console": {
+      "command": "__NODE__",
+      "args": [
+        "__HOME__/.local/share/figma-console-mcp/node_modules/figma-console-mcp/dist/local.js"
+      ],
+      "env": {
+        "FIGMA_ACCESS_TOKEN": "${FIGMA_ACCESS_TOKEN}",
+        "ENABLE_MCP_APPS": "true"
+      },
+      "description": "Figma design system as an API: read and write Figma files, variables, components, tokens, FigJam boards and slides, plus accessibility and design-code parity checks. Write tools need the Figma Desktop Bridge plugin running in Figma Desktop.",
+      "timeout": 120,
+      "exposure": "deferred"
+    },
+    "securitycontext": {
+      "url": "https://mcp.securitycontext.com"
+    },
+    "firecrawl": {
+      "command": "__HOME__/.cargo/bin/firecrawl-local",
+      "args": [
+        "mcp",
+        "--public-only"
+      ],
+      "description": "Firecrawl Local: scrape, crawl, map and batch-scrape web pages into clean markdown on this Mac (search/blocked pages fall back to Firecrawl Cloud).",
+      "timeout": 120,
+      "exposure": "deferred"
+    },
+    "argent": {
+      "command": "/opt/homebrew/bin/argent",
+      "args": [
+        "mcp"
+      ],
+      "description": "Argent (Software Mansion): drive and test apps on iOS simulators, Android emulators, devices, web and desktop: boot, tap, type, UI tree, screenshots, network, profiling, E2E flows; get-skill gives its usage guides.",
+      "timeout": 600,
+      "exposure": "deferred"
+    }
+  }
+}

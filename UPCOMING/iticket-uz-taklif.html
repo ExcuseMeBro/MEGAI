@@ -1,0 +1,119 @@
+<!doctype html>
+<html lang="uz">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Chipta platformasi — 25-noyabrgacha topshirish rejasi</title>
+  <style>
+    :root { --ink:#182535; --muted:#536171; --blue:#165d9d; --pale:#eaf3f9; --line:#d7e2e9; --paper:#fff; }
+    * { box-sizing:border-box; }
+    body { margin:0; background:#edf1f3; color:var(--ink); font:15px/1.5 Arial,Helvetica,sans-serif; }
+    .sheet { width:min(100%,210mm); min-height:297mm; margin:18px auto; padding:18mm; background:var(--paper); box-shadow:0 12px 40px #18253518; }
+    .topline,.footer,.split,.metric-row { display:flex; justify-content:space-between; gap:20px; }
+    .topline,.footer { font-size:12px; color:var(--muted); }
+    .topline { padding-bottom:16px; border-bottom:2px solid var(--ink); }
+    .brand { color:var(--blue); font-weight:800; letter-spacing:.02em; }
+    h1 { font-size:35px; line-height:1.12; letter-spacing:-.04em; margin:28px 0 12px; }
+    h2 { font-size:19px; letter-spacing:-.025em; margin:29px 0 12px; }
+    h3 { font-size:15px; margin:0 0 8px; }
+    p { margin:0 0 12px; }
+    .lead { max-width:67ch; color:var(--muted); font-size:16px; }
+    .tag { display:inline-block; padding:5px 10px; border-radius:6px; background:var(--pale); color:var(--blue); font-size:12px; font-weight:700; }
+    .metric-row { margin:27px 0; }
+    .metric { flex:1; padding:16px; border:1px solid var(--line); border-radius:12px; }
+    .metric strong { display:block; font-size:21px; letter-spacing:-.025em; }
+    .metric span,.small { font-size:12px; color:var(--muted); }
+    .note { padding:15px 18px; background:var(--pale); border-left:3px solid var(--blue); border-radius:0 9px 9px 0; }
+    .split > * { flex:1; }
+    ul { margin:8px 0 0; padding-left:19px; }
+    li { margin:5px 0; }
+    table { width:100%; border-collapse:collapse; font-size:13px; }
+    th { color:var(--muted); text-align:left; font-weight:700; }
+    th,td { padding:9px 7px; border-bottom:1px solid var(--line); vertical-align:top; }
+    th:last-child,td:last-child { text-align:right; white-space:nowrap; }
+    .timeline th:last-child,.timeline td:last-child { text-align:left; white-space:normal; }
+    .timeline tr:last-child td { font-weight:800; color:var(--blue); border-bottom:2px solid var(--blue); }
+    .step { display:grid; grid-template-columns:80px 1fr; gap:15px; padding:10px 0; border-bottom:1px solid var(--line); }
+    .step b { color:var(--blue); }
+    .footer { margin-top:30px; padding-top:12px; border-top:1px solid var(--line); }
+    a { color:var(--blue); text-decoration:none; }
+    .no-print { position:fixed; top:18px; right:18px; padding:10px 16px; background:var(--blue); color:#fff; border:0; border-radius:8px; cursor:pointer; font-weight:700; }
+    .no-print:focus-visible { outline:3px solid var(--ink); outline-offset:3px; }
+    @media (max-width:650px) {
+      .sheet { min-height:auto; margin:0; padding:25px 19px; }
+      h1 { font-size:29px; }
+      .metric-row,.split { flex-direction:column; gap:10px; }
+      .no-print { position:static; display:block; margin:15px auto; }
+    }
+    @page { size:A4; margin:0; }
+    @media print {
+      body { background:#fff; print-color-adjust:exact; -webkit-print-color-adjust:exact; }
+      .sheet { width:210mm; min-height:297mm; margin:0; padding:17mm 18mm; box-shadow:none; break-after:page; }
+      .sheet:last-child { break-after:auto; }
+      .no-print { display:none; }
+      h2,h3,.metric,.note,.step,tr { break-inside:avoid; }
+    }
+  </style>
+</head>
+<body>
+  <button class="no-print" type="button" onclick="window.print()">PDF sifatida saqlash</button>
+  <main class="sheet">
+    <header class="topline"><span class="brand">CHIPTA PLATFORMASI</span><span>O‘zbekiston · topshirish rejasi</span></header>
+    <span class="tag" style="margin-top:28px">Birinchi reliz bo‘yicha ish jadvali</span>
+    <h1>O‘zbekiston uchun<br>onlayn chipta platformasi</h1>
+    <p class="lead">iTicket.uz yo‘nalishidagi mahalliy web mahsulot: tadbirlar, WLCM orqali to‘lov, elektron chipta va kirishda QR tekshiruvi. 25-noyabrda topshiriladigan birinchi reliz to‘liq iTicket nusxasi emas.</p>
+    <div class="metric-row">
+      <div class="metric"><strong>30-oktabr</strong><span>Ish boshlanishi · 2026</span></div>
+      <div class="metric"><strong>19 ish kuni</strong><span>5 ta aniq bosqich</span></div>
+      <div class="metric"><strong>25-noyabr</strong><span>Pilot relizni topshirish · 2026</span></div>
+    </div>
+    <div class="note"><strong>Topshiriladigan natija:</strong> bitta tashkilotchining joysiz/zonali chiptalari uchun mobilga mos o‘zbekcha web-sayt, admin panel, WLCM to‘lovi va bir martalik QR tekshiruvi. Muddat <b>2026-yil 30-oktabrda boshlash</b> hamda zarur kirishlar o‘z vaqtida berilishiga bog‘liq.</div>
+    <h2>MVP tarkibi</h2>
+    <div class="split">
+      <section><h3>Xaridor tomoni</h3><ul>
+        <li>O‘zbekcha (lotin) mobilga mos katalog va qidiruv</li>
+        <li>Tadbir sahifasi, sana, manzil va chipta zonasi</li>
+        <li>+998 telefon, buyurtma va WLCM orqali to‘lov</li>
+        <li>Elektron chipta, QR va email xabarnoma</li>
+      </ul></section>
+      <section><h3>Boshqaruv tomoni</h3><ul>
+        <li>Tadbir, chipta turi va kvotani boshqarish</li>
+        <li>Bitta tashkilotchi uchun oddiy kabinet</li>
+        <li>Admin panel, savdo ro‘yxati va operator roli</li>
+        <li>Bir martalik QR skan va to‘lov holatlari</li>
+      </ul></section>
+    </div>
+    <h2>Topshirish sanalari</h2>
+    <table class="timeline"><thead><tr><th>Bosqich</th><th>Sana</th><th>Topshiriladigan natija</th></tr></thead><tbody>
+      <tr><td>1. Tayyorlov</td><td>30-okt. – 3-noy.</td><td>Talablar, ekranlar, WLCM va fiskal chek bo‘yicha mas’ul tomon aniqlanadi.</td></tr>
+      <tr><td>2. Asosiy tizim</td><td>4–10-noy.</td><td>Katalog, tadbir sahifasi, buyurtma, kabinet va admin ishlaydi.</td></tr>
+      <tr><td>3. To‘lov va QR</td><td>11–17-noy.</td><td>WLCM test muhiti, to‘lov holati, elektron chipta va QR skan tayyor.</td></tr>
+      <tr><td>4. Sinov va reliz</td><td>18–23-noy.</td><td>Sinov, xatolarni tuzatish, jonli muhitga chiqarish va pilot tadbir.</td></tr>
+      <tr><td>5. Qabul</td><td>24–25-noy.</td><td>Yakuniy tekshiruv, hujjatlar va ishlaydigan relizni topshirish.</td></tr>
+    </tbody></table>
+    <footer class="footer"><span>1 / 2 · Jadval: 30-oktabr – 25-noyabr 2026</span><span>Barcha sanalar 2026-yil</span></footer>
+  </main>
+  <section class="sheet">
+    <header class="topline"><span class="brand">ISH REJASI</span><span>Hajm · integratsiya · shartlar</span></header>
+    <h2>Bosqichlar bo‘yicha nazorat nuqtalari</h2>
+    <div class="step"><b>3-noy.</b><span>Tadbir kontenti, WLCM merchant kirishlari va fiskal chek mas’uliyati tasdiqlanadi.</span></div>
+    <div class="step"><b>10-noy.</b><span>Buyurtma va tadbirni boshqarish oqimi ko‘rib chiqiladi.</span></div>
+    <div class="step"><b>17-noy.</b><span>WLCM test to‘lovi va QR chiptaning sinov namoyishi o‘tkaziladi.</span></div>
+    <div class="step"><b>23-noy.</b><span>Jonli muhitdagi pilot va xatolar ro‘yxati yopiladi.</span></div>
+    <div class="step"><b>25-noy.</b><span>Ishlaydigan birinchi reliz hamda foydalanish yo‘riqnomasi topshiriladi.</span></div>
+    <h2>WLCM.uz to‘lov ulanishi</h2>
+    <div class="note">Buyurtma serverda yaratiladi → WLCM to‘lov jarayoni boshlanadi → server tasdiqni tekshiradi → chipta <b>faqat tasdiqlangan to‘lovdan keyin</b> chiqariladi. Takroriy xabarlar ikki marta chipta yaratmasligi, to‘lov muvaffaqiyatsiz bo‘lsa bron bo‘shatilishi kerak.</div>
+    <p class="small" style="margin-top:11px">WLCM hujjati, merchant kirishlari va test muhiti 3-noyabrgacha taqdim etilishi shart. Fiskal chekni kim berishi (platforma, tashkilotchi yoki provayder) shu sanagacha shartnoma va soliq maslahatchisi bilan aniqlanadi. Integratsiya tasdiqlanmasa, 25-noyabrda to‘lovsiz demo topshirilishi mumkin; jonli to‘lov sanasi qayta kelishiladi.</p>
+    <h2>25-noyabrdagi reliz chegarasi</h2>
+    <ul>
+      <li>Bitta tashkilotchi, o‘zbekcha (lotin), mobilga mos web-sayt va admin panel.</li>
+      <li>Joysiz/zonali chipta, to‘lovdan so‘ng elektron chipta, bir martalik QR kirish.</li>
+      <li>O‘rindiq xaritasi, native ilova, ko‘p tashkilotchi, ruscha interfeys, kassa va avtomatik qaytarim bu sanaga kirmaydi.</li>
+      <li>Sinov mezoni: tasdiqlangan to‘lov → bitta chipta; takroriy tasdiq → dublikat yo‘q; QR → faqat birinchi kirish haqiqiy.</li>
+      <li>Buyurtmachi tadbir ma’lumotlari, hosting, domen va merchant kirishlarini belgilangan muddatda taqdim etadi.</li>
+    </ul>
+    <p class="small" style="margin-top:17px">Mahsulot yo‘nalishi: <a href="https://iticket.uz/en/page/faq">iTicket FAQ</a>. To‘lov platformasi: <a href="https://wlcm.uz/">WLCM</a>. Hujjat — bajarish rejasi, to‘liq iTicket funksional tengligini va tashqi xizmatlarning tayyorligini kafolatlamaydi.</p>
+    <footer class="footer"><span>2 / 2 · Topshirish muddati: 25-noyabr 2026</span><span>PDF uchun tayyor</span></footer>
+  </section>
+</body>
+</html>

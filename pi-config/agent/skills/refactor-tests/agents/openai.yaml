@@ -1,0 +1,3 @@
+# Codex: may run implicitly when the user asks to refactor or speed up tests; also $refactor-tests.
+policy:
+  allow_implicit_invocation: true

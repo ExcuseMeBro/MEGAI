@@ -1,0 +1,10 @@
+{
+  "name": "megai-pi-defaults",
+  "private": true,
+  "version": "1.0.0",
+  "description": "Pinned packages for the clean MEGAI Pi profile",
+  "dependencies": {
+    "pi-mcp-adapter": "2.33.0",
+    "pi-web-access": "0.29.0"
+  }
+}
