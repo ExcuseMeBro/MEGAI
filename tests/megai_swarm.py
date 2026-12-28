@@ -65,6 +65,8 @@ class Swarm(unittest.TestCase):
     # -- CLI
 
     def cli(self, *args, stdin="", ok=True):
+        if args[0] == "reserve" and "--thread" not in args:
+            args = (*args, "--thread", CAPTAIN)
         env = {**os.environ, "MEGAI_SWARM_HOME": str(self.dir / "home"), "T3_STATE_DB": str(self.db)}
         done = subprocess.run([sys.executable, "-B", str(CLI), *args], input=stdin, env=env,
                               capture_output=True, text=True, timeout=30)
@@ -102,7 +104,7 @@ class Swarm(unittest.TestCase):
         self.say(f"ok {code}", at="2000-01-01T00:00:00.000Z")
         self.say(f"do not launch, not ok {code}")
         self.assertIn("no message from the user", self.cli("approve", swarm, ok=False))
-        self.say(f"ok {code}, start")
+        self.say(f"ok {code}")
         self.cli("approve", swarm)
         self.assertIn("slot 1: a", self.cli("reserve", swarm, "a"))
 
@@ -233,6 +235,90 @@ class Swarm(unittest.TestCase):
         self.assertIn("cannot read T3 state", self.cli("reserve", swarm, "a", ok=False))
         self.db.unlink()
         self.assertIn("T3 state not found", self.cli("reserve", swarm, "a", ok=False))
+
+
+    # -- review findings
+
+    def test_a_quoted_or_conditional_reply_does_not_approve(self):
+        swarm, code = self.propose()
+        for reply in (f"> ok {code}\nDo not start yet", f"ok {code}?", f"ok {code} but not yet", f"ok {code}, start"):
+            self.say(reply)
+        self.assertIn("no message from the user", self.cli("approve", swarm, ok=False))
+        self.say(f"  OK {code}. ")
+        self.cli("approve", swarm)
+
+    def test_a_finished_agent_without_usage_is_not_free_and_a_vanished_one_blocks(self):
+        swarm = self.approved(limits={"tokens": 200_000})
+        task = self.start(swarm, "a", 1)
+        self.sql("update orchestration_v2_projection_subagents set status='completed' where subagent_id=?", task)
+        self.cli("accept", swarm, "1")
+        self.assertIn("Spend limit reached", self.cli("reserve", swarm, "b", ok=False))
+        self.sql("delete from orchestration_v2_projection_subagents where subagent_id=?", task)
+        self.assertIn("no longer shows", self.cli("reserve", swarm, "b", ok=False))
+        self.assertIn("spend unmeasurable", self.cli("end", swarm, "--stopped", "gone"))  # it can still be closed
+
+    def test_a_wrong_or_unreadable_model_blocks_until_it_is_rejected(self):
+        swarm = self.approved()
+        self.cli("reserve", swarm, "a")
+        task = self.delegate(model="model-b")
+        self.cli("attach", swarm, "1", task, ok=False)
+        self.assertIn("Model limit reached", self.cli("reserve", swarm, "b", ok=False))
+        self.settle(task)
+        self.assertIn("reject", self.cli("accept", swarm, "1", ok=False))
+        self.cli("reject", swarm, "1", "--note", "wrong model")
+        self.sql("update orchestration_v2_projection_threads set payload_json=? where thread_id=?",
+                 json.dumps({"modelSelection": {"model": "model-b"}}), CAPTAIN)
+        self.assertIn("Model limit reached", self.cli("reserve", swarm, "b", ok=False))  # captain switched model
+        self.sql("update orchestration_v2_projection_threads set payload_json=? where thread_id=?",
+                 json.dumps({"modelSelection": {"model": MODEL}}), CAPTAIN)
+        self.cli("reserve", swarm, "b")
+        unknown = self.delegate()
+        self.sql("delete from orchestration_v2_projection_threads where thread_id=?", "child-2")
+        self.assertIn("cannot be verified", self.cli("attach", swarm, "2", unknown, ok=False))
+
+    def test_an_agent_started_while_approval_was_pending_is_seen(self):
+        swarm, code = self.propose()
+        early = self.delegate()
+        self.sql("update orchestration_v2_projection_subagents set started_at=? where subagent_id=?",
+                 "2098-01-01T00:00:00.000Z", early)
+        self.say(f"ok {code}")
+        self.cli("approve", swarm)
+        self.assertIn(early, self.cli("reserve", swarm, "a", ok=False))
+        self.assertIn("attached", self.cli("adopt", swarm, early))
+
+    def test_the_target_counts_only_when_measured_after_the_last_wave(self):
+        metric = {"name": "ms", "baseline": 100, "target": 50}
+        swarm = self.approved("hillclimb", metric=metric, limits={"agents": 9, "waves": 9})
+        self.cli("measure", swarm, "40")
+        task = self.start(swarm, "try", 1)
+        self.assertIn("still", self.cli("measure", swarm, "40", ok=False))
+        self.settle(task)
+        self.cli("accept", swarm, "1")
+        self.assertIn("after wave 1", self.cli("end", swarm, "--met", "done", ok=False))
+        self.cli("measure", swarm, "100")
+        self.cli("measure", swarm, "100")  # a second reading of one wave is not a second stalled wave
+        self.cli("reserve", swarm, "try")
+
+    def test_numbers_must_be_finite(self):
+        swarm = self.approved(metric={"name": "ms", "baseline": 100, "target": 50})
+        for value in ("nan", "inf", "-inf"):
+            self.assertIn("finite", self.cli("measure", swarm, "--", value, ok=False))
+        for bad in ('"metric": {"name": "m", "baseline": NaN, "target": 1}, "limits": ' + json.dumps(LIMITS),
+                    '"limits": ' + json.dumps(LIMITS).replace('"hours": 4', '"hours": Infinity')):
+            self.cli("propose", "--thread", CAPTAIN, stdin='{"title": "t", "proof": "p", %s}' % bad, ok=False)
+
+    def test_only_the_owning_thread_reserves_and_sees_its_swarm(self):
+        swarm = self.approved()
+        self.thread("other", MODEL)
+        self.assertIn("another thread", self.cli("reserve", swarm, "a", "--thread", "other", ok=False))
+        self.assertNotIn(swarm, self.cli("status", "--thread", "other"))
+        self.assertIn(swarm, self.cli("status", "--thread", CAPTAIN))
+
+    def test_the_same_folder_spelled_differently_still_overlaps(self):
+        for other in ("./src/web", "src//web", "src/./web/", "src/api/../web", "/src/web"):
+            parts = [{"name": "a", "paths": ["src/web"]}, {"name": "b", "paths": [other]}]
+            spec = {"title": "t", "proof": "p", "shape": "build", "parts": parts, "limits": LIMITS}
+            self.cli("propose", "--thread", CAPTAIN, stdin=json.dumps(spec), ok=False)
 
 
 if __name__ == "__main__":

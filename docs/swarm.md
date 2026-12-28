@@ -7,18 +7,18 @@ waves of `delegate_task` agents and checks each result. `/mgoal` is the same wit
 ```text
 /swarm Move the remaining 12 screens to the new table component
 /mgoal test suite under 60 s
-megai-swarm status            # goals, limits, spend, agents (--all includes ended)
+megai-swarm status            # goals, limits, spend, agents (--all includes ended, --thread one captain)
 ```
 
 ## What the ledger enforces
 
 | Rule | Source of truth |
 | --- | --- |
-| Approval only by a message you typed after the proposal (`ok CODE`); new limits need a new one | T3 messages, `createdBy: user` |
-| Spend: fresh tokens (uncached input + output) of the captain and crew; unfinished agents are assumed to cost the swarm's average (150k at first) | T3 turn usage |
+| Approval only by a whole message you typed after the proposal (`ok CODE`, nothing else); new limits need a new one | T3 messages, `createdBy: user` |
+| Spend: fresh tokens (uncached input + output) of the captain and crew; unfinished agents are assumed to cost the swarm's average (150k at first), and so is a finished one without usage data | T3 turn usage |
 | Agents in total, at once, waves, hours, allowed models | ledger + T3 task status and child model |
-| No next wave while a finished result is unjudged or an agent runs outside the ledger | T3 tasks |
-| Hillclimb: measure between waves, stop after two waves without a new best; `met` needs the target | ledger |
+| No next wave while a result is unjudged, an agent runs a wrong or unverifiable model, or one started since the proposal is outside the ledger | T3 tasks |
+| Only the owning thread reserves. A metric is measured after each judged wave; a hillclimb stops after two waves without a new best; `met` needs the target after the last wave | ledger |
 | Sweep and build are `met` only when every item or part was accepted; build parts may not share paths | ledger |
 
 Limits are checked before each wave. They cannot stop an agent that is already running, so one wave can

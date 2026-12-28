@@ -11,7 +11,9 @@ import datetime
 import fcntl
 import hashlib
 import json
+import math
 import os
+import posixpath
 import re
 import secrets
 import sqlite3
@@ -55,8 +57,8 @@ class T3:
     def model(self, thread):
         row = self.rows("select json_extract(payload_json,'$.modelSelection.model') "
                         "from orchestration_v2_projection_threads where thread_id=?", thread)
-        if not row:
-            raise Refused(f"T3 has no thread {thread}")
+        if not row or not row[0][0]:
+            raise Refused(f"T3 shows no model for thread {thread}; it cannot be verified")
         return row[0][0]
 
     def task(self, task):
@@ -70,12 +72,13 @@ class T3:
             "where thread_id=? and coalesce(started_at, updated_at)>=?", thread, since)]
 
     def tokens(self, thread, since=""):
-        """Fresh tokens: uncached input plus output of every finished turn of a thread."""
+        """Fresh tokens (uncached input plus output) of finished turns, and how many turns reported any."""
         usage = "coalesce(json_extract(payload_json,'$.turnTokenUsage.%s'),0)"
         return self.rows(
-            f"select coalesce(sum({usage % 'inputTokens'} - {usage % 'cachedInputTokens'} + "
-            f"{usage % 'outputTokens'}),0) from orchestration_v2_projection_provider_turns "
-            "where thread_id=? and coalesce(started_at,'')>=?", thread, since)[0][0]
+            f"select coalesce(sum(max(0, {usage % 'inputTokens'} - {usage % 'cachedInputTokens'}) + "
+            f"{usage % 'outputTokens'}),0), count(case when json_type(payload_json,'$.turnTokenUsage.inputTokens') "
+            "in ('integer','real') then 1 end) from orchestration_v2_projection_provider_turns "
+            "where thread_id=? and coalesce(started_at,'')>=?", thread, since)[0]
 
     def human_reply(self, thread, since, code):
         """A message a person typed after the proposal; agent, system and scheduled ones never count."""
@@ -84,7 +87,8 @@ class T3:
                 "where thread_id=? and role='user' and created_at>? "
                 "and json_extract(payload_json,'$.createdBy')='user' "
                 "and json_extract(payload_json,'$.scheduledTaskId') is null order by created_at desc", thread, since):
-            if re.match(rf"\W*ok\s+{code}\b", text or "", re.IGNORECASE):
+            # The whole message, so a quote, a question or "ok CODE but wait" is not an approval.
+            if re.fullmatch(rf"[\s`*]*ok\s+{code}[\s`*.!]*", text or "", re.IGNORECASE):
                 return at, text.strip()
         return None
 
@@ -131,14 +135,18 @@ def text(value, name):
     return value.strip()
 
 
+def number(value):
+    return type(value) in (int, float) and math.isfinite(value)
+
+
 def check_limits(limits):
     if set(limits) - set(LIMITS):
         raise Refused(f"unknown limits: {', '.join(sorted(set(limits) - set(LIMITS)))}")
     for name in ("agents", "concurrent", "waves"):
         if type(limits.get(name)) is not int or limits[name] < 1:
             raise Refused(f"limits.{name} must be a whole number of at least 1")
-    if type(limits.get("hours")) not in (int, float) or not limits["hours"] > 0:
-        raise Refused("limits.hours must be above 0")
+    if not number(limits.get("hours")) or not limits["hours"] > 0:
+        raise Refused("limits.hours must be a finite number above 0")
     if "tokens" not in limits or not (limits["tokens"] is None or type(limits["tokens"]) is int and limits["tokens"] > 0):
         raise Refused("limits.tokens must be a whole number, or null for no spend limit")
     limits.setdefault("models", [])
@@ -159,9 +167,8 @@ def check_spec(spec):
         raise Refused("a hillclimb needs a metric")
     if metric:
         text(metric.get("name"), "metric.name")
-        if any(type(metric.get(k)) not in (int, float) for k in ("baseline", "target")) \
-                or metric["baseline"] == metric["target"]:
-            raise Refused("metric needs a measured baseline and a different target, both numbers")
+        if not all(number(metric.get(k)) for k in ("baseline", "target")) or metric["baseline"] == metric["target"]:
+            raise Refused("metric needs a measured baseline and a different target, both finite numbers")
     if shape == "sweep":
         items = spec.get("items")
         if not items or len({text(i, "item") for i in items}) != len(items):
@@ -172,16 +179,18 @@ def check_spec(spec):
             raise Refused("a build needs at least two uniquely named parts")
         seen = []
         for part in parts:
-            if not part.get("paths"):
-                raise Refused(f"part {part['name']} owns no paths")
+            if not isinstance(part.get("paths"), list) or not part["paths"]:
+                raise Refused(f"part {part['name']} needs a list of paths it owns")
             for path in part["paths"]:
-                clean = text(path, "path").strip("/") + "/"
-                if "*" in clean or ".." in clean.split("/") or clean in ("./", "/"):
+                clean = posixpath.normpath(text(path, "path"))
+                pieces = tuple(clean.split("/"))
+                if "*" in clean or clean.startswith("/") or pieces[0] in (".", ".."):
                     raise Refused(f"path {path} must be a plain file or folder inside the repository")
                 for other, owner in seen:
-                    if owner != part["name"] and (clean.startswith(other) or other.startswith(clean)):
+                    shared = min(len(pieces), len(other))
+                    if owner != part["name"] and pieces[:shared] == other[:shared]:
                         raise Refused(f"parts {owner} and {part['name']} overlap at {path}")
-                seen.append((clean, part["name"]))
+                seen.append((pieces, part["name"]))
     return spec, check_limits(spec.pop("limits", None) or {})
 
 
@@ -212,22 +221,25 @@ def spend(s, t3):
     """(measured fresh tokens of the captain and its crew, assumed cost of one unfinished agent)."""
     crew, finished = 0, []
     for slot in s["slots"]:
-        task = slot["task"] and t3.task(slot["task"])
-        if task and task[1]:
-            used = t3.tokens(task[1])
-            crew += used
-            if task[2] in SETTLED and used:
-                finished.append(used)
-    own = t3.tokens(s["thread"], s["approved_at"]) if s["approved_at"] else 0
+        if not slot["task"]:
+            continue
+        task = t3.task(slot["task"])
+        if not task:
+            raise Refused(f"T3 no longer shows task {slot['task']}; its spend cannot be measured")
+        used, reported = t3.tokens(task[1]) if task[1] else (0, 0)
+        if task[2] in SETTLED:
+            if not reported:
+                used = PER_AGENT  # finished without usage data is assumed spent, never free
+            finished.append(used)
+        crew += used
+    own = t3.tokens(s["thread"], s["approved_at"])[0] if s["approved_at"] else 0
     return crew + own, (sum(finished) // len(finished) if len(finished) > 1 else PER_AGENT)
 
 
 def untracked(s, t3):
-    """Agents the captain started after approval that no swarm of its thread recorded."""
-    if not s["approved_at"]:
-        return []
+    """Agents the captain started since the proposal that no swarm of its thread recorded."""
     known = {x["task"] for other in every() if other["thread"] == s["thread"] for x in other["slots"]}
-    return [task for task in t3.crew(s["thread"], s["approved_at"]) if task not in known]
+    return [task for task in t3.crew(s["thread"], s["created_at"]) if task not in known]
 
 
 def allowed(s):
@@ -239,14 +251,22 @@ def better(s, a, b):
     return a < b if metric["target"] < metric["baseline"] else a > b
 
 
+def measured(s):
+    """Whether the latest reading covers the last wave."""
+    return bool(s["measures"]) and s["measures"][-1]["wave"] == wave(s)
+
+
 def reached(s):
     metric = s["spec"]["metric"]
-    return bool(s["measures"]) and not better(s, metric["target"], s["measures"][-1]["value"])
+    return measured(s) and not better(s, metric["target"], s["measures"][-1]["value"])
 
 
 def stalled(s):
+    """Waves without a new best; a later reading of the same wave replaces the earlier one."""
     best, flat = s["spec"]["metric"]["baseline"], 0
-    for m in s["measures"]:
+    for number, m in sorted({m["wave"]: m for m in s["measures"]}.items()):
+        if not number:
+            continue
         if better(s, m["value"], best):
             best, flat = m["value"], 0
         elif m["revision"] == s["revision"]:
@@ -300,12 +320,16 @@ def card(s, t3):
 
 
 def report(s, t3):
-    spent, _ = spend(s, t3)
+    try:
+        spent = millions(spend(s, t3)[0])
+    except Refused:  # status and end must still work
+        spent = "unmeasurable"
     limits = s["limits"]
     elapsed = hours_since(s["approved_at"]) if s["approved_at"] else 0
     out = [f"{s['id']} [{s['status']}] {s['spec']['shape']}: {s['spec']['title']}",
+           f"  captain thread: {s['thread']}",
            f"  proof: {s['spec']['proof']}",
-           f"  spend {millions(spent)}/{millions(limits['tokens'])}, agents {len(live(s))}/{limits['agents']}, "
+           f"  spend {spent}/{millions(limits['tokens'])}, agents {len(live(s))}/{limits['agents']}, "
            f"running {len(busy(s, t3))}/{limits['concurrent']}, waves {wave(s)}/{limits['waves']}, "
            f"hours {elapsed:.1f}/{limits['hours']}, models {', '.join(map(str, allowed(s)))}"]
     if s["status"] == "proposed":
@@ -347,10 +371,15 @@ def add_slot(s, label, number):
     return slot
 
 
-def reserve(s, t3, labels, model):
+def reserve(s, t3, labels, model, thread):
     need(s, "active")
+    if thread != s["thread"]:
+        raise Refused(f"{s['id']} belongs to another thread; its captain is {s['thread']}")
     limits, count = s["limits"], len(labels)
     open_slots = [x for x in live(s) if not x["verdict"]]
+    for x in open_slots:
+        if x.get("violation"):
+            raise Refused(f"Model limit reached: slot {x['n']} {x['violation']}; task_cancel it and reject it")
     review = [str(x["n"]) for x in open_slots if state(x, t3) in SETTLED]
     if review:
         raise Refused(f"Review first: slot {', '.join(review)} finished without accept or reject")
@@ -358,7 +387,7 @@ def reserve(s, t3, labels, model):
     if lost:
         raise Refused(f"Untracked agents: adopt or cancel them first: {', '.join(lost)}")
     running = len(busy(s, t3))
-    model = model or s["model"]
+    model = model or t3.model(s["thread"])  # children inherit the captain's current selection
     if hours_since(s["approved_at"]) >= limits["hours"]:
         raise Refused(f"Time limit reached: {limits['hours']} hours")
     if len(live(s)) + count > limits["agents"]:
@@ -380,7 +409,7 @@ def reserve(s, t3, labels, model):
         if bad or len(set(labels)) != count:
             raise Refused(f"not open work: {', '.join(bad) or 'a label is repeated'}")
     if s["spec"]["shape"] == "hillclimb" and wave(s):
-        if not any(m["wave"] == wave(s) for m in s["measures"]):
+        if not measured(s):
             raise Refused(f"measure the metric after wave {wave(s)} before starting another")
         if stalled(s):
             raise Refused(f"No progress: {STALL} measured waves without a new best; revise the plan or end")
@@ -388,24 +417,25 @@ def reserve(s, t3, labels, model):
     return [add_slot(s, label, number) for label in labels]
 
 
-def register(s, t3, slot, task_id):
-    """Bind a T3 task to a slot; returns why its model is not allowed, if it is not."""
+def register(s, t3, slot, task_id, since):
+    """Bind a T3 task started after `since` to a slot; returns why its model is not allowed, if it is not."""
     task = t3.task(task_id)
     if not task or task[0] != s["thread"]:
         raise Refused(f"T3 shows no task {task_id} started by this captain thread")
-    if task[3] < s["approved_at"]:
-        raise Refused("that task started before this swarm was approved")
+    if task[3] < since:
+        raise Refused("that task is older than this slot allows; adopt it instead")
     if any(x["task"] == task_id for other in every() for x in other["slots"]) \
             or any(x["task"] == task_id for x in s["slots"]):
         raise Refused("that task is already recorded")
     slot["task"] = task_id
     try:
-        model = task[1] and t3.model(task[1])
-    except Refused:  # a provider-native subagent has no T3 thread of its own
+        model = t3.model(task[1]) if task[1] else None
+    except Refused:  # no thread of its own, or T3 recorded no model
         model = None
-    if model and model not in allowed(s):
-        slot["note"] = f"model {model} is not allowed"
-        return f"Model limit reached: task_cancel {task_id} now, then reject slot {slot['n']}"
+    if model not in allowed(s):
+        slot["violation"] = f"runs model {model}, not allowed" if model else "runs a model that cannot be verified"
+        slot["note"] = slot["violation"]
+        return f"Model limit reached: {slot['violation']}; task_cancel {task_id} now, then reject slot {slot['n']}"
     return None
 
 
@@ -417,6 +447,8 @@ def finish(s, t3, met, proof):
             raise Refused("agents are still running")
         if any(not x["verdict"] for x in live(s)) or untracked(s, t3):
             raise Refused("every agent result needs accept or reject before the goal is met")
+        if s["spec"].get("metric") and not measured(s):
+            raise Refused(f"measure the metric after wave {wave(s)} first")
         if s["spec"].get("metric") and not reached(s):
             raise Refused("the last measured value has not reached the target")
         missing = [w for w in work(s) if w not in accepted(s)]
@@ -429,7 +461,8 @@ def finish(s, t3, met, proof):
 def run(args, stdin):
     if args.command in ("status", "list"):
         swarms = [load(args.swarm)] if getattr(args, "swarm", None) else \
-            [s for s in every() if args.all or s["status"] not in ("met", "stopped")]
+            [s for s in every() if (args.all or s["status"] not in ("met", "stopped"))
+             and args.thread in (None, s["thread"])]
         if not swarms:
             return "No open goals or swarms."
         t3 = T3()
@@ -439,8 +472,9 @@ def run(args, stdin):
         spec, limits = check_spec(json.loads(stdin.read()))
         model = t3.model(args.thread)
         s = {"id": "sw-" + secrets.token_hex(4), "thread": args.thread, "model": model, "spec": spec,
-             "limits": limits, "revision": 1, "status": "proposed", "pending_since": now(), "approved_at": None,
+             "limits": limits, "revision": 1, "status": "proposed", "created_at": now(), "approved_at": None,
              "approvals": [], "slots": [], "measures": [], "notes": [], "result": None}
+        s["pending_since"] = s["created_at"]
         save(s)
         return card(s, t3)
     s = load(args.swarm)
@@ -462,7 +496,7 @@ def run(args, stdin):
         s["status"], s["pending_since"] = "proposed", now()
         out = card(s, t3)
     elif args.command == "reserve":
-        slots = reserve(s, t3, args.label, args.model)
+        slots = reserve(s, t3, args.label, args.model, args.thread)
         out = "\n".join(f"slot {x['n']}: {x['label']}" for x in slots) + \
             "\nStart one delegate_task per slot (the child must not delegate), then attach its taskId."
     elif args.command in ("attach", "adopt"):
@@ -475,7 +509,8 @@ def run(args, stdin):
                 raise Refused(f"slot {args.slot} is not waiting for a task")
         else:
             slot = add_slot(s, args.label, max(wave(s), 1))
-        problem = register(s, t3, slot, args.task)
+        since = s["approved_at"] if args.command == "attach" else s["created_at"]
+        problem = register(s, t3, slot, args.task, since)
         if problem:
             save(s)
             raise Refused(problem)
@@ -490,12 +525,18 @@ def run(args, stdin):
         slot = slot_of(s, args.slot)
         if slot["verdict"] or state(slot, t3) not in SETTLED:
             raise Refused(f"slot {args.slot} is {state(slot, t3)}; judge only a finished, unjudged agent")
+        if args.command == "accept" and slot.get("violation"):
+            raise Refused(f"slot {args.slot} {slot['violation']}; reject it")
         slot["verdict"], slot["note"] = args.command + "ed", args.note
         out = f"slot {args.slot} {slot['verdict']}"
     elif args.command == "measure":
         need(s, "active")
         if not s["spec"].get("metric"):
             raise Refused("this goal has no metric")
+        if not math.isfinite(args.value):
+            raise Refused("a measurement must be a finite number")
+        if any(not x["verdict"] for x in live(s)):
+            raise Refused("measure the integrated result: agents are still running or unjudged")
         s["measures"].append({"value": args.value, "at": now(), "wave": wave(s), "revision": s["revision"]})
         out = "Target reached." if reached(s) else "No progress; stop and rethink." if stalled(s) else "Recorded."
     elif args.command == "note":
@@ -535,6 +576,7 @@ def parser():
     cmd = add("reserve", "one wave: a slot per label")
     cmd.add_argument("label", nargs="+")
     cmd.add_argument("--model")
+    cmd.add_argument("--thread", required=True, help="the captain's own thread id")
     cmd = add("attach", "bind a started task to its slot")
     cmd.add_argument("slot", type=int)
     cmd.add_argument("task")
@@ -558,6 +600,7 @@ def parser():
         cmd = add(name, "goals, limits, spend and agents", False)
         cmd.add_argument("swarm", nargs="?")
         cmd.add_argument("--all", action="store_true", help="include ended ones")
+        cmd.add_argument("--thread", help="only this captain's goals")
     return p
 
 
