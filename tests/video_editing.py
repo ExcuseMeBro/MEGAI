@@ -26,6 +26,50 @@ class VideoTests(unittest.TestCase):
         self.assertEqual("".join(part.text for part in run.clusters), "Whichbluelookslighter?")
         self.assertGreater(run.select("blue").ink[0], run.select("Which").ink[2])
 
+    def test_delayed_audio(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            work = Path(tmp)
+            src = work / "delayed.mp4"
+            # A visible flash and a tone both start at source t=1.0.
+            subprocess.run(["ffmpeg", "-v", "error", "-f", "lavfi", "-i",
+                            "color=black:s=160x90:r=30:d=3,drawbox=color=white:t=fill:enable='gte(t,1)'",
+                            "-itsoffset", "1", "-f", "lavfi", "-i", "sine=440:d=2",
+                            "-c:v", "libx264", "-c:a", "aac", src], check=True)
+            subprocess.run([sys.executable, "-B", VIDEO / "reel.py", src, work / "cut",
+                            "--clip", "0.5:2.5"], check=True)
+            base = ["ffmpeg", "-v", "error", "-i", work / "cut/reel.mp4"]
+            frames = subprocess.check_output(base + ["-vf", "scale=2:2", "-pix_fmt", "gray",
+                                                     "-f", "rawvideo", "-"])
+            self.assertLess(frames[4 * 12], 20)
+            self.assertGreater(frames[4 * 17], 230)
+            audio = subprocess.check_output(base + ["-ac", "1", "-ar", "8000", "-f", "u8", "-"])
+            first = next(i for i, a in enumerate(audio) if abs(a - 128) > 5)
+            self.assertAlmostEqual(first / 8000, 0.5, delta=0.05)
+
+    def test_audio_tail_does_not_mask_missing_picture(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            work = Path(tmp)
+            src = work / "short.mp4"
+            subprocess.run(["ffmpeg", "-v", "error", "-f", "lavfi", "-i",
+                            "color=black:s=160x90:r=30:d=1", "-f", "lavfi", "-i", "sine=440:d=3",
+                            "-c:v", "libx264", "-c:a", "aac", src], check=True)
+            done = subprocess.run([sys.executable, "-B", VIDEO / "reel.py", src, work / "cut"],
+                                  capture_output=True, text=True, timeout=20)
+            self.assertNotEqual(done.returncode, 0)
+            self.assertIn("picture", done.stderr.lower())
+            self.assertFalse((work / "cut").exists())
+
+    def test_word_across_join_and_deliberate_replay(self):
+        sys.path.insert(0, str(VIDEO))
+        import reel
+        with tempfile.TemporaryDirectory() as tmp:
+            words = Path(tmp) / "text.json"
+            words.write_text('[["Salom",0.8,1.2]]')
+            cut = reel.captions(words, reel.schedule([[0, 1], [1, 2], [0, 2]], 2))
+            self.assertEqual(cut.count("Salom"), 2)
+            self.assertIn("00:00:00,800 --> 00:00:01,200", cut)
+            self.assertIn("00:00:02,800 --> 00:00:03,200", cut)
+
     def test_silent_plan_and_invalid_ranges(self):
         with tempfile.TemporaryDirectory() as tmp:
             work = Path(tmp)
@@ -47,8 +91,56 @@ class VideoTests(unittest.TestCase):
                 self.assertNotEqual(subprocess.run(cmd, capture_output=True).returncode, 0)
                 self.assertFalse((work / "bad").exists())
 
+    def test_tampered_pack_is_not_a_cache_hit(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            folder = Path(tmp) / ".local/share/megai-video/packs/escapement-02cf7a489e10-285ccb18b66b"
+            for path in ("lib", "shots", "tools"):
+                (folder / path).mkdir(parents=True)
+            for path in ("LICENSE", "BRIEF.md", "shotlist.json", "tools/exposure_check.py"):
+                (folder / path).write_text("modified")
+            result = subprocess.run([sys.executable, "-B", VIDEO / "library.py", "escapement"],
+                                    env={"HOME": tmp}, capture_output=True, text=True)
+            self.assertNotEqual(result.returncode, 0)
+            self.assertIn("integrity", result.stderr.lower())
+
+    def test_review_uses_display_rotation(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            work = Path(tmp)
+            source = work / "landscape.mp4"
+            portrait = work / "portrait.mp4"
+            subprocess.run(["ffmpeg", "-v", "error", "-f", "lavfi", "-i",
+                            "testsrc2=s=320x180:r=30:d=2", "-c:v", "libx264", source], check=True)
+            subprocess.run(["ffmpeg", "-v", "error", "-display_rotation:v:0", "90", "-i", source,
+                            "-c", "copy", portrait], check=True)
+            subprocess.run([sys.executable, "-B", SKILLS / "cinetic-studio/scripts/review.py", portrait,
+                            "--silent", "--size", "180x320", "--out", work / "review"],
+                           stdout=subprocess.DEVNULL, check=True)
+            report = json.loads((work / "review/report.json").read_text())
+            self.assertEqual(report["dimensions"], [180, 320])
+
+    def test_clip_order_in_picture_and_audio(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            work = Path(tmp)
+            src = work / "markers.mp4"
+            subprocess.run(["ffmpeg", "-v", "error", "-f", "lavfi", "-i",
+                            "color=black:s=160x90:r=30:d=2,drawbox=color=white:t=fill:enable='gte(t,1)'",
+                            "-f", "lavfi", "-i", "sine=300:d=1[a];sine=600:d=1[b];[a][b]concat=v=0:a=1",
+                            "-c:v", "libx264", "-c:a", "aac", src], check=True)
+            subprocess.run([sys.executable, "-B", VIDEO / "reel.py", src, work / "cut",
+                            "--clip", "1:1.5", "--clip", "0:0.5"], check=True)
+            base = ["ffmpeg", "-v", "error", "-i", work / "cut/reel.mp4"]
+            picture = subprocess.check_output(base + ["-vf", "scale=2:2", "-pix_fmt", "gray",
+                                                       "-f", "rawvideo", "-"])
+            self.assertGreater(picture[4 * 7], 230)
+            self.assertLess(picture[4 * 22], 20)
+            audio = subprocess.check_output(base + ["-ac", "1", "-ar", "8000", "-f", "u8", "-"])
+            for start, frequency in ((800, 600), (4800, 300)):
+                samples = audio[start:start+2000]
+                rising = sum(a < 128 <= b for a, b in zip(samples, samples[1:]))
+                self.assertAlmostEqual(rising * 4, frequency, delta=8)
+
     def test_snapshot_routes_without_network(self):
-        config = json.loads((ROOT / "pi-config/agent/settings.json").read_text())
+        config = json.loads((SKILLS.parent / "settings.json").read_text())
         for name in ("video-editing", "cinetic-studio"):
             self.assertIn(f"+skills/{name}/SKILL.md", config["skills"])
             self.assertTrue((SKILLS / name / "SKILL.md").is_file())

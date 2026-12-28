@@ -21,13 +21,19 @@ def transcribe(source, language):
                    split_on_word=True, max_len=1, print_progress=False,
                    redirect_whispercpp_logs_to=None, context_params={"use_gpu": False})
     pcm = subprocess.check_output(["ffmpeg", "-nostdin", "-v", "error", *LOCAL, "-i", source,
-                                   "-map", "0:a:0", "-ac", "1", "-ar", "16000", "-f", "f32le", "-"])
+                                   "-map", "0:a:0", "-af",
+                                   "asetpts=PTS-STARTPTS,aresample=16000:async=1:first_pts=0",
+                                   "-ac", "1", "-ar", "16000", "-f", "f32le", "-"])
     samples = np.frombuffer(pcm, dtype=np.float32)
     if not samples.size or not np.max(np.abs(samples)) > 0.0001:
         raise ValueError("Empty or silent audio")
+    # Keep leading container silence out of Whisper's first token. Convert
+    # sample-relative timestamps back to the same source clock as the edit.
+    offset = tracks["audio"]
     words = []
     for seg in engine.transcribe(samples):
-        start, end = seg.t0 / 100, min(duration, seg.t1 / 100)
+        start = max(0, offset + seg.t0 / 100)
+        end = min(duration, offset + seg.t1 / 100)
         if seg.text.strip() and 0 <= start < end:
             words.append([seg.text.strip(), start, end])
     if not words:

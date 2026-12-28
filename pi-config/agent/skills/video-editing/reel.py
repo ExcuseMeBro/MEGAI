@@ -13,13 +13,21 @@ SIZES = {"9:16": (1080, 1920), "16:9": (1920, 1080), "1:1": (1080, 1080), "4:5":
 LOCAL = ["-protocol_whitelist", "file", "-format_whitelist", "mov,matroska,avi,mpegts,webm,mp4,wav,mp3,flac,aiff"]
 
 
-def probe(path):
+def probe(path, expected_frames=None):
     if not path.is_file():
         raise ValueError("Expected a local media file")
     data = json.loads(subprocess.check_output([
-        "ffprobe", "-v", "error", *LOCAL, "-show_entries", "format=duration:stream=codec_type",
+        "ffprobe", "-v", "error", *LOCAL, *(["-count_frames"] if expected_frames else []),
+        "-show_entries", "format=duration,start_time:stream=codec_type,start_time,nb_read_frames",
         "-of", "json", path]))
-    tracks = {s["codec_type"] for s in data["streams"]}
+    if expected_frames:
+        frames = [s.get("nb_read_frames") for s in data["streams"] if s["codec_type"] == "video"]
+        if frames != [str(expected_frames)]:
+            raise ValueError(f"Incomplete picture: expected {expected_frames} frames, decoded {frames}")
+    origin = float(data["format"].get("start_time", 0))
+    tracks = {}
+    for stream in data["streams"]:
+        tracks.setdefault(stream["codec_type"], float(stream.get("start_time", origin)) - origin)
     duration = float(data["format"]["duration"])
     if not math.isfinite(duration) or duration <= 0:
         raise ValueError("Missing media duration")
@@ -37,6 +45,10 @@ def schedule(ranges, duration):
         start, end = map(float, pair)
         if not 0 <= start < end <= duration + 0.001:
             raise ValueError(f"Invalid range {start}:{end} for {duration:g} s")
+        # A contiguous split isn't a replay: avoid repeating a word at the seam.
+        if cuts and cuts[-1][1] == start:
+            start, _, _, previous = cuts.pop()
+            cursor -= previous
         frames = round((end - start) * FPS)
         if not frames:
             raise ValueError("Clip is shorter than one frame")
@@ -104,11 +116,13 @@ def render(args):
         for i, (a, b, _, frames) in enumerate(cuts):
             seconds = frames / FPS
             cmd.extend(["-ss", f"{a:.6f}", "-t", f"{b-a:.6f}", "-threads", "2", *LOCAL, "-i", str(source)])
-            filters.append(f"[{i}:v:0]setpts=PTS-STARTPTS,fps={FPS},tpad=stop_mode=clone:stop=1,"
+            # FFmpeg's input seek defines t=0 for both streams. Resetting each to
+            # its own first packet would move a late microphone track early.
+            filters.append(f"[{i}:v:0]fps={FPS}:start_time=0,tpad=stop_mode=clone:stop=1,"
                            f"trim=end_frame={frames}[v{i}]")
             labels.append(f"[v{i}]")
             if audio:
-                filters.append(f"[{i}:a:0]asetpts=PTS-STARTPTS,aresample=48000,apad,"
+                filters.append(f"[{i}:a:0]aresample=48000:async=1:first_pts=0,apad,"
                                f"atrim=duration={seconds:.6f}[a{i}]")
                 labels.append(f"[a{i}]")
         filters.append("".join(labels) + f"concat=n={len(cuts)}:v=1:a={int(audio)}[joined]" +
@@ -128,9 +142,9 @@ def render(args):
         cmd.extend(["-c:v", "libx264", "-threads", "2", "-pix_fmt", "yuv420p", "-crf", "18",
                     "-movflags", "+faststart", "reel.mp4"])
         subprocess.run(cmd, cwd=draft, check=True)
-        length, streams = probe(draft / "reel.mp4")
-        if ("video" not in streams or audio != ("audio" in streams)
-                or abs(length - sum(c[3] for c in cuts) / FPS) > 0.05):
+        total = sum(c[3] for c in cuts)
+        length, streams = probe(draft / "reel.mp4", total)
+        if audio != ("audio" in streams) or abs(length - total / FPS) > 0.05:
             raise ValueError("Export stream or timing mismatch")
         plan = {"keep": [[a, b] for a, b, _, _ in cuts], "aspect": aspect, "fps": FPS}
         (draft / "plan.json").write_text(json.dumps(plan, indent=2) + "\n")

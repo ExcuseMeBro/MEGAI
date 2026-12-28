@@ -2,6 +2,7 @@
   "cinecode": {
     "repo": "sarpstar/cinecode",
     "commit": "610a8504f8348475ba788082deb576d3ea28348b",
+    "sha256": "8eaf6033f04fc4c47e0e8b3e2cc688cbfd0c4f5f67d1168940077be8f14c307a",
     "paths": [
       "LICENSE",
       "references/footage-edit.md",
@@ -15,6 +16,7 @@
   "every-frame-is-code": {
     "repo": "kiselas/every-frame-is-code",
     "commit": "b12cfdff5d9eb0792c554e6b19599dc59e19b2ce",
+    "sha256": "67b0b7f9635e6b40db98145a3befc6e1b39c6cf6cffc6d00f995e7728f623a2b",
     "paths": [
       "LICENSE",
       "04-motion-easing.md",
@@ -34,6 +36,7 @@
   "video-shotcraft": {
     "repo": "Vincentwei1021/video-shotcraft",
     "commit": "ab34074c46f78e9bce3ea8455203d5c684f136eb",
+    "sha256": "f2d59a28cdd2945d57bd1f2f1e404c6792c9646ac1ee5bebf5561c73ec9b5490",
     "paths": [
       "LICENSE",
       "references/shots",
@@ -60,6 +63,7 @@
   "marketing-videos": {
     "repo": "sub-level/marketing-videos",
     "commit": "696073f596079c137cb8dffa00c4bb56dc508308",
+    "sha256": "2c35ca7c7c9d33321420ab3d3696def8a3c30879a2b5e734c1ab99eb0fd8c530",
     "paths": [
       "LICENSE",
       "docs/process.md",
@@ -76,6 +80,7 @@
   "cinematic-video-skill": {
     "repo": "mylxsw/cinematic-video-skill",
     "commit": "0fbcccc997f594352dfca1c82cafd389667a264a",
+    "sha256": "271b9fb1f9f804c5273ad9716854fa9ca8bc7e4e5bd3e08015d10f5e483ff2f1",
     "paths": [
       "LICENSE",
       "references/research.md",
@@ -89,6 +94,7 @@
   "video-motion-craft": {
     "repo": "vibegameengine/video-motion-craft",
     "commit": "c17ab30ee376379c84d84315b886ae4282d7a96c",
+    "sha256": "41bbae52d68aa8be325cec317e26adfc374dfb6964371439cc00535bd88f16cb",
     "paths": [
       "LICENSE",
       "LICENSE-APACHE-2.0.txt",
@@ -104,6 +110,7 @@
   "motion-lab": {
     "repo": "berlinify/motion-lab",
     "commit": "06daab8f3cd96c3a590786197f862d7a3ec95bcf",
+    "sha256": "63d0a3482714f421783b3d95e45683c230598d53bca65db6f23740b002376c22",
     "paths": [
       "README.md"
     ]
@@ -111,6 +118,7 @@
   "escapement": {
     "repo": "Leonxlnx/escapement",
     "commit": "02cf7a489e10975f6e18ab3af68d103758220b36",
+    "sha256": "19dfe9f1544c36128e160843cf4d4fc793a8361d7f5b8b748f4d5242e8f900bc",
     "paths": [
       "LICENSE",
       "BRIEF.md",

@@ -1,4 +1,4 @@
 source: https://github.com/Leonxlnx/cinetic (skills/cinetic-studio)
 commit: 07e41b240ad41e3831732b2257e491882b6c4ef3
 version: 3.1.0
-adapted: scripts/lettering.py preserves spacing when CoreText skips blank glyphs; run tests/video_editing.py on updates.
+adapted: scripts/lettering.py preserves spacing when CoreText skips blank glyphs; scripts/review.py uses displayed portrait dimensions. Run tests/video_editing.py on updates.

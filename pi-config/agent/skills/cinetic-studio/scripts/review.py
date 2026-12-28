@@ -823,6 +823,9 @@ def inspect(src, out, args):
     if not vids:
         raise ValueError("No video stream.")
     video = vids[0]
+    # FFmpeg autorotates the frames used by both the overview and native crops.
+    if any(int(side.get("rotation", 0)) % 180 == 90 for side in video.get("side_data_list", [])):
+        video["width"], video["height"] = video["height"], video["width"]
     try:
         fps = float(Fraction(video["avg_frame_rate"]))
     except (KeyError, ZeroDivisionError, ValueError):

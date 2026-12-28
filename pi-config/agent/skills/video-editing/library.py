@@ -17,8 +17,27 @@ def git(directory, *args):
                                     *args], cwd=directory, timeout=110)
 
 
+def verify(folder, expected):
+    # Pin the selected tree, not just the names of its top-level directories.
+    digest = hashlib.sha256()
+    for path in sorted(folder.rglob("*"), key=lambda p: p.as_posix()):
+        if path.is_symlink():
+            value = "link:" + str(path.readlink())
+        elif path.is_dir():
+            continue
+        elif path.is_file():
+            with path.open("rb") as stream:
+                value = hashlib.file_digest(stream, "sha256").hexdigest()
+        else:
+            raise SystemExit(f"Unexpected pack entry: {path}")
+        digest.update(f"{path.relative_to(folder).as_posix()}\0{value}\n".encode())
+    if folder.is_symlink() or digest.hexdigest() != expected:
+        raise SystemExit(f"Pack integrity mismatch: {folder}. Move it aside before reinstalling.")
+
+
 def pack(name, install):
-    spec = SOURCES[name]
+    spec = SOURCES[name].copy()
+    expected = spec.pop("sha256")
     pin = spec["commit"]
     selection = hashlib.sha256(json.dumps(spec, sort_keys=True).encode()).hexdigest()[:12]
     dest = ROOT / f"{name}-{pin[:12]}-{selection}"
@@ -53,9 +72,10 @@ def pack(name, install):
             if not all((work / path).exists() for path in paths):
                 raise SystemExit(f"{name}: missing required path in upstream tree")
             (work / ".git").rename(tmp / "metadata")
+            verify(work, expected)
             work.rename(dest)
-    if not all((dest / path).exists() for path in spec["paths"]):
-        raise SystemExit(f"Incomplete pack: {dest}. Move it aside before reinstalling.")
+    else:
+        verify(dest, expected)
     return dest
 
 

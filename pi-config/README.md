@@ -99,6 +99,9 @@ CHECKS.md              checks for this folder
 
 ### Video editing
 
+Until this branch is merged, use a checkout of `video-editing` and run `bash pi-config/install.sh`
+there, **not** the main-branch command above.
+
 The restore enables [video-editing](agent/skills/video-editing/SKILL.md) for local footage and
 [Cinetic Studio 3.1](agent/skills/cinetic-studio/SKILL.md) for motion graphics. Run this once on the
 editing Mac, with uv, Git 2.49+, FFmpeg and ffprobe on PATH:
