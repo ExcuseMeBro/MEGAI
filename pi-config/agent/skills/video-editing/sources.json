@@ -1,0 +1,123 @@
+{
+  "cinecode": {
+    "repo": "sarpstar/cinecode",
+    "commit": "610a8504f8348475ba788082deb576d3ea28348b",
+    "paths": [
+      "LICENSE",
+      "references/footage-edit.md",
+      "references/camera-moves.md",
+      "references/purpose-ad.md",
+      "scripts/footage_cut.py",
+      "scripts/captions.py",
+      "scripts/beat_grid.py"
+    ]
+  },
+  "every-frame-is-code": {
+    "repo": "kiselas/every-frame-is-code",
+    "commit": "b12cfdff5d9eb0792c554e6b19599dc59e19b2ce",
+    "paths": [
+      "LICENSE",
+      "04-motion-easing.md",
+      "05-transitions.md",
+      "08-kinetic-typography.md",
+      "11-threejs.md",
+      "19-vertical.md",
+      "34-silent-social.md",
+      "35-infographics.md",
+      "runtime/README.md",
+      "runtime/film.js",
+      "runtime/timing.js",
+      "runtime/blocks.js",
+      "runtime/styles.js"
+    ]
+  },
+  "video-shotcraft": {
+    "repo": "Vincentwei1021/video-shotcraft",
+    "commit": "ab34074c46f78e9bce3ea8455203d5c684f136eb",
+    "paths": [
+      "LICENSE",
+      "references/shots",
+      "references/sequences",
+      "references/workbench.md",
+      "references/aesthetic-rules.md",
+      "references/pipeline.md",
+      "references/music-beat-sync.md",
+      "assets/lib",
+      "demos",
+      "workbench",
+      "gallery/api/library.json",
+      "gallery/translations.js",
+      "template/TEMPLATE.md",
+      "template/THEMES.md",
+      "template/themes",
+      "template/package.json",
+      "template/package-lock.json",
+      "template/src",
+      "template/tsconfig.json",
+      "template/remotion.config.ts"
+    ]
+  },
+  "marketing-videos": {
+    "repo": "sub-level/marketing-videos",
+    "commit": "696073f596079c137cb8dffa00c4bb56dc508308",
+    "paths": [
+      "LICENSE",
+      "docs/process.md",
+      "docs/gotchas.md",
+      ".claude/skills/device-3d-stage",
+      ".claude/skills/motion-from-reference",
+      "src",
+      "package.json",
+      "package-lock.json",
+      "tsconfig.json",
+      "remotion.config.ts"
+    ]
+  },
+  "cinematic-video-skill": {
+    "repo": "mylxsw/cinematic-video-skill",
+    "commit": "0fbcccc997f594352dfca1c82cafd389667a264a",
+    "paths": [
+      "LICENSE",
+      "references/research.md",
+      "references/story-and-pacing.md",
+      "references/visual-system.md",
+      "references/qa.md",
+      "template/video",
+      "template/tools/contact_sheet.py"
+    ]
+  },
+  "video-motion-craft": {
+    "repo": "vibegameengine/video-motion-craft",
+    "commit": "c17ab30ee376379c84d84315b886ae4282d7a96c",
+    "paths": [
+      "LICENSE",
+      "LICENSE-APACHE-2.0.txt",
+      "THIRD-PARTY-NOTICES.md",
+      "references",
+      "assets/theme.ts",
+      "scripts/trim.sh",
+      "scripts/jumpcut.sh",
+      "scripts/caption.sh",
+      "scripts/overlay-text.sh"
+    ]
+  },
+  "motion-lab": {
+    "repo": "berlinify/motion-lab",
+    "commit": "06daab8f3cd96c3a590786197f862d7a3ec95bcf",
+    "paths": [
+      "README.md"
+    ]
+  },
+  "escapement": {
+    "repo": "Leonxlnx/escapement",
+    "commit": "02cf7a489e10975f6e18ab3af68d103758220b36",
+    "paths": [
+      "LICENSE",
+      "BRIEF.md",
+      "lib",
+      "shots",
+      "shotlist.json",
+      "tools/exposure_check.py"
+    ]
+  }
+}

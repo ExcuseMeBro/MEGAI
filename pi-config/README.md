@@ -1,7 +1,7 @@
 # 🥧 Pi config: the live setup
 
 > The Pi, Claude Code and Codex setup in daily use, ready to restore on a new Mac with one command.
-> **Pi 1.11.0** and **Pi-Bolt 1.6.0** share `~/.pi/agent`, so both get the same config.
+> **Pi 1.12.0** and **Pi-Bolt 1.6.0** share `~/.pi/agent`, so both get the same config.
 > Exact versions: [versions.env](versions.env).
 
 | | |
@@ -14,7 +14,7 @@
 | 🧪 Heavy jobs | `fleet` picks this Mac or the Linux worker; Mac jobs take a [memory-checked slot](../docs/task-resources.md) |
 | 🧠 Memory | **Engram** is the only durable memory (`mem_search` / `mem_save`) |
 | 🎨 UI work | one required read, `designer-me`; `ui-taste` (references) and `break-ui` (worst-case data) load on demand |
-| 🧩 Contents | 9 extensions · 16 enabled skills · 6 prompts (5 enabled) · 6 MCP servers · 1 local package |
+| 🧩 Contents | 8 extensions · 18 enabled skills · 5 bundled prompts (4 enabled) · 6 MCP servers · 1 local package |
 
 Older change notes are in [HISTORY.md](HISTORY.md); newer ones are in the Git log.
 
@@ -86,7 +86,7 @@ agent/                 → ~/.pi/agent
 ├── defaults/          files of the clean profile that Pi still reads
 ├── extensions/        see below
 ├── rules/             parts of AGENTS.md loaded on a trigger
-├── skills/            skill folders; settings.json enables 16
+├── skills/            skill folders; settings.json enables 18 (including the optional ego-browser link)
 ├── prompts/           mdev · prdev · grill · stretch (rwbrowser ships, not enabled)
 └── npm/               package.json + package-lock.json
 codex/                 → ~/.codex: config.toml, AGENTS.md, hooks
@@ -96,6 +96,26 @@ install.sh             restore
 export.sh              snapshot
 CHECKS.md              checks for this folder
 ```
+
+### Video editing
+
+The restore enables [video-editing](agent/skills/video-editing/SKILL.md) for local footage and
+[Cinetic Studio 3.1](agent/skills/cinetic-studio/SKILL.md) for motion graphics. Run this once on the
+editing Mac, with uv, Git 2.49+, FFmpeg and ffprobe on PATH:
+
+```sh
+bash ~/.pi/agent/skills/video-editing/setup.sh --all
+```
+
+This provisions a private Python environment, a checksum-verified multilingual Whisper model and
+[eight pinned reference packs](agent/skills/video-editing/sources.json) under
+`~/.local/share/megai-video`. Omit `--all` for just Python. No media is uploaded. Remotion dependencies
+belong to each film project; Blender is optional. The snapshot excludes the pack cache, footage,
+model weights and host-only Captain prompt paths and Aheno hook.
+
+Try `/skill:video-editing Turn my local screen recording into a 30s vertical cut with Uzbek captions`.
+Offline checks from the repository root on macOS:
+`~/.local/share/megai-video/.venv/bin/python -B tests/video_editing.py`.
 
 ### 🧩 Extensions
 

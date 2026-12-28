@@ -28,6 +28,10 @@ safety rules win. Read referenced rules fully only when their trigger applies.
 - Read relevant code → smallest complete change → focused checks → self-review →
   required project suite once on the final candidate → deliver. No mandatory planning
   round, delegate, extra report, rerun or new hook/extension/MCP without a measured need.
+- Change files with the harness's edit/write tools; batch and filter tool calls in
+  `codemode`; query JSON with `jq`. No inline or throwaway `python3` scripts (heredoc,
+  `-c`, `/tmp/*.py`) for edits or glue: quoting errors cost retries. Python is for a
+  project's own Python code and tests.
 - Batch independent reads, bound output, don't reread unchanged files or rerun green checks.
   One foreground call per job: default 10 min, tests 30 min, heavy incl. wait 2 h,
   network/git remote 120 s. Stop and report hangs; retry once then change approach.
@@ -71,7 +75,7 @@ safety rules win. Read referenced rules fully only when their trigger applies.
   user owns `done`. Otherwise proceed without a task and say so once. No Plane sync.
   New formal frozen contracts only on explicit request.
 - Git: standing approval. Before isolation read `~/.pi/agent/rules/delivery.md` and follow it
-  through cleanup: own `task/<slug>` worktree from newest remote dev → verify and commit →
+  through cleanup: own `task/<slug>` worktree under `~/.t3/worktrees/` from newest remote dev → verify and commit →
   sync/rebase → ff-only merge and push dev → verify remote ancestry → clean up.
   Never edit dev/main directly. Commit uncommitted work; never discard, reset or stash it.
   Resolve conflicts. Only stop processes holding that checkout by exact PID, never your

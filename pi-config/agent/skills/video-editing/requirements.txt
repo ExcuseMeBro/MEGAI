@@ -1,0 +1,15 @@
+certifi==2026.11.20
+charset-normalizer==3.5.3
+idna==3.22
+imageio-ffmpeg==0.8.2
+numpy==2.5.5
+opencv-python-headless==5.1.0.95
+platformdirs==4.16.0
+pybind11==3.1.0
+pywhispercpp==1.5.3
+requests==2.34.2
+scipy==1.18.1
+skia-python==144.1
+tqdm==4.70.2
+uharfbuzz==0.57.0
+urllib3==2.8.1

@@ -45,6 +45,10 @@ url = "https://mcp.securitycontext.com"
 command = "__NODE__"
 args = [ "/opt/homebrew/lib/node_modules/@swmansion/argent/dist/cli.js", "mcp" ]
 
+[mcp_servers.computer_use]
+command = "openbot-mcp"
+enabled = false
+
 [features]
 code_mode = true
 

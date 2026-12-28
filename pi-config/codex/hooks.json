@@ -19,6 +19,15 @@
             "timeout": 10
           }
         ]
+      },
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "bash \"$HOME/.claude/hooks/no-coauthor.sh\"",
+            "timeout": 10
+          }
+        ]
       }
     ],
     "Stop": [

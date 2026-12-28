@@ -30,7 +30,9 @@
     "+skills/diagnosing-bugs/SKILL.md",
     "+skills/variant-analysis/SKILL.md",
     "+skills/refactor-tests/SKILL.md",
-    "+skills/ego-browser/SKILL.md"
+    "+skills/ego-browser/SKILL.md",
+    "+skills/cinetic-studio/SKILL.md",
+    "+skills/video-editing/SKILL.md"
   ],
   "packages": [
     "npm:pi-web-access@0.48.0"
