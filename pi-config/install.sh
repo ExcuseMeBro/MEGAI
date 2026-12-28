@@ -371,6 +371,8 @@ if ! skip megai; then
 			note "installed $BIN/megai-task-metrics" || warn "could not install megai-task-metrics (see log)"
 		install -m 755 "$tmp/megai/scripts/megai_context.py" "$BIN/megai-context" 2>>"$LOG" &&
 			note "installed $BIN/megai-context" || warn "could not install megai-context (see log)"
+		install -m 755 "$tmp/megai/scripts/megai_swarm.py" "$BIN/megai-swarm" 2>>"$LOG" &&
+			note "installed $BIN/megai-swarm" || warn "could not install megai-swarm (see log)"
 		# Rules, skills, MCP and guards for Claude Code and Codex, plus the megai-ci push gate.
 		if python3 "$tmp/megai/scripts/install_agent_sync.py" --sync "$@" "$HOME" >>"$LOG" 2>&1; then
 			note "synced the other agents from ~/.pi/agent ($*) and registered the megai-ci push gate"

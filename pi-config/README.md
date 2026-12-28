@@ -43,7 +43,7 @@ From a checkout, run `bash pi-config/install.sh`. `PI_RESTORE_BRANCH` picks anot
 | `brokan` | Brokan with `cargo install --locked` at a pinned revision; installs rustup if needed |
 | `uitaste` | the ui-taste screenshot library at the commit in `agent/skills/ui-taste/.source` |
 | `skillruntime` | runtimes some skills need, and `megai-blast` for change reviews (Go 1.26+, optional) |
-| `megai` | `megai-task-resources`, `megai-deliver`, `megai-task-metrics`, `megai-context`, `megai-agent-sync` and `megai-ci` from the same checkout; then syncs Claude Code and Codex and registers the push gate in the global Git config |
+| `megai` | `megai-task-resources`, `megai-deliver`, `megai-task-metrics`, `megai-context`, `megai-swarm`, `megai-agent-sync` and `megai-ci` from the same checkout; then syncs Claude Code and Codex and registers the push gate in the global Git config |
 
 Codex goes to `$CODEX_HOME` when that is set. With `codex` skipped, the `megai` step leaves Codex alone too.
 

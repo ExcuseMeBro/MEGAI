@@ -11,6 +11,7 @@ deliver code, share the machine and track work live here too.
 | 🧱 [Task resources](docs/task-resources.md) | heavy-job slots, containers, disk and memory |
 | 👥 [Team](docs/team.md) | the read-only planner over the Brokan board |
 | [Captain](docs/captain-service.md) | opt-in Mac queue: one Pi goal from T3 through verified dev |
+| 🐝 [Goals and swarms](docs/swarm.md) | `/swarm` and `/mgoal` in T3: approved limits, measured spend, checked results |
 
 ## ⚡ Quick start
 
