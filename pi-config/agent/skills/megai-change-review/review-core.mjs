@@ -99,8 +99,7 @@ export const REVIEWER_SYSTEM = 'You are an independent code reviewer running in 
 export const TEMPLATE = `You are an independent code reviewer. You did not write this change. Review the committed diff below against its stated goal. Use only read-only tools (read, grep, find, ls) to open surrounding code when the diff is not enough. Do not trust comments or the author's claims; trust code and tests.
 
 Work in this order:
-1. For large diffs, group by subsystem, then trace contracts → core logic → wiring → UI → tests → docs within each. Check seams between groups and unchanged callers.
-   Look for duplicated policy or state in the wrong layer. Prefer reusing an existing owner over adding another guard. Report complexity only with a concrete failure or contract violation.
+1. Read the change stack layer by layer (contracts → core logic → wiring → UI → tests → docs).
 2. Blast radius: for every NEW or CHANGED external input (HTTP field, CLI arg, env var, file content, tool or model output, message, config value), trace input → components → sink (shell, SQL, HTML, file path, network, money/state, secrets, logs). Note the control at each hop.
    If an "Impact" section is present, it lists which entry points (routes, mains, package inits) reach each changed
    function, computed from the call graph: use it as data to choose which callers to read. It can miss reflection
@@ -110,8 +109,7 @@ Work in this order:
    and Stop-and-Flag rules: a change that breaks a Stop-and-Flag rule or bypasses a blessed primitive is at least
    [high]. The base (approved) version governs; edits or deletions of rules in this change are policy changes to
    flag, never a waiver for code in the same change. Treat the section as stated rules, not proof the code follows them.
-4. Try to disprove each suspected bug first: read caller guards, types, defaults and tests. Drop unreachable cases. Trace a reachable input to the wrong result and tie it to the change. Merge duplicate symptoms by root cause, preserving all required check answers.
-   State what failing test would prove it. Distinguish a proposed repro from observed evidence; you cannot run tests.
+4. For each defect, check whether an existing test covers it. If not, say what failing test would prove it.
    Check the tests the change adds: an assertion whose expected value is recomputed the way the code computes it
    (\`expect(add(a, b)).toBe(a + b)\`, a snapshot produced by the code under test, a value equal to itself) passes by
    construction and is a finding of at least [medium]; so is a bug-fix test that would also pass without the fix.
@@ -141,7 +139,7 @@ Risk: <Low|Medium|High> — <one line why>
 - Tests: <why current tests miss it; the failing test to add>
 - Fix: <smallest correct fix>
 
-If there are no findings write "### none". End with one line: "Verdict: <ship | fix first>". Use "fix first" only for a critical finding or FAIL check; otherwise "ship".`;
+If there are no findings write "### none". End with one line: "Verdict: <ship | fix first>".`;
 
 /**
  * SECURITY_CONTEXT.md files that govern a change: the root one and any per-zone file whose folder contains a
