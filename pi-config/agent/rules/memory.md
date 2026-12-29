@@ -1,6 +1,6 @@
 # Persistent memory (Etch + Engram)
 
-Etch is the default automatic memory: hooks record every session into `~/.etch/etch.db` and add
+Etch is the default automatic memory: where it is installed, hooks record every session into `~/.etch/etch.db` and add
 this project's notes at session start. Read them; `etch_context {id}` opens one. They are
 written by rules, so check them against the code. A rule or preference of this project goes to
 `etch_save` (whole rule in `title`, or the index cuts it, plus `body`) and to `mem_save`: an Etch memory

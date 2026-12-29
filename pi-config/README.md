@@ -67,6 +67,8 @@ Credentials, sessions and trust decisions are never touched.
 6. 🤖 Codex CLI: `codex login`. Its config has no approvals and no sandbox, so use it in Git repos.
 7. 🧠 Engram (not installed by the script): put the `engram` binary at `~/.local/bin/engram`. Memories
    live in `~/.engram/engram.db` on the old Mac and are not copied.
+   Etch (not installed by the script): run `npx etch-memory@0.1.1 init`, approve its hooks in Codex with
+   `/hooks`, and set `default_tools_approval_mode = "approve"` under `[mcp_servers.etch]`.
 8. 🔌 Optional MCP servers, not installed by the script: `cargo install firecrawl-local` and
    `npm install -g @swmansion/argent`. The same rule holds for every local MCP server: while its program
    is missing its entry is left out of Pi and Codex, and the restore names it; install the program and
