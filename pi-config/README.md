@@ -12,7 +12,7 @@
 | 📜 Rules | [AGENTS.md](agent/AGENTS.md) + [APPEND_SYSTEM.md](agent/APPEND_SYSTEM.md), about 9 KB on every request; 13 [rule files](agent/rules) load only when their trigger applies |
 | 🛡️ Safety | [`megai-test-guard`](agent/extensions/megai-test-guard/README.md) blocks weakening dev pushes; `megai-ci` checks agent pushes to dev and main |
 | 🧪 Heavy jobs | `fleet` picks this Mac or the Linux worker; Mac jobs take a [memory-checked slot](../docs/task-resources.md) |
-| 🧠 Memory | **Engram** is the only durable memory (`mem_search` / `mem_save`) |
+| 🧠 Memory | **Etch** records sessions automatically; **Engram** holds explicit and cross-project memory (`mem_search` / `mem_save`) |
 | 🎨 UI work | one required read, `designer-me`; `ui-taste` (references) and `break-ui` (worst-case data) load on demand |
 | 🧩 Contents | 9 extensions · 16 enabled skills · 6 prompts (5 enabled) · 6 MCP servers · 1 local package |
 
