@@ -69,8 +69,11 @@ safety rules win. Read referenced rules fully only when their trigger applies.
 
 ## Conditional rules
 
-- Prior decisions: `~/.pi/agent/rules/memory.md` and Engram (stdio, durable).
-  Check the task and Engram before asking. Never save secrets.
+- Prior decisions: Engram (stdio, durable; `~/.pi/agent/rules/memory.md`). Before asking the
+  user anything, check the task and `mem_search` 2–4 distinctive words with
+  `all_projects: true, match_mode: "any"`: the defaults need every word inside one project and
+  usually return nothing. `mem_save` the answer or correction at once, so no agent asks again.
+  Never save secrets.
   Package, CVE or repo security questions: quick `securitycontext` lookup, no scans or
   retries; report slow/missing answers as unverified.
 - UI work including delegated review: first `designer-me` and `~/.pi/agent/rules/ui-design.md`.
