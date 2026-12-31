@@ -15,19 +15,20 @@ echo start >>"$T/events"
 sed -e "s#/tmp/device#$T/guest/device#g" -e "s#/tmp/tiny.log#$T/guest/tiny.log#g" -e "s#HOME=/tmp#HOME=$T/guest#" \
     -e "s#/td #$T/td #" -e "s#/proc/\$pid/status#$T/status#" >"$T/guest.sh"
 rm -rf "$T/guest"; mkdir "$T/guest"
-bash "$T/guest.sh" "${@: -1}"; rc=$?
+bash -c 'echo $$ >"$T/guest.pid"; exec bash "$T/guest.sh" "$1"' _ "${@: -1}"; rc=$?
 echo end >>"$T/events"
 exit $rc
 """
 ADB = r"""#!/bin/bash
 case "$*" in
+  install*) [[ ! -e $T/timed-out ]] || kill -TERM "$(cat "$T/guest.pid")" ;;
   *"am start"*) echo "Status: ok" ;;
   *pidof*) [[ ! -e $T/app-died ]] && echo 4321 ;;
   *screencap*) echo PNG ;;
 esac
 """
 RESOURCES = r"""#!/bin/bash
-[[ $1 == labels ]] && { echo '{"a":"1","b":"2","c":"3","d":"4","e":"5","f":"6"}'; exit; }
+[[ $1 == labels ]] && { cat "$T/labels" 2>/dev/null || echo '{"io.megai.repo":"r","io.megai.task":"t","io.megai.disposable":"true"}'; exit; }
 while [[ $1 != -- ]]; do shift; done; shift; exec "$@"
 """
 TINYDROID = r"""#!/bin/bash
@@ -92,6 +93,19 @@ class AndroidSmokeTest(unittest.TestCase):
         self.assertIn("crash: nativeThread fell", output)
         self.assertNotIn("E before:", output)
         self.assertNotIn("Launch checked", output)
+
+    def test_timeout_shows_tinydroid_log(self):
+        (self.t / "timed-out").touch()
+        code, output = self.run_smoke()
+        self.assertNotEqual(code, 0, output)
+        self.assertIn("crash: nativeThread fell", output)
+
+    def test_wrong_label_set_never_reaches_docker(self):
+        (self.t / "labels").write_text('{"io.megai.repo":"r"}')
+        code, output = self.run_smoke()
+        self.assertEqual(code, 2, output)
+        self.assertIn("resource labels", output)
+        self.assertFalse((self.t / "events").exists())
 
     def test_concurrent_runs_queue(self):
         processes = [self.start(), self.start()]

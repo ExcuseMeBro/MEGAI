@@ -21,7 +21,8 @@ repo=$(git rev-parse --show-toplevel || git -C "$(dirname "$apk")" rev-parse --s
 labels=$("$resources" labels --repo "$repo" --task "tiny-$(date +%s)-$$")
 flags=()
 while IFS= read -r label; do flags+=(--label "$label"); done < <(jq -r 'to_entries[] | "\(.key)=\(.value)"' <<<"$labels")
-[[ ${#flags[@]} -eq 6 ]]
+# Explicit exit: macOS /bin/bash 3.2 does not stop under `set -e` on a false [[ ]].
+[[ ${#flags[@]} -eq 6 ]] || { echo 'android-smoke: expected 3 resource labels from megai-task-resources' >&2; exit 2; }
 out=$(mktemp -d "${TMPDIR:-/tmp}/android-smoke.XXXXXXXX")
 echo "Tinydroid v0.11.1 (offline) — $out"
 # Tinydroid allows one instance per computer, containers included: queue instead of failing.
@@ -41,7 +42,9 @@ adb start-server
 # --no-jit: Tinydroid's ARM64 JIT under x86 emulation on Apple Silicon crashes at random (nativeThread fell).
 ./tinydroid --serve 8080 --no-jit --adb >/tmp/tiny.log 2>&1 &
 pid=$!
-trap 'rc=$?; [[ $rc == 0 ]] || { echo "Tinydroid log (rc=$rc):"; grep -v " E before:" /tmp/tiny.log | tail -n 25; }; kill "$pid" 2>/dev/null || :' EXIT
+# A flag, not $?: after `timeout` sends TERM, $? in the trap can still be 0.
+ok=0
+trap '[[ $ok == 1 ]] || { echo "Tinydroid log:"; grep -v " E before:" /tmp/tiny.log | tail -n 25; }; kill "$pid" 2>/dev/null || :' EXIT
 sleep 1
 adb connect "$ANDROID_SERIAL"
 timeout 10 adb wait-for-device
@@ -53,6 +56,7 @@ sleep 30
 adb shell pidof "${1%%/*}" | grep -E '^[0-9]+'
 grep VmRSS /proc/$pid/status
 adb exec-out screencap -p >&3
+ok=1
 }
 run_smoke "$1" </dev/null
 GUEST
