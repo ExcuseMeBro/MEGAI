@@ -102,6 +102,7 @@ Installed into `~/.local/bin` by the full setup:
 | `fleet`, `worker` | choose the Mac or the Linux worker, and run jobs there |
 | `megai-context` | bounded source excerpts for a handoff |
 | `megai-task-metrics` | where agent wall time went |
+| `android-smoke <apk> <package/.Activity>` | launches an APK in Tinydroid (Android 11, offline) and keeps a screenshot; Tinydroid is set up by hand, see the script header |
 
 `bin/megai` belongs to the clean profile: `megai doctor`, `megai task …`, `megai report`, `megai budget`,
 `megai queue`. Run `megai help` for the list.

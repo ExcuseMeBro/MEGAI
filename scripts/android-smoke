@@ -1,0 +1,61 @@
+#!/bin/bash
+# Install an APK in Tinydroid (offline Android 11, API 30) inside Kiri, launch it, check that it
+# is still running after 30 s and keep a screenshot.
+#
+# Needs: macOS, Docker context "kiri", jq, megai-task-resources, and in ~/.local/share/tinydroid
+# the Linux x86-64 Tinydroid folder plus a Linux x86-64 adb. Neither is downloaded here.
+# Tinydroid 0.11.1 is the version this was measured with.
+set -euo pipefail
+umask 077
+if [[ $# != 2 || ! -f $1 || $2 != */* ]]; then
+  echo 'Usage: android-smoke APK package/.Activity (from a Git project)' >&2
+  exit 2
+fi
+base=$HOME/.local/share/tinydroid
+resources=$HOME/.local/bin/megai-task-resources
+for f in "$base/tinydroid-linux-x86_64/tinydroid" "$base/adb" "$resources"; do
+  [[ -e $f ]] || { echo "android-smoke: missing $f" >&2; exit 2; }
+done
+apk=$(realpath "$1")
+repo=$(git rev-parse --show-toplevel || git -C "$(dirname "$apk")" rev-parse --show-toplevel)
+labels=$("$resources" labels --repo "$repo" --task "tiny-$(date +%s)-$$")
+flags=()
+while IFS= read -r label; do flags+=(--label "$label"); done < <(jq -r 'to_entries[] | "\(.key)=\(.value)"' <<<"$labels")
+[[ ${#flags[@]} -eq 6 ]]
+out=$(mktemp -d "${TMPDIR:-/tmp}/android-smoke.XXXXXXXX")
+echo "Tinydroid v0.11.1 (offline) — $out"
+# Tinydroid allows one instance per computer, containers included: queue instead of failing.
+# The lock is taken before the Mac slot so a waiting run does not hold one.
+/usr/bin/lockf -k -t 900 "$base/run.lock" "$resources" slot -t 600 -- docker --context kiri run --rm -i --platform linux/amd64 \
+  "${flags[@]}" --network none --cpus 4 --memory 2g --log-opt max-size=2m \
+  -v /dev/full:/dev/full -v "$base/tinydroid-linux-x86_64:/td:ro" \
+  -v "$base/adb:/usr/local/bin/adb:ro" -v "$apk:/app.apk:ro" \
+  ubuntu:24.04 timeout 200 bash -s -- "$2" >"$out/screen.png" <<'GUEST'
+set -euo pipefail
+run_smoke() {
+exec 3>&1 1>&2
+cp -r /td /tmp/device
+cd /tmp/device
+export HOME=/tmp ANDROID_SERIAL=127.0.0.1:5555
+adb start-server
+# --no-jit: Tinydroid's ARM64 JIT under x86 emulation on Apple Silicon crashes at random (nativeThread fell).
+./tinydroid --serve 8080 --no-jit --adb >/tmp/tiny.log 2>&1 &
+pid=$!
+trap 'rc=$?; [[ $rc == 0 ]] || { echo "Tinydroid log (rc=$rc):"; grep -v " E before:" /tmp/tiny.log | tail -n 25; }; kill "$pid" 2>/dev/null || :' EXIT
+sleep 1
+adb connect "$ANDROID_SERIAL"
+timeout 10 adb wait-for-device
+adb install --no-incremental /app.apk
+result=$(adb shell am start -W -n "$1")
+echo "$result"
+grep -q '^Status: ok' <<<"$result"
+sleep 30
+adb shell pidof "${1%%/*}" | grep -E '^[0-9]+'
+grep VmRSS /proc/$pid/status
+adb exec-out screencap -p >&3
+}
+run_smoke "$1" </dev/null
+GUEST
+test -s "$out/screen.png"
+sips -g pixelWidth -g pixelHeight "$out/screen.png" | grep -E 'pixelWidth: [1-9]'
+echo 'Launch checked. Inspect the screenshot for UI readiness.'

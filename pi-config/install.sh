@@ -6,7 +6,7 @@
 # Installs, per user and without sudo:
 # - Pi, Pi-Bolt and the npm-installed Pi packages;
 # - the MCP servers (brokan, figma-console);
-# - megai-task-resources, megai-deliver, megai-task-metrics, megai-context, megai-agent-sync and megai-ci;
+# - megai-task-resources, megai-deliver, megai-task-metrics, megai-context, megai-agent-sync, megai-ci and android-smoke;
 # - this snapshot's config into ~/.pi/agent, and the Codex CLI config into ~/.codex.
 # Logins are left to you; the list is printed at the end.
 #
@@ -373,6 +373,8 @@ if ! skip megai; then
 			note "installed $BIN/megai-context" || warn "could not install megai-context (see log)"
 		install -m 755 "$tmp/megai/scripts/megai_swarm.py" "$BIN/megai-swarm" 2>>"$LOG" &&
 			note "installed $BIN/megai-swarm" || warn "could not install megai-swarm (see log)"
+		install -m 755 "$tmp/megai/scripts/android-smoke" "$BIN/android-smoke" 2>>"$LOG" &&
+			note "installed $BIN/android-smoke (needs Tinydroid in ~/.local/share/tinydroid)" || warn "could not install android-smoke (see log)"
 		# Rules, skills, MCP and guards for Claude Code and Codex, plus the megai-ci push gate.
 		if python3 "$tmp/megai/scripts/install_agent_sync.py" --sync "$@" "$HOME" >>"$LOG" 2>&1; then
 			note "synced the other agents from ~/.pi/agent ($*) and registered the megai-ci push gate"
